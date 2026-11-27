@@ -52,6 +52,19 @@ NVJ_API uint32_t nvj_add_mesh(NvjWorld *, const NvjVec *vertices, uint32_t verte
     const uint32_t *indices, uint32_t triangle_count, NvjVec position, float friction, float restitution);
 NVJ_API uint32_t nvj_add_hull(NvjWorld *, const NvjVec *vertices, uint32_t count,
     NvjVec position, const NvjBody *body);
+// v2: a placed body. `pose` is the body origin (the same point v1 takes as `position`) and its
+// rotation (unit quaternion, else NVJ_INVALID_BODY). `owner` is an opaque 64-bit cookie the
+// host chooses, for example to find the live object a body stands for; the backend never
+// interprets it and 0 means "none". The v1 calls above are these with an identity rotation
+// and owner 0.
+NVJ_API uint32_t nvj_add_mesh_v2(NvjWorld *, const NvjVec *vertices, uint32_t vertex_count,
+    const uint32_t *indices, uint32_t triangle_count, const NvjPose *pose, float friction,
+    float restitution, uint64_t owner);
+NVJ_API uint32_t nvj_add_hull_v2(NvjWorld *, const NvjVec *vertices, uint32_t count,
+    const NvjPose *pose, const NvjBody *body, uint64_t owner);
+// Reads the cookie of a live body. 0 for a null argument, an unknown id or a removed body
+// (ids carry a sequence number, so a reused slot never answers for the old id).
+NVJ_API int nvj_owner(const NvjWorld *, uint32_t id, uint64_t *owner);
 // 0 = failure; ray delta includes the ray length. A miss returns 0.
 NVJ_API int nvj_ray(const NvjWorld *, NvjVec origin, NvjVec delta, NvjHit *out);
 NVJ_API int nvj_step(NvjWorld *, float seconds);

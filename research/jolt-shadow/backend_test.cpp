@@ -54,9 +54,71 @@ int fixed_impact() {
     return 0;
 }
 
+int placed_bodies() {
+    std::unique_ptr<NvjWorld, decltype(&nvj_destroy)> owner(nvj_create(), nvj_destroy);
+    auto *w = owner.get();
+    auto near = [](float a, float b) { return std::abs(a - b) < 1.0e-4f; };
+    const float s = std::sqrt(.5f); // sin and cos of 45 degrees: a 90 degree turn
+    const NvjVec tile[] = {{-3,-3,0}, {3,-3,0}, {3,3,0}, {-3,3,0}};
+    const uint32_t triangles[] = {0,1,2, 0,3,2};
+
+    // Rejected placements: no pose, a non-unit or non-finite rotation, a non-finite position.
+    const NvjPose bad[] = {{{}, 0, 0, 0, 2}, {{}, 0, 0, 0, 0},
+                           {{}, 0, 0, 0, std::numeric_limits<float>::quiet_NaN()},
+                           {{std::numeric_limits<float>::infinity(), 0, 0}, 0, 0, 0, 1}};
+    CHECK(nvj_add_mesh_v2(w, tile, 4, triangles, 2, nullptr, .5f, 0, 1) == NVJ_INVALID_BODY);
+    for (const auto &pose : bad)
+        CHECK(nvj_add_mesh_v2(w, tile, 4, triangles, 2, &pose, .5f, 0, 1) == NVJ_INVALID_BODY);
+
+    // The tile lies in Z=0. Turned 90 degrees about X and moved to Y=5 it becomes a wall at Y=5.
+    // A ray along +Y would run parallel to the unturned tile and miss it.
+    const uint64_t wall_cookie = 0x0123456789abcdefull; // above 32 bits, to catch truncation
+    const NvjPose wall_pose = {{0, 5, 0}, s, 0, 0, s};
+    auto wall = nvj_add_mesh_v2(w, tile, 4, triangles, 2, &wall_pose, .5f, 0, wall_cookie);
+    CHECK(wall != NVJ_INVALID_BODY);
+    NvjHit hit;
+    CHECK(nvj_ray(w, {0, 0, 0}, {0, 10, 0}, &hit) && hit.body == wall && near(hit.fraction, .5f));
+    CHECK(!nvj_ray(w, {0, 0, 4}, {0, 10, 0}, &hit)); // above the 6 m tile's turned extent
+    uint64_t cookie = 0;
+    CHECK(nvj_ray(w, {0, 0, 0}, {0, 10, 0}, &hit) && nvj_owner(w, hit.body, &cookie)
+          && cookie == wall_cookie);
+
+    // The v1 call is the identity placement with no owner.
+    auto flat = nvj_add_mesh(w, tile, 4, triangles, 2, {0, 0, -1}, .5f, 0);
+    CHECK(flat != NVJ_INVALID_BODY && nvj_owner(w, flat, &cookie) && cookie == 0);
+    CHECK(nvj_ray(w, {0, 0, 1}, {0, 0, -4}, &hit) && hit.body == flat && near(hit.fraction, .5f));
+
+    // A hull keeps its placed rotation and cookie (read back before any step).
+    const NvjVec hull[] = {{-.1f,-.1f,0},{.1f,-.1f,0},{0,.1f,0},{0,0,.2f}};
+    const NvjBody props = {1,.5f,0,.1f,.1f, {0,0,.05f}, {.01f,.01f,.01f}};
+    const NvjPose hull_pose = {{2, 2, 3}, 0, 0, s, s}; // turned 90 degrees about Z
+    auto item = nvj_add_hull_v2(w, hull, 4, &hull_pose, &props, ~0ull);
+    CHECK(item != NVJ_INVALID_BODY);
+    NvjPose got;
+    int awake;
+    CHECK(nvj_pose(w, item, &got, &awake));
+    CHECK(near(got.p.x, 2) && near(got.p.y, 2) && near(got.p.z, 3));
+    CHECK(near(got.qz, s) && near(got.qw, s) && near(got.qx, 0) && near(got.qy, 0));
+    CHECK(nvj_owner(w, item, &cookie) && cookie == ~0ull);
+    CHECK(nvj_add_hull_v2(w, hull, 4, &bad[0], &props, 7) == NVJ_INVALID_BODY);
+
+    // The placed hull still falls and comes to rest on the v1 floor at Z=-1.
+    for (int i = 0; i < 600; ++i) CHECK(nvj_step(w, 1.0f / 60));
+    CHECK(nvj_pose(w, item, &got, &awake) && !awake && got.p.z < -.9f && got.p.z > -1.03f);
+
+    // Removed bodies stop answering, and a reused slot carries only its new owner.
+    CHECK(!nvj_owner(nullptr, item, &cookie) && !nvj_owner(w, item, nullptr));
+    CHECK(nvj_remove(w, item) && !nvj_owner(w, item, &cookie));
+    auto next = nvj_add_hull_v2(w, hull, 4, &hull_pose, &props, 42);
+    CHECK(next != NVJ_INVALID_BODY && next != item && !nvj_owner(w, item, &cookie));
+    CHECK(nvj_owner(w, next, &cookie) && cookie == 42);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::strcmp(argv[1], "free-flight") == 0) return free_flight();
     if (argc == 2 && std::strcmp(argv[1], "fixed-impact") == 0) return fixed_impact();
+    if (argc == 2 && std::strcmp(argv[1], "placed-bodies") == 0) return placed_bodies();
     std::unique_ptr<NvjWorld, decltype(&nvj_destroy)> owner(nvj_create(), nvj_destroy);
     auto *w = owner.get();
     const NvjVec floor[] = {{-3,-3,0}, {3,-3,0}, {3,3,0}, {-3,3,0}};

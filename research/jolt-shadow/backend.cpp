@@ -185,9 +185,30 @@ NvjWorld *nvj_create() {
 }
 void nvj_destroy(NvjWorld *w) { delete w; }
 
+namespace {
+// A unit quaternion within the same tolerance the flight bridge accepts; false otherwise.
+bool placement(const NvjPose *pose, RVec3 &position, Quat &rotation) {
+    if (!pose || !finite(pose->p)) return false;
+    const Quat q(pose->qx, pose->qy, pose->qz, pose->qw);
+    if (!std::isfinite(q.LengthSq()) || !(std::abs(q.LengthSq() - 1) <= 1.0e-3f)) return false;
+    position = RVec3(vec(pose->p));
+    rotation = q.Normalized();
+    return true;
+}
+}
+
 uint32_t nvj_add_mesh(NvjWorld *w, const NvjVec *v, uint32_t nv, const uint32_t *ix,
                       uint32_t nt, NvjVec p, float f, float r) {
-    if (!w || !v || !ix || nv < 3 || nv > 1000000 || !nt || nt > 1000000 || !finite(p) || !material(f, r))
+    const NvjPose pose = {p, 0, 0, 0, 1};
+    return nvj_add_mesh_v2(w, v, nv, ix, nt, &pose, f, r, 0);
+}
+
+uint32_t nvj_add_mesh_v2(NvjWorld *w, const NvjVec *v, uint32_t nv, const uint32_t *ix,
+                         uint32_t nt, const NvjPose *pose, float f, float r, uint64_t owner) {
+    RVec3 position;
+    Quat rotation;
+    if (!w || !v || !ix || nv < 3 || nv > 1000000 || !nt || nt > 1000000 || !material(f, r)
+        || !placement(pose, position, rotation))
         return NVJ_INVALID_BODY;
     VertexList vertices;
     IndexedTriangleList triangles;
@@ -206,14 +227,24 @@ uint32_t nvj_add_mesh(NvjWorld *w, const NvjVec *v, uint32_t nv, const uint32_t 
     }
     auto shape = MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
     if (shape.HasError()) return NVJ_INVALID_BODY;
-    BodyCreationSettings body(shape.Get(), RVec3(vec(p)), Quat::sIdentity(), EMotionType::Static, fixed);
+    BodyCreationSettings body(shape.Get(), position, rotation, EMotionType::Static, fixed);
     body.mFriction = f;
     body.mRestitution = r;
+    body.mUserData = owner;
     return w->system.GetBodyInterface().CreateAndAddBody(body, EActivation::DontActivate).GetIndexAndSequenceNumber();
 }
 
 uint32_t nvj_add_hull(NvjWorld *w, const NvjVec *v, uint32_t n, NvjVec p, const NvjBody *b) {
-    if (!w || !v || !b || n < 4 || n > 65536 || !finite(p) || !finite(b->center) || !finite(b->inertia_diagonal)
+    const NvjPose pose = {p, 0, 0, 0, 1};
+    return nvj_add_hull_v2(w, v, n, &pose, b, 0);
+}
+
+uint32_t nvj_add_hull_v2(NvjWorld *w, const NvjVec *v, uint32_t n, const NvjPose *pose,
+                         const NvjBody *b, uint64_t owner) {
+    RVec3 position;
+    Quat rotation;
+    if (!w || !v || !b || n < 4 || n > 65536 || !placement(pose, position, rotation)
+        || !finite(b->center) || !finite(b->inertia_diagonal)
         || !(b->mass > 0) || !std::isfinite(b->mass) || !material(b->friction, b->restitution)
         || !std::isfinite(b->linear_damping) || !(b->linear_damping >= 0)
         || !std::isfinite(b->angular_damping) || !(b->angular_damping >= 0)
@@ -228,7 +259,8 @@ uint32_t nvj_add_hull(NvjWorld *w, const NvjVec *v, uint32_t n, NvjVec p, const 
     if (hull.HasError()) return NVJ_INVALID_BODY;
     const Shape *core = hull.Get();
     ShapeRefC shape = new OffsetCenterOfMassShape(core, vec(b->center) - core->GetCenterOfMass());
-    BodyCreationSettings body(shape, RVec3(vec(p)), Quat::sIdentity(), EMotionType::Dynamic, moving);
+    BodyCreationSettings body(shape, position, rotation, EMotionType::Dynamic, moving);
+    body.mUserData = owner;
     body.mMotionQuality = EMotionQuality::LinearCast;
     body.mFriction = b->friction;
     body.mRestitution = b->restitution;
@@ -240,6 +272,11 @@ uint32_t nvj_add_hull(NvjWorld *w, const NvjVec *v, uint32_t n, NvjVec p, const 
     return w->system.GetBodyInterface().CreateAndAddBody(body, EActivation::Activate).GetIndexAndSequenceNumber();
 }
 
+int nvj_owner(const NvjWorld *w, uint32_t id, uint64_t *owner) {
+    if (!w || !owner || !w->has(id)) return 0;
+    *owner = w->system.GetBodyLockInterfaceNoLock().TryGetBody(BodyID(id))->GetUserData();
+    return 1;
+}
 int nvj_ray(const NvjWorld *w, NvjVec origin, NvjVec delta, NvjHit *out) {
     if (!w || !out || !finite(origin) || !finite(delta) || vec(delta).IsNearZero()) return 0;
     RayCastResult hit;
