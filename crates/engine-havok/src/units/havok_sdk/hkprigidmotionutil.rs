@@ -867,10 +867,186 @@ pub fn hk_rigid_motion_util_apply_forces_and_step(
     count: i32,
     offset: u32,
 ) -> i32 {
+    apply_forces_and_step(
+        e,
+        solver_info,
+        info,
+        gravity,
+        motions,
+        count,
+        offset,
+        |_, _, _, _| false,
+    )
+    .0
+}
+
+/// A centre-of-mass pose (quaternion in XYZW order) and velocities, in guest units.
+#[derive(Clone, Copy)]
+pub struct FreePose {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub linear: [f32; 3],
+    pub angular: [f32; 3],
+}
+
+/// One eligible body's input to an optional free-motion integrator. `gravity_delta` is a
+/// velocity change for this step, including the body's gravity factor, not acceleration.
+pub struct FreeMotion {
+    pub pose: FreePose,
+    pub gravity_delta: [f32; 3],
+    pub dt: f32,
+    pub linear_drag: f32,
+    pub angular_drag: f32,
+    pub max_linear: f32,
+    pub max_angular: f32,
+}
+
+/// The experimental entry point gives a host integrator only unconstrained sphere/box
+/// motions on the clutter and props layers. If it declines the motion, Havok integrates it instead.
+/// Returns the original inactive-frame result plus the number of accepted host steps.
+#[allow(clippy::too_many_arguments)]
+pub fn free_motion_batch(
+    e: &mut Engine,
+    solver_info: Ptr,
+    info: Ptr,
+    gravity: Ptr,
+    motions: Ptr,
+    count: i32,
+    offset: u32,
+    mut step: impl FnMut(FreeMotion) -> Option<FreePose>,
+) -> (i32, usize) {
+    apply_forces_and_step(
+        e,
+        solver_info,
+        info,
+        gravity,
+        motions,
+        count,
+        offset,
+        |e, info, gravity, state| try_clutter_step(e, info, gravity, state, &mut step),
+    )
+}
+
+/// `hkpRigidBody + 0x2c`: root collidable's filter word, low seven bits are the layer.
+const CLUTTER_LAYER: u32 = 4;
+// Some ordinary loose items, including CoffeeMug01, are authored as Props.
+const PROPS_LAYER: u32 = 10;
+
+pub(super) fn on_clutter_layer(e: &Engine, body: u32) -> bool {
+    matches!(e.mem.u32(body + 0x2c) & 0x7f, CLUTTER_LAYER | PROPS_LAYER)
+}
+
+fn try_clutter_step(
+    e: &mut Engine,
+    info: u32,
+    gravity: u32,
+    state: u32,
+    step: &mut impl FnMut(FreeMotion) -> Option<FreePose>,
+) -> bool {
+    if !on_clutter_layer(e, state - 0xe0) {
+        return false;
+    }
+    let xyz = |[x, y, z, _]: [f32; 4]| [x, y, z];
+    let rotation = load_vec(e, state + 0x80);
+    let dt = e.mem.f32(info + 8);
+    let start = e.mem.f32(info);
+    let inv_dt = e.mem.f32(info + 0xc);
+    let local = load_vec(e, state + 0x90);
+    if !(dt > 0.0 && dt <= 0.1 && start.is_finite() && inv_dt.is_finite() && inv_dt > 0.0)
+        || !local.iter().all(|x| x.abs() <= 1.0e15)
+        || !unit_quaternion(rotation)
+    {
+        return false;
+    }
+    let factor = f32::from_bits(u32::from(e.mem.u16(state + 0x11e)) << 16);
+    let cap = |byte| {
+        e.mem
+            .f32(QUALITY_TABLE + 4 * u32::from(e.mem.u8(state + byte)))
+    };
+    let Some(mut next) = step(FreeMotion {
+        pose: FreePose {
+            position: xyz(load_vec(e, state + 0x60)),
+            rotation,
+            linear: xyz(load_vec(e, state + 0xd0)),
+            angular: xyz(load_vec(e, state + 0xe0)),
+        },
+        gravity_delta: xyz(load_vec(e, gravity)).map(|x| x * factor),
+        dt,
+        linear_drag: e.mem.f32(state + 0xb4),
+        angular_drag: e.mem.f32(state + 0xb8),
+        max_linear: cap(0xbc),
+        max_angular: cap(0xbd),
+    }) else {
+        return false;
+    };
+    if !unit_quaternion(next.rotation)
+        || !next
+            .position
+            .into_iter()
+            .chain(next.linear)
+            .chain(next.angular)
+            .all(|x| x.abs() <= 1.0e16)
+    {
+        return false;
+    }
+
+    // Match the hemisphere used by the old endpoint: Havok's swept interpolation
+    // blends the two quaternions without first choosing their signs.
+    let dot = rotation
+        .into_iter()
+        .zip(next.rotation)
+        .map(|(a, b)| a * b)
+        .sum::<f32>();
+    if dot < 0.0 {
+        next.rotation = next.rotation.map(|q| -q);
+    }
+    let [x0, y0, z0, w0] = rotation;
+    let [x1, y1, z1, w1] = next.rotation;
+    // Vector part of q1 * conjugate(q0), the world-space rotation actually applied.
+    let dx = w0 * x1 - w1 * x0 + y0 * z1 - z0 * y1;
+    let dy = w0 * y1 - w1 * y0 + z0 * x1 - x0 * z1;
+    let dz = w0 * z1 - w1 * z0 + x0 * y1 - y0 * x1;
+    let angle = 2.0 * (dx * dx + dy * dy + dz * dz).sqrt().atan2(dot.abs());
+
+    keep_previous_centre(e, info, state);
+    let [x, y, z] = next.position;
+    store_vec(e, state + 0x60, [x, y, z, inv_dt]);
+    store_vec(e, state + 0x70, rotation);
+    store_vec(e, state + 0x80, next.rotation);
+    store_vec(e, state + 0xa0, [2.0 * dx, 2.0 * dy, 2.0 * dz, angle]);
+    let [x, y, z] = next.linear;
+    store_vec(e, state + 0xd0, [x, y, z, 0.0]);
+    let [x, y, z] = next.angular;
+    store_vec(e, state + 0xe0, [x, y, z, 0.0]);
+    e.call(SET_ROTATION, &args![state + 0x10, state + 0x80]);
+    let translation = ps_sub(
+        load_vec(e, state + 0x60),
+        rotate_by_columns(e, local, state + 0x10),
+    );
+    store_vec(e, state + 0x40, translation);
+    true
+}
+
+fn unit_quaternion(q: [f32; 4]) -> bool {
+    (q.into_iter().map(|x| x * x).sum::<f32>() - 1.0).abs() <= 1.0e-3
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_forces_and_step(
+    e: &mut Engine,
+    solver_info: Ptr,
+    info: Ptr,
+    gravity: Ptr,
+    motions: Ptr,
+    count: i32,
+    offset: u32,
+    mut handle: impl FnMut(&mut Engine, u32, u32, u32) -> bool,
+) -> (i32, usize) {
     let mut least = i32::MAX;
+    let mut handled = 0;
     let mut remaining = count.wrapping_sub(1);
     if remaining < 0 {
-        return least;
+        return (least, handled);
     }
     let solver = solver_info.addr();
     let info = info.addr();
@@ -882,7 +1058,9 @@ pub fn hk_rigid_motion_util_apply_forces_and_step(
             let state = e.mem.u32(list).wrapping_add(offset);
             let kind = e.mem.u8(state + 8);
             if kind != 5 {
-                if kind == 6 {
+                if offset == 0xe0 && matches!(kind, 2 | 3) && handle(e, info, gravity, state) {
+                    handled += 1; // The host already advanced this body.
+                } else if kind == 6 {
                     add_gravity(e, state, gravity);
                     damp_motion(e, info, state);
                     e.call(
@@ -947,7 +1125,7 @@ pub fn hk_rigid_motion_util_apply_forces_and_step(
             }
         }
     });
-    least
+    (least, handled)
 }
 
 // Translated from 00d29bf0 (decompiled, FalloutNV.exe 1.4.0.525)
@@ -1887,6 +2065,82 @@ mod tests {
             )
             .u32();
         assert_eq!(none, 0x7fff_ffff);
+    }
+
+    #[test]
+    fn free_motion_commits_swept_state_and_falls_back_for_other_bodies() {
+        let (mut e, log, solver, info, gravity, _, _) = step_setup(&[]);
+        e.mem.set_f32(info + 8, 0.05);
+        e.mem.set_f32(info + 0xc, 20.0);
+        let list = e.mem.alloc(5 * 4);
+        let states = [(3, 10), (2, 4), (3, 4), (3, 8), (4, 4)].map(|(kind, layer)| {
+            let body = e.mem.alloc(0x240);
+            let state = body + 0xe0;
+            step_state(&mut e, state);
+            e.mem.set_u8(state + 8, kind);
+            e.mem.set_u32(body + 0x2c, 0x100 | layer);
+            e.mem.set_u16(state + 0x11e, 0x3f00); // gravity factor 0.5
+            store_vec(&mut e, state + 0x60, [0.0, 0.0, 3.0, 60.0]);
+            store_vec(&mut e, state + 0x90, [0.0, 0.0, 1.0, 0.0]);
+            state
+        });
+        for (index, state) in states.into_iter().enumerate() {
+            e.mem.set_u32(list + 4 * index as u32, state - 0xe0);
+        }
+        let turn = 0.1f32;
+        let mut called = 0;
+        let (least, handled) = free_motion_batch(
+            &mut e,
+            Ptr::new(solver),
+            Ptr::new(info),
+            Ptr::new(gravity),
+            Ptr::new(list),
+            5,
+            0xe0,
+            |input| {
+                assert_eq!(input.gravity_delta, [0.0, -1.0, 0.0]);
+                assert_eq!(
+                    (input.dt, input.max_linear, input.max_angular),
+                    (0.05, 10.0, 0.5)
+                );
+                called += 1;
+                match called {
+                    1 => Some(FreePose {
+                        position: [0.0, 0.0, 2.0],
+                        // Same turn in the opposite quaternion hemisphere.
+                        rotation: [0.0, 0.0, -turn.sin(), -turn.cos()],
+                        linear: [0.0, 0.0, -1.0],
+                        angular: [0.0, 0.0, 4.0],
+                    }),
+                    2 => None,
+                    3 => Some(FreePose {
+                        position: [f32::NAN; 3],
+                        ..input.pose
+                    }),
+                    _ => panic!("ineligible body reached the backend"),
+                }
+            },
+        );
+        assert_eq!((least, handled, called), (5, 1, 3));
+        let state = states[0];
+        assert_eq!(load_vec(&e, state + 0x50), [0.0, 0.0, 3.0, 7.0]);
+        assert_eq!(load_vec(&e, state + 0x60), [0.0, 0.0, 2.0, 20.0]);
+        assert_eq!(load_vec(&e, state + 0x70), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            load_vec(&e, state + 0x80),
+            [0.0, 0.0, turn.sin(), turn.cos()]
+        );
+        close(e.mem.f32(state + 0xa8), f64::from(2.0 * turn.sin()));
+        close(e.mem.f32(state + 0xac), 0.2);
+        assert_eq!(load_vec(&e, state + 0xd0), [0.0, 0.0, -1.0, 0.0]);
+        assert_eq!(load_vec(&e, state + 0xe0), [0.0, 0.0, 4.0, 0.0]);
+        assert_eq!(load_vec(&e, state + 0x40), [0.0, 0.0, 1.0, 20.0]);
+        assert_eq!(calls(&log, SET_ROTATION)[0], [state + 0x10, state + 0x80]);
+        for state in &states[1..4] {
+            assert_eq!(load_vec(&e, state + 0x60), [0.0, -0.05, 3.0, 20.0]);
+        }
+        assert_eq!(load_vec(&e, states[4] + 0x60), [0.0, 0.0, 3.0, 20.0]);
+        assert!(states.iter().all(|state| e.mem.u8(state + 9) == 2));
     }
 
     #[test]
