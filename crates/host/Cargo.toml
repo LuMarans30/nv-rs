@@ -35,6 +35,8 @@ uio = { path = "../uio" }
 esm = { path = "../esm" }
 # zlib's inflate on the host for the game's compressed archives and records (`native_inflate`).
 zlib-rs = "0.6"
+# Only loaded when an explicit NV_JOLT_LIBRARY path is supplied.
+libloading = "0.8"
 
 # Linux and macOS: the player's own folders there, which saves and settings are never written into
 # (`save_out`). Windows asks Windows for them.

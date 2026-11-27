@@ -29,6 +29,7 @@ pub mod game_file;
 pub mod game_ini;
 pub mod half_loaded_move;
 pub mod hitch_log;
+mod jolt_flight;
 pub mod launcher;
 pub mod mod_files;
 pub mod mod_fit_worn;
@@ -187,6 +188,7 @@ impl Host {
             engine.register(address, function);
         }
         install_rows_and_extenders(&mut engine, choice);
+        jolt_flight::install_if_requested(&mut engine);
         eprintln!("{}", choice.describe());
         let jip_state = {
             let jip = engine.ext::<jip::Jip>();
