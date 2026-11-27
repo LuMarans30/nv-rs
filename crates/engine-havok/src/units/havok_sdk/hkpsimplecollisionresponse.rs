@@ -30,6 +30,29 @@ const UNIT_VECTOR: u32 = 0x010e_c7f0;
 /// `solveSingleContact` takes) for which the velocities are not written back.
 const FIXED_TYPE: u8 = 5;
 
+/// One newly added, rebounding contact between loose clutter and a fixed surface.
+/// All vectors are world-space; lengths and velocities are in guest units.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClutterImpact {
+    pub normal: [f32; 3],               // from the fixed surface towards the prop
+    pub arm: [f32; 3],                  // centre of mass to contact point
+    pub inverse_inertia: [[f32; 3]; 3], // columns
+    pub linear: [f32; 3],
+    pub angular: [f32; 3],
+    pub inverse_mass: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub max_impulse: f32,
+    pub separating_velocity: f32, // Havok's earlier measurement (negative when closing)
+}
+
+pub struct ImpactResult {
+    pub linear: [f32; 3],
+    pub angular: [f32; 3],
+    pub normal_impulse: f32,
+}
+
 /// The absolute value of one component of the three-float `normal`, loaded through the x87
 /// stack (`FLD`, `FABS`, `FSTP`).
 fn axis_magnitude(e: &Engine, normal: u32, axis: u32) -> f32 {
@@ -98,6 +121,97 @@ pub fn hk_simple_collision_response_solve_single_contact2(
     record_b: u32,
     result_out: u32,
 ) {
+    solve_contact2(
+        e,
+        [
+            handler, contact, params, body_a, body_b, record_a, record_b, result_out,
+        ],
+        |_, _, _, _| None,
+    );
+}
+
+/// Identical dispatch and write-back to the translated entry, except for a backend that accepts
+/// an eligible impulse. A decline leaves the entire response to Havok.
+pub fn solve_clutter_impact(
+    e: &mut Engine,
+    arguments: [u32; 8],
+    solve: impl FnOnce(ClutterImpact) -> Option<ImpactResult>,
+) -> bool {
+    let [handler, _, _, a, b, ..] = arguments;
+    let props = |body| {
+        matches!(e.mem.u8(body + 0xe8), 2 | 3)
+            && super::hkprigidmotionutil::on_clutter_layer(e, body)
+    };
+    let prop_is_a = if e.mem.u8(b + 0xe8) == FIXED_TYPE && props(a) {
+        Some(true)
+    } else if e.mem.u8(a + 0xe8) == FIXED_TYPE && props(b) {
+        Some(false)
+    } else {
+        None
+    };
+    solve_contact2(e, arguments, |e, point, params, base| {
+        let prop_is_a = prop_is_a?;
+        // Contact modifiers can add moving surfaces, scale masses, etc. Keep their solver.
+        let owner = e.mem.u32(handler + 0x24);
+        if owner == 0 {
+            return None;
+        }
+        let atom = e.mem.u32(owner + 0x10);
+        if (atom != 0 && e.mem.u16(atom) >= 0x17)
+            || e.mem.f32(params + 0x10) != 0.0
+            || e.mem.f32(params + 0x14) != 0.0
+        {
+            return None;
+        }
+        let (prop, fixed, pair, fixed_pair, sign) = if prop_is_a {
+            (base + 0x100, base + 0x160, base + 0x30, base + 0x50, 1.0)
+        } else {
+            (base + 0x160, base + 0x100, base + 0x50, base + 0x30, -1.0)
+        };
+        let xyz = |at| [0, 4, 8].map(|lane| e.mem.f32(at + lane));
+        if e.mem.f32(fixed + 0x4c) != 0.0
+            || (0..3).any(|i| xyz(fixed + 0x10 + 0x10 * i) != [0.0; 3])
+            || xyz(fixed_pair) != [0.0; 3]
+            || xyz(fixed_pair + 0x10) != [0.0; 3]
+        {
+            return None;
+        }
+        let max_impulse = e.mem.f32(params + 8);
+        let result = solve(ClutterImpact {
+            normal: xyz(point + 0x10).map(|x| x * sign),
+            arm: xyz(prop),
+            inverse_inertia: [0x10, 0x20, 0x30].map(|offset| xyz(prop + offset)),
+            linear: xyz(pair),
+            angular: xyz(pair + 0x10),
+            inverse_mass: e.mem.f32(prop + 0x4c),
+            friction: e.mem.f32(params),
+            restitution: e.mem.f32(params + 4),
+            max_impulse,
+            separating_velocity: e.mem.f32(params + 0xc),
+        })?;
+        if !(result.normal_impulse > 0.0 && result.normal_impulse < max_impulse)
+            || !result
+                .linear
+                .into_iter()
+                .chain(result.angular)
+                .all(|x| x.abs() <= 1.0e8)
+        {
+            return None;
+        }
+        let [x, y, z] = result.linear;
+        store_vec(e, pair, [x, y, z, 0.0]);
+        let [x, y, z] = result.angular;
+        store_vec(e, pair + 0x10, [x, y, z, 0.0]);
+        e.mem.set_u8(params + 0x18, 0);
+        Some(result.normal_impulse)
+    })
+}
+
+fn solve_contact2(
+    e: &mut Engine,
+    [handler, contact, params, body_a, body_b, record_a, record_b, result_out]: [u32; 8],
+    respond: impl FnOnce(&mut Engine, u32, u32, u32) -> Option<f32>,
+) -> bool {
     e.with_stack(0x380, |e, frame| {
         let base = frame.addr();
         for (index, (body, record)) in [(body_a, record_a), (body_b, record_b)]
@@ -158,16 +272,18 @@ pub fn hk_simple_collision_response_solve_single_contact2(
                 base + 0x50
             ],
         );
-        e.call(
-            INIT_INFO,
-            &args![base + 0x100, base + 0x160, base + 0x70, base + 0x1c0],
-        );
-        let result = e
-            .call(
+        let accepted = respond(e, contact, params, base);
+        let result = accepted.unwrap_or_else(|| {
+            e.call(
+                INIT_INFO,
+                &args![base + 0x100, base + 0x160, base + 0x70, base + 0x1c0],
+            );
+            e.call(
                 COLLIDE,
                 &args![base + 0x1c0, params, base + 0x30, base + 0x50],
             )
-            .f32();
+            .f32()
+        });
         e.mem.set_f32(result_out, x87_quiet(result));
         e.vcall(
             handler,
@@ -201,7 +317,8 @@ pub fn hk_simple_collision_response_solve_single_contact2(
             let transformed = rows_times(vector, rows[0], rows[1], rows[2]);
             store_vec(e, record + 0x20, transformed);
         }
-    });
+        accepted.is_some()
+    })
 }
 
 // Translated from 00d9f250 (decompiled, FalloutNV.exe 1.4.0.525)
