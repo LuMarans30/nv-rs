@@ -18,13 +18,17 @@
 //! Needs the player's installation (nothing from it is stored or committed):
 //!
 //! ```text
-//! NV_DATA="C:\...\Fallout New Vegas\Data" cargo test -p engine --test havok_bodies -- --ignored --nocapture
+//! NV_DATA="C:\...\Fallout New Vegas\Data" cargo test -p engine --test havok_bodies -- --ignored --nocapture --skip jolt_drop
 //! ```
+//! See `research/jolt-shadow/README.md` for the separate Jolt comparison.
 
 use engine::{Engine, Ret};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+#[path = "support/jolt_drop.rs"]
+mod jolt_drop;
 
 /// `operator new` (cdecl, the size).
 const NEW: u32 = 0x0040_1000;
@@ -48,6 +52,7 @@ const MEMORY_ROUTER: u32 = 0x00c8_5750;
 /// `hkpBoxShape::hkpBoxShape`: `(this, half extents, radius)`, 0x30 bytes.
 const BOX_SHAPE: u32 = 0x00c9_ddb0;
 const BOX_SHAPE_SIZE: u32 = 0x30;
+const BOX_RADIUS: f32 = 0.05;
 /// `hkpRigidBodyCinfo::hkpRigidBodyCinfo` (0xC0 bytes) and `hkpRigidBody::hkpRigidBody`
 /// (`(this, cinfo)`, 0x220 bytes).
 const BODY_CINFO: u32 = 0x00cf_5ea0;
@@ -212,7 +217,7 @@ fn add_listener(e: &mut Engine, world: u32) {
 fn box_body(e: &mut Engine, half: [f32; 3], at: [f32; 3], mass: f32, layer: u32) -> u32 {
     let extents = vector(e, [half[0], half[1], half[2], 0.0]);
     let shape = havok_new(e, BOX_SHAPE_SIZE);
-    e.call(BOX_SHAPE, &[shape, extents, 0.05f32.to_bits()]);
+    e.call(BOX_SHAPE, &[shape, extents, BOX_RADIUS.to_bits()]);
     let cinfo = e.mem.alloc(0xc0);
     e.call(BODY_CINFO, &[cinfo]);
     e.mem.set_u32(cinfo, layer);
@@ -268,15 +273,13 @@ fn world(e: &mut Engine, simulation: u8) -> u32 {
     world
 }
 
-/// A world of simulation type `simulation` with `workers` worker threads: a fixed ground slab and
-/// `n * n` boxes in `layers` stacked layers above it, offset so they tumble and touch.
 struct Scene {
     e: Engine,
     world: u32,
     bodies: Vec<u32>,
 }
 
-fn scene(simulation: u8, workers: u32, n: u32, layers: u32) -> Scene {
+fn empty_scene(simulation: u8, workers: u32) -> (Engine, u32) {
     let exe = engine::exe::installed_exe(&data());
     engine::exe::verify(&exe).unwrap_or_else(|e| panic!("{e}"));
     let mut e = Engine::with_exe(&exe).expect("checked installation");
@@ -312,6 +315,12 @@ fn scene(simulation: u8, workers: u32, n: u32, layers: u32) -> Scene {
     assert_ne!(system, 0, "no multithreaded system");
     e.mem.set_u32(system + 4, workers);
     add_listener(&mut e, world);
+    (e, world)
+}
+
+/// A fixed ground slab and `n * n` boxes in `layers` stacked layers above it, offset so they tumble.
+fn scene(simulation: u8, workers: u32, n: u32, layers: u32) -> Scene {
+    let (mut e, world) = empty_scene(simulation, workers);
     // Layer 1 (static) for the ground, 4 (clutter) for the boxes.
     let ground = box_body(&mut e, [400.0, 400.0, 5.0], [0.0, 0.0, -5.0], 0.0, 1);
     e.call(ADD_ENTITY, &[world, ground, 1]);
