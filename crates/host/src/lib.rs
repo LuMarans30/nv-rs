@@ -20,6 +20,7 @@ pub mod cell_entry_wait;
 pub mod cell_offsets;
 pub mod direct_files;
 pub mod draw_thread;
+pub mod fade_covers_screen;
 pub mod first_profile;
 pub mod fixes;
 pub mod form_types;

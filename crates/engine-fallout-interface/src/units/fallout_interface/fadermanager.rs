@@ -324,6 +324,55 @@ pub fn fader_manager_add_root(
     });
 }
 
+/// The camera's frustum height in world units at the faders' distance: 960, the height the
+/// original's own reference sizes fill exactly (1280x960 at scale 1.0, 1280x720 at 4/3 —
+/// `scale * height / 960` is 1.0 for both).
+pub const FADE_FRUSTUM_HEIGHT: f64 = 960.0;
+/// 1% over the exact coverage: the scale is rounded to a float and the quad's edge to a pixel.
+pub const FADE_COVERING_MARGIN: f64 = 1.01;
+
+/// [`fader_manager_add_root`] and then the root's scale set so the quad covers the whole screen at
+/// any size — the port's row `bFadeCoversScreen` (`NV_FADE_COVERS_SCREEN`,
+/// `crates/host/src/fade_covers_screen.rs`), which registers this over `007006c0`.
+///
+/// The original scales the root `1280 / width * 4/3` (1.0 at 4:3, `1280 / width` at another width,
+/// 1.0 where `004de070` wants unit scale), which fills exactly one screen only at its own shapes:
+/// [`covering_screen_height_scale`] is that coverage made exact for this screen's height. At the
+/// phone's 2620x1280 the original's scale is `0.6514` and the fade covers 86.9% of the screen
+/// (measured 86.8%); with the fix the scale is 0.7575, giving 101% coverage.
+pub fn fader_manager_add_root_covering(
+    e: &mut Engine,
+    this: Ptr<FaderManager>,
+    graph: Ptr,
+    distance: f32,
+    below_menus: bool,
+) {
+    fader_manager_add_root(e, this, graph, distance, below_menus);
+    let root = e.get(
+        this,
+        if below_menus {
+            FaderManager::pRootBelowMenus
+        } else {
+            FaderManager::pRootAboveMenus
+        },
+    );
+    if root.is_null() {
+        return;
+    }
+    let height = e.call(SCREEN_HEIGHT, &args![]).i32();
+    let Some(scale) = covering_screen_height_scale(height) else {
+        return;
+    };
+    e.call(NODE_SET_SCALE, &args![root, scale]);
+}
+
+/// The root's scale for a screen `height` pixels tall: [`FADE_FRUSTUM_HEIGHT`] over it, times
+/// [`FADE_COVERING_MARGIN`], so the quad covers the screen as the original's does at its own
+/// reference sizes. `None` for a height that is not a screen (0, or negative).
+pub fn covering_screen_height_scale(height: i32) -> Option<f32> {
+    (height > 0).then(|| (FADE_FRUSTUM_HEIGHT * FADE_COVERING_MARGIN / f64::from(height)) as f32)
+}
+
 // Translated from 00700960 (decompiled, FalloutNV.exe 1.4.0.525)
 /// `FaderManager::CreateFader` (Xbox PDB): sets up fader `index` for
 /// `duration` seconds. `immediate` starts it opaque (alpha 1.0 and the fade
@@ -1239,6 +1288,61 @@ mod tests {
         assert_eq!(scale_for(1920, 1080, true), 1.0);
         // A zero width: the ratio is NaN (not 0.75) and 1280 / 0 is infinite.
         assert!(scale_for(0, 0, false).is_infinite());
+    }
+
+    /// The port's row: the root is made as the original makes it, and then its scale is the height
+    /// that covers this screen (`960 / height`, 1% over), whatever the original's ratio maths gave.
+    #[test]
+    fn the_coverings_root_scale_is_the_screens_height() {
+        let mut w = world();
+        let (at, f) = entry!(
+            0x0070_06c0,
+            fader_manager_add_root_covering(Ptr<FaderManager>, Ptr, f32, bool)
+        );
+        w.e.register(at, f);
+        for (height, expected) in [
+            (1280, 0.7575f32),
+            (960, 1.01),
+            (720, 1.3467),
+            (1080, 0.8978),
+        ] {
+            w.e.register_double(SCREEN_HEIGHT, move |_, _| word(height as u32));
+            let graph = w.e.mem.alloc(0x20);
+            w.e.mem.set_u32(graph, VTABLE);
+            w.e.set(w.manager, FaderManager::pRootBelowMenus, Ptr::<()>::new(0));
+            w.e.call_log = Some(vec![]);
+            w.e.call(0x0070_06c0, &args![w.manager, graph, 100.0f32, true]);
+            // The translation's own scale first, the covering one second.
+            let scales = calls(&w.e, NODE_SET_SCALE);
+            assert_eq!(scales.len(), 2, "{height}");
+            let covering = f32::from_bits(scales[1][1]);
+            assert!((covering - expected).abs() < 1e-4, "{height}: {covering}");
+            assert_eq!(
+                scales[1][0],
+                w.e.get(w.manager, FaderManager::pRootBelowMenus).addr()
+            );
+        }
+        // A screen that is not one sets nothing beyond the translation's own scale.
+        w.e.register_double(SCREEN_HEIGHT, |_, _| word(0));
+        let graph = w.e.mem.alloc(0x20);
+        w.e.mem.set_u32(graph, VTABLE);
+        w.e.call_log = Some(vec![]);
+        w.e.call(0x0070_06c0, &args![w.manager, graph, 100.0f32, true]);
+        assert_eq!(calls(&w.e, NODE_SET_SCALE).len(), 1);
+    }
+
+    /// The covering scale is the frustum over the height: exactly one screen at the original's own
+    /// reference heights, and 101% (the margin) everywhere.
+    #[test]
+    fn the_covering_scale_fills_the_screen() {
+        for height in [720, 960, 1080, 1280, 1440] {
+            let scale = covering_screen_height_scale(height).expect("a screen");
+            let covered = f64::from(scale) * f64::from(height) / FADE_FRUSTUM_HEIGHT;
+            assert!((covered - 1.01).abs() < 1e-5, "{height}: {covered}");
+        }
+        assert_eq!(covering_screen_height_scale(1280), Some(0.7575));
+        assert_eq!(covering_screen_height_scale(0), None);
+        assert_eq!(covering_screen_height_scale(-1), None);
     }
 
     #[test]
