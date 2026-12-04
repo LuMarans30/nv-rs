@@ -7,16 +7,19 @@ import android.widget.*;
 
 public final class MainActivity extends Page {
     @Override
+    Tab activeTab() {
+        return Tab.HOME;
+    }
+
+    @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
         page("nv-rs", true);
         Button play = primaryButton("PLAY", () -> startActivity(new Intent(this, GameActivity.class)));
-        Button settings = button("SETTINGS", () -> startActivity(new Intent(this, SettingsActivity.class)));
         TextView errorText = label("");
         errorText.setTextColor(ERROR_INK);
         errorText.setVisibility(View.GONE);
         play.setEnabled(false);
-        settings.setEnabled(false);
         // Complete any one-time import before entering the game process, even on a
         // direct Play.
         Profile.request(this, -1, -1, (values, error) -> {
@@ -25,7 +28,6 @@ public final class MainActivity extends Page {
                 errorText.setVisibility(View.VISIBLE);
             }
             play.setEnabled(true); // No data: the existing first-light diagnostic still works.
-            settings.setEnabled(true);
         });
     }
 }
