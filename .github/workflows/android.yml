@@ -1,0 +1,43 @@
+name: Android
+# Type-check the arm64 Android workspace.
+# This job does not link or build an APK, so it needs neither the NDK nor Gradle.
+#
+# Not a required check until it has been green twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A pull request's newer push cancels its older run; on main every commit keeps its own, as ci.yml
+  # and other-systems.yml do.
+  group: android-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: android (ubuntu-latest)
+    runs-on: ubuntu-latest
+    # Measured locally 2026-11-30 on a warm cache: 1 m 52 s for all 46 workspace crates. Six times
+    # that, cold, is still inside this.
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      # The check needs no debug info, and one engine crate's codegen with it was OOM-killed on a
+      # 14 GiB machine.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install the pinned Rust tools (rust-toolchain.toml)
+        run: rustup toolchain install
+      # rustup reads rust-toolchain.toml here, so the target goes on the pinned toolchain.
+      - name: Add the Android target
+        run: rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: '. -> target'
+          shared-key: android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check the workspace for Android
+        run: cargo check --locked --target aarch64-linux-android --workspace
