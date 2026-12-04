@@ -6,7 +6,7 @@
 //!
 //! - **the system** (read only, never written): the time zone from the zone file
 //!   (`/etc/localtime`, or the `TZ` variable as the C library takes it), the machine's memory
-//!   (`/proc/meminfo` on Linux; `sysctl` on macOS, `super::process`), the processor (the real
+//!   (`/proc/meminfo` on Linux and Android; `sysctl` on macOS, `super::process`), the processor (the real
 //!   `CPUID` on x86-64);
 //! - **nv-rs's own folder** for the player's Documents and AppData, on drive `Z:` as the game
 //!   sees this system's folders (decision 3);
@@ -993,7 +993,7 @@ pub fn memory_from_sysctl(
 }
 
 /// The machine's memory now.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn this_memory() -> Option<Memory> {
     memory_from_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
@@ -1044,7 +1044,12 @@ pub fn this_memory() -> Option<Memory> {
 }
 
 /// The machine's memory now: not known on this system.
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+)))]
 pub fn this_memory() -> Option<Memory> {
     None
 }
