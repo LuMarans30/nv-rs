@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Local A/B build only: link a target-built libdeflate.a supplied by the experimenter.
+libdeflate-experiment = []
+
 [dependencies]
 # The profile files' sections and lines (first_profile.rs; Play.exe's own code), on every system for
 # its tests; only Linux and macOS write with it.
