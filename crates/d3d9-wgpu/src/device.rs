@@ -12165,6 +12165,17 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                 self.span_end(copy_span);
                 window_shot = Some((buffer, row, cw, ch));
             }
+            #[cfg(target_os = "android")]
+            if crate::touch_pad::visible() {
+                self.end_pass();
+                let mut overlay = match self.fps_overlay.take() {
+                    Some(o) if o.format == format => o,
+                    _ => frame_rate::Overlay::new(&self.device, format, None),
+                };
+                let (device, queue) = (self.device.clone(), self.queue.clone());
+                overlay.draw_touch(&device, &queue, self.encoder(), &view, (cw, ch));
+                self.fps_overlay = Some(overlay);
+            }
             // The frame-rate counter last, over the game's frame and the loading screen: after
             // the window's capture above and before the present, never in the back buffer (what
             // an F12 report and the game's captures read), so in no capture or report.

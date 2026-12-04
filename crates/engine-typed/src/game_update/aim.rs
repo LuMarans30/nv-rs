@@ -23,7 +23,6 @@
 //! from `f64` (the x87's result). The floats the exe only copies (the epsilon handed to the screen
 //! bounds, the radius, the range into a local) are copied as they are, as the translation does.
 
-use super::{readers, FAMILY};
 use crate::{dispatch, draw, pathing};
 use engine_core::ptr::Ptr;
 use engine_core::typed::leaf;
@@ -514,7 +513,7 @@ fn in_frame(e: &mut Engine, f: Frame, this: u32) {
         && e.mem.u32(MODE_ACTOR) != 0
         && weapon_form != 0
         && !is_melee(e, weapon_form)
-        && !typed_call!(FAMILY, 0x004b_71d0, readers::platform_swap(e))
+        && !e.call(0x004b_71d0, &[]).bool()
     {
         let target = e.mem.u32(MODE_ACTOR);
         let target_node = e.vcall(target, 0x1d0, &args![]).u32();

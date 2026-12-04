@@ -48,6 +48,7 @@ pub mod shot;
 pub mod sm;
 pub mod state;
 pub mod sun_shadow;
+pub mod touch_pad;
 mod window;
 
 /// The driver's slow work done on the calling thread so far: pipelines, shader modules and
