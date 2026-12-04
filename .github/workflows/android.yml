@@ -1,5 +1,5 @@
 name: Android
-# Type-check the arm64 Android workspace.
+# Type-check the arm64 Android workspace and run the startup/profile tests on the host.
 # This job does not link or build an APK, so it needs neither the NDK nor Gradle.
 #
 # Not a required check until it has been green twice.
@@ -40,6 +40,12 @@ jobs:
           shared-key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test Android startup settings on the host
-        run: cargo test --locked -p nv-android
+        run: cargo test --locked -p nv-android -p nv-android-settings
+      - name: Test the Android INI editor on the host
+        run: |
+          classes=$(mktemp -d)
+          sources=android/app/src/main/java/org/nvrs/android
+          javac -d "$classes" "$sources/IniFiles.java" "$sources/ProfileSession.java" android/tests/IniFilesTest.java
+          java -cp "$classes" org.nvrs.android.IniFilesTest
       - name: Check the workspace for Android
         run: cargo check --locked --target aarch64-linux-android --workspace
