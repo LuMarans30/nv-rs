@@ -6,6 +6,22 @@ Every push to `feat/android-port` on `LuMarans30/nv-rs` builds a signed APK and 
 The APK does not include Fallout: New Vegas game files or GPU drivers. The APK and licence
 notices are also available as artifacts on the corresponding Actions run for 14 days.
 
+## Import your game on the phone
+
+1. Put your extracted Fallout: New Vegas installation in a folder the Android file
+   picker can open, for example `Download/Fallout New Vegas`.
+2. In nv-rs, open **Settings → Game files** and tap **Import game folder**. Select the
+   installation folder itself, not its `Data` subfolder, then tap **Use this folder**.
+3. nv-rs copies `Data/`, `FalloutNV.exe`, and `Fallout_default.ini` into the app’s
+   private storage. You can leave Settings or switch to another app while it copies.
+   Return to nv-rs Home and tap **Play** when it finishes.
+
+The app checks available space before copying and shows a progress bar with the MB copied.
+If the folder picker doesn't report all file sizes, the app still shows MB copied, but no
+percentage. The phone needs room for a second copy of the game files, even when replacing
+an existing import. The source folder stays untouched, and your saves and INI files are kept.
+You don’t need `adb`.
+
 ## Signing for in-place updates
 
 Without signing secrets, each build gets a disposable key. Android will not install that APK
