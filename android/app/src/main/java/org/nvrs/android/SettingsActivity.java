@@ -13,6 +13,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 public final class SettingsActivity extends Page {
+    @Override
+    Tab activeTab() {
+        return Tab.SETTINGS;
+    }
+
     private Switch fps;
     private EditText limit;
     private Button save;
