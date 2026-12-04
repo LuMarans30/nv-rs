@@ -39,5 +39,7 @@ jobs:
           workspaces: '. -> target'
           shared-key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test Android startup settings on the host
+        run: cargo test --locked -p nv-android
       - name: Check the workspace for Android
         run: cargo check --locked --target aarch64-linux-android --workspace

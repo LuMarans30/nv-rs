@@ -293,7 +293,7 @@ fn machine_memory() -> Option<MachineMemory> {
             avail_page_file: status.ullAvailPageFile,
         })
     }
-    // Linux and macOS: what the system reports, in Windows' fields (`super::machine_table`).
+    // Unix: what the system reports, in Windows' fields (`super::machine_table`).
     #[cfg(not(windows))]
     {
         let m = super::machine_table::this_memory()?;
@@ -435,8 +435,13 @@ mod tests {
         assert_eq!(global_memory_status_ex(&mut e, Ptr::new(AT)), 0);
         assert_eq!(e.kernel.last_error, 87);
         assert_eq!(e.mem.u64(AT + 0x28), 0x1234, "nothing written");
-        // The machine's sizes: Windows', Linux's and macOS's (`machine_table::this_memory`).
-        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
+        // Platforms with a real machine-memory source (see `machine_table::this_memory`).
+        if cfg!(any(
+            windows,
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos"
+        )) {
             e.mem.set_u32(AT, 0x40);
             assert_eq!(global_memory_status_ex(&mut e, Ptr::new(AT)), 1);
             assert_eq!(e.mem.u32(AT), 0x40);
