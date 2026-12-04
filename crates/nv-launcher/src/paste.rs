@@ -3,8 +3,8 @@
 //! empty clipboard, one holding no text (a picture), or one that cannot be opened at all pastes
 //! nothing; it never stops the launcher, and it is read on a thread of its own ([`read_later`]),
 //! so a clipboard owner that is slow to answer never holds the window. The system's clipboard is
-//! arboard's (Windows, macOS, X11 and Wayland), behind [`Clipboard`] so the rules are tested
-//! without one.
+//! arboard's (Windows, macOS, X11 and Wayland; Android has none, see [`System`]), behind
+//! [`Clipboard`] so the rules are tested without one.
 
 /// At most this many characters are pasted: a clipboard holding a huge single line must not make
 /// the launcher draw (or send play.sh) all of it.
@@ -16,12 +16,20 @@ pub trait Clipboard {
     fn text(&mut self) -> Option<String>;
 }
 
-/// The system's clipboard, opened for one paste.
+/// The system's clipboard, opened for one paste. Android has none here: arboard has no backend
+/// there, so a paste on Android pastes nothing.
 pub struct System;
 
 impl Clipboard for System {
     fn text(&mut self) -> Option<String> {
-        arboard::Clipboard::new().ok()?.get_text().ok()
+        #[cfg(not(target_os = "android"))]
+        {
+            arboard::Clipboard::new().ok()?.get_text().ok()
+        }
+        #[cfg(target_os = "android")]
+        {
+            None
+        }
     }
 }
 

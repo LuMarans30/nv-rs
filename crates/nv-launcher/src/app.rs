@@ -2407,14 +2407,14 @@ fn first_monitor(event_loop: &ActiveEventLoop) -> Option<winit::monitor::Monitor
         .or_else(|| event_loop.available_monitors().next())
 }
 
-/// Whether winit runs on Wayland (not X11, Windows or macOS).
+/// Whether winit runs on Wayland (not X11, Windows, macOS or Android).
 fn on_wayland(event_loop: &ActiveEventLoop) -> bool {
-    #[cfg(all(not(windows), not(target_vendor = "apple")))]
+    #[cfg(all(not(windows), not(target_vendor = "apple"), not(target_os = "android")))]
     {
         use winit::platform::wayland::ActiveEventLoopExtWayland;
         event_loop.is_wayland()
     }
-    #[cfg(any(windows, target_vendor = "apple"))]
+    #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
     {
         let _ = event_loop;
         false
@@ -2932,8 +2932,9 @@ fn cannot_draw_then(why: &str, place: &Place, next: &str) {
 }
 
 /// The keyboard library winit needs on Linux and cannot load, if one is missing (as
-/// engine-platform's window layer asks): libxkbcommon always, libxkbcommon-x11 on X11.
-#[cfg(all(not(windows), not(target_vendor = "apple")))]
+/// engine-platform's window layer asks): libxkbcommon always, libxkbcommon-x11 on X11. Android has
+/// none to load (winit's backend takes its keys from the activity), so it is not asked there.
+#[cfg(all(not(windows), not(target_vendor = "apple"), not(target_os = "android")))]
 fn missing_keyboard_library() -> Option<&'static str> {
     if xkbcommon_dl::xkbcommon_option().is_none() {
         return Some("libxkbcommon.so.0");
@@ -3056,7 +3057,7 @@ fn run_window(raw: &[String], log: &mut Option<PathBuf>) -> Ran {
     let place = place::place();
     *log = place.refused.is_none().then(|| place.own.clone());
     let app_own = place.own.clone();
-    #[cfg(all(not(windows), not(target_vendor = "apple")))]
+    #[cfg(all(not(windows), not(target_vendor = "apple"), not(target_os = "android")))]
     if let Some(library) = missing_keyboard_library() {
         cannot_draw(
             &format!("the keyboard library {library} is missing (install libxkbcommon)"),
