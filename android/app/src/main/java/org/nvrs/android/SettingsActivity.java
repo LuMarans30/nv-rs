@@ -1,9 +1,14 @@
 package org.nvrs.android;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
+import android.util.Log;
 import android.view.View;
 import android.widget.*;
 
@@ -25,15 +30,52 @@ public final class SettingsActivity extends Page {
     private Profile.Values loaded;
     private static final int PICK_DRIVER = 8;
     private static final int EDIT_INI = 9;
+    private static final int PICK_GAME = 10;
     private static CompletableFuture<DriverStore.Package> importing;
+    private final Handler importUpdates = new Handler(Looper.getMainLooper());
+    private final Runnable updateImport = this::updateGameImport;
+    private GameImportService.Job shownImportResult;
     private DriverStore drivers;
-    private TextView driverSummary, driverStatus;
-    private Button importDriver, selectDriver, debugDriver, removeDriver;
+    private TextView currentGameFolder, importStatus, importAmount, driverSummary, driverStatus;
+    private ProgressBar importProgress;
+    private Button importGame, importDriver, selectDriver, debugDriver, removeDriver;
 
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
         page("Settings");
+        gameSection();
+        displaySection(state);
+        iniSection();
+        driverSection();
+    }
+
+    private void gameSection() {
+        section("Game files");
+        label("Select the Fallout: New Vegas installation folder. "
+                + "nv-rs copies the game files into this app’s private storage.");
+        currentGameFolder = label("");
+        currentGameFolder.setTextColor(AMBER);
+        currentGameFolder.setPadding(0, dp(8), 0, dp(2));
+        importGame = button("Import game folder", this::pickGame);
+        importStatus = statusLabel();
+        importStatus.setPadding(0, dp(8), 0, 0);
+        importProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        importProgress.setMax(1000);
+        importProgress.setContentDescription("Game import progress");
+        importProgress.setVisibility(View.GONE);
+        styleTransferBar(this, importProgress);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(14));
+        barParams.topMargin = dp(6);
+        body.addView(importProgress, barParams);
+        importAmount = transferText();
+        importAmount.setVisibility(View.GONE);
+        refreshGameImport();
+        if (GameImportService.lastJob() == null && !GameImport.isInstalled(getFilesDir()))
+            setGameStatus("No game folder imported yet.", false);
+    }
+
+    private void displaySection(Bundle state) {
         section("Display");
         fps = new Switch(this);
         fps.setText("Show frame rate");
@@ -58,8 +100,69 @@ public final class SettingsActivity extends Page {
         status.setVisibility(View.GONE);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         loadDisplay(state);
-        iniSection();
-        driverSection();
+    }
+
+    private void pickGame() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(pick, PICK_GAME);
+        } catch (ActivityNotFoundException e) {
+            setGameStatus("No system folder picker available.", true);
+        }
+    }
+
+    private void refreshGameImport() {
+        String folder = GameImport.currentFolder(getFilesDir());
+        currentGameFolder.setText("Current game folder: " + (folder == null ? "None" : folder));
+        importGame.setEnabled(GameImportService.activeJob() == null);
+    }
+
+    private void setGameStatus(String message, boolean error) {
+        importStatus.setTextColor(error ? ERROR_INK : AMBER_DIM);
+        showStatus(importStatus, message);
+    }
+
+    private void updateGameImport() {
+        importUpdates.removeCallbacks(updateImport);
+        GameImportService.Job job = GameImportService.lastJob();
+        if (job == null || shownImportResult == job)
+            return;
+        if (job.future.isDone()) {
+            shownImportResult = job;
+            importProgress.setVisibility(View.GONE);
+            importAmount.setVisibility(View.GONE);
+            try {
+                job.future.join();
+                setGameStatus("Game files imported.", false);
+            } catch (CompletionException failure) {
+                Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                Log.w("nv-rs", "Game folder import failed", cause);
+                setGameStatus("Import failed: "
+                        + (cause.getMessage() == null ? cause.toString() : cause.getMessage()), true);
+            }
+            refreshGameImport();
+            return;
+        }
+        importGame.setEnabled(false);
+        long total = job.progress.totalBytes;
+        boolean checking = total == GameImport.Progress.CHECKING;
+        importProgress.setIndeterminate(total < 0);
+        importProgress.setVisibility(View.VISIBLE);
+        importAmount.setVisibility(checking ? View.GONE : View.VISIBLE);
+        if (checking) {
+            setGameStatus("Checking game files and free space…", false);
+        } else {
+            setGameStatus("Copying game files… You can leave this screen.", false);
+            long copied = job.progress.copiedBytes;
+            if (total >= 0)
+                importProgress.setProgress((int) Math.min(1000, copied * 1000.0 / total));
+            String amount = GameImport.transfer(total, copied);
+            if (!amount.contentEquals(importAmount.getText()))
+                importAmount.setText(amount);
+        }
+        importUpdates.postDelayed(updateImport, 200);
     }
 
     private void loadDisplay(Bundle state) {
@@ -135,8 +238,16 @@ public final class SettingsActivity extends Page {
     @Override
     protected void onResume() {
         super.onResume();
+        refreshGameImport();
+        updateGameImport();
         if (driverSummary != null)
             refreshDrivers();
+    }
+
+    @Override
+    protected void onPause() {
+        importUpdates.removeCallbacks(updateImport);
+        super.onPause();
     }
 
     private void refreshDrivers() {
@@ -175,6 +286,18 @@ public final class SettingsActivity extends Page {
         super.onActivityResult(request, result, data);
         if (request == EDIT_INI) {
             loadDisplay(null);
+            return;
+        }
+        if (request == PICK_GAME) {
+            if (result != RESULT_OK || GameImportService.activeJob() != null)
+                return;
+            Uri uri = data == null ? null : data.getData();
+            if (uri == null) {
+                setGameStatus("The picker did not return a folder.", true);
+                return;
+            }
+            GameImportService.start(this, uri);
+            updateGameImport();
             return;
         }
         if (request != PICK_DRIVER || result != RESULT_OK || data == null || data.getData() == null
