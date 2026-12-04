@@ -11,7 +11,11 @@
 //!   client area takes the child's size (unless borderless), and the device draws in the parent.
 //! - Borderless is winit's borderless full screen on the monitor the machine table describes (the
 //!   primary one, else the first: `crate::machine_table::display::described`), in its real
-//!   pixels (Windows: a popup window over the primary monitor). A framed window is sized and placed
+//!   pixels (Windows: a popup window over the primary monitor). Where the window system names no
+//!   primary monitor (Wayland does not), the borderless window is left for the compositor to
+//!   place (`Fullscreen::Borderless(None)`): the compositor's choice of output, usually the
+//!   focused one or the desktop's main monitor, not on the first one winit listed (#1222). A
+//!   framed window is sized and placed
 //!   in the system's scaled pixels, as the Win32 window thread, which is not DPI aware then, is; its
 //!   client area is the rectangle the game asks for less the frame the game added for it
 //!   (`input::inner_for_game_rect`). Of what the game's style gives its frame on Windows
@@ -64,7 +68,11 @@
 //!   libxkbcommon-x11-0 libwayland-client0 libvulkan1). Android is winit's native-activity
 //!   backend, not this: no window system library is loaded at run time and the keyboard library
 //!   question is not asked, but the loop must own the thread that ran `android_main`, which is the
-//!   `run_on_main_thread` shape macOS already takes.
+//!   `run_on_main_thread` shape macOS already takes. Between the
+//!   activity's suspend and resume its surface does not exist (`winit`'s `suspended`/`resumed`):
+//!   no frame is shown then (the game runs on), and the first frame after the resume is drawn in a
+//!   surface made again on the activity's new window, on the same winit windows (the game keeps
+//!   its own window and swap chain, as it does when a desktop window is hidden and shown).
 //! - The contract with `super` and the drawing side (`super`'s `const _` check): the [`RealWindow`]
 //!   number, the game's own `CreateWindowExA` and `SetWindowPos` arguments (style, rectangle,
 //!   flags: the exe's, by design) and portable calls cross; nothing of winit's.
@@ -89,6 +97,138 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowButtons, WindowId}
 /// How often the window thread looks for windows to make between the system's events (as the
 /// Win32 window thread waits for messages at most 10 ms before it looks).
 const SERVE_EVERY: Duration = Duration::from_millis(10);
+
+/// Android: the activity winit's loop must be told about. The platform has no global for it, so
+/// the program's own entry point (`android_main`, `crates/nv-android`) hands it over before the
+/// game asks for its first window, and the loop that runs on that same thread takes it.
+#[cfg(target_os = "android")]
+static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
+
+/// Android: the activity `android_main` was given (`crate::d3d9real::set_android_app`).
+#[cfg(target_os = "android")]
+pub(super) fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    let _ = ANDROID_APP.set(app);
+}
+
+/// Android: the system's bars (the status bar over the game and the navigation bar beside it) are
+/// hidden, as the game's own full screen has them, and stay hidden until the player swipes one of
+/// their edges (`IMMERSIVE_STICKY`): the decor view's `setSystemUiVisibility` gets `LAYOUT_STABLE`,
+/// `LAYOUT_HIDE_NAVIGATION`, `LAYOUT_FULLSCREEN`, `HIDE_NAVIGATION`, `FULLSCREEN` and
+/// `IMMERSIVE_STICKY` (`View`'s flags, with their values: window content goes behind the bars and
+/// the bars go, and a swipe shows them for a moment without the game's layout changing). The
+/// deprecated call is still the one every Android version from 26 to 36 answers; the API 30+
+/// `WindowInsetsController` would need the same activity and a second spelling of this. Called
+/// from [`Layer::resumed`]: the bars come back with the activity, so they are hidden again each
+/// time it does. The call is posted to the Java main thread: a view belongs to the thread that
+/// made its hierarchy, and `android_main` runs on the activity's own native thread, not that one
+/// (`setSystemUiVisibility` there stops with "Only the original thread that created a view
+/// hierarchy can touch its views").
+#[cfg(target_os = "android")]
+pub(super) fn hide_system_bars() {
+    // The first resume can come before `android_main` has given the activity (the game asks for its
+    // window later); the next resume hides the bars.
+    let Some(app) = ANDROID_APP.get().cloned() else {
+        return;
+    };
+    let posted = app.clone();
+    app.run_on_java_main_thread(Box::new(move || hide_system_bars_now(&posted)));
+}
+
+/// Hide the bars and let the game draw into the display cutout, on the Java UI thread.
+#[cfg(target_os = "android")]
+fn hide_system_bars_now(app: &winit::platform::android::activity::AndroidApp) {
+    use jni::objects::JObject;
+    use jni::sys::jint;
+    use jni::{jni_sig, jni_str, JValue};
+
+    /// `View`'s `SYSTEM_UI_FLAG_*` values.
+    const LAYOUT_STABLE: jint = 0x0000_0100;
+    const LAYOUT_HIDE_NAVIGATION: jint = 0x0000_0200;
+    const LAYOUT_FULLSCREEN: jint = 0x0000_0400;
+    const HIDE_NAVIGATION: jint = 0x0000_0002;
+    const FULLSCREEN: jint = 0x0000_0004;
+    const IMMERSIVE_STICKY: jint = 0x0000_1000;
+
+    // SAFETY: the `JavaVM` is the process's own, taken from the activity the glue crate made it
+    // with, and lives as long as the process (android-activity reads it the same way).
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    // The Java main thread is attached already: attaching it is nothing here, and the local
+    // references this makes die with the frame when the callback returns.
+    let hidden = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        // SAFETY: the activity is the Java object `android_main` was given, alive for the
+        // activity's life; this runs on the Java main thread, so the local reference is the
+        // thread's own and is not used after this call.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let window = env
+            .call_method(
+                &activity,
+                jni_str!("getWindow"),
+                jni_sig!("()Landroid/view/Window;"),
+                &[],
+            )?
+            .l()?;
+        let decor = env
+            .call_method(
+                &window,
+                jni_str!("getDecorView"),
+                jni_sig!("()Landroid/view/View;"),
+                &[],
+            )?
+            .l()?;
+        let flags = LAYOUT_STABLE
+            | LAYOUT_HIDE_NAVIGATION
+            | LAYOUT_FULLSCREEN
+            | HIDE_NAVIGATION
+            | FULLSCREEN
+            | IMMERSIVE_STICKY;
+        env.call_method(
+            &decor,
+            jni_str!("setSystemUiVisibility"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(flags)],
+        )?;
+        let sdk = winit::platform::android::activity::AndroidApp::sdk_version();
+        let cutout_mode = if sdk >= 30 {
+            3 // LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if sdk >= 28 {
+            1 // LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        } else {
+            return Ok(());
+        };
+        let attributes = env
+            .call_method(
+                &window,
+                jni_str!("getAttributes"),
+                jni_sig!("()Landroid/view/WindowManager$LayoutParams;"),
+                &[],
+            )?
+            .l()?;
+        env.set_field(
+            &attributes,
+            jni_str!("layoutInDisplayCutoutMode"),
+            jni_sig!("I"),
+            JValue::Int(cutout_mode),
+        )?;
+        env.call_method(
+            &window,
+            jni_str!("setAttributes"),
+            jni_sig!("(Landroid/view/WindowManager$LayoutParams;)V"),
+            &[JValue::Object(&attributes)],
+        )?;
+        if sdk >= 30 {
+            env.call_method(
+                &window,
+                jni_str!("setDecorFitsSystemWindows"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(false)],
+            )?;
+        }
+        Ok(())
+    });
+    if let Err(e) = hidden {
+        eprintln!("nv-rs: the system's bars could not be hidden ({e})");
+    }
+}
 
 /// A real window: winit's, and what the drawing side reads of it, kept here from the window's own
 /// events and looked up on the window thread, so that the drawing side's reads each frame ask
@@ -279,13 +419,13 @@ pub(super) fn window_thread() -> &'static std::sync::Mutex<std::sync::mpsc::Send
     static THREAD: OnceLock<Mutex<std::sync::mpsc::Sender<Request>>> = OnceLock::new();
     THREAD.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Request>();
-        // macOS: the loop runs on the program's main thread, which the host hands to it
-        // ([`run_on_main_thread`]): the requests go there. Without it no window can be shown.
-        if cfg!(target_vendor = "apple") {
+        // macOS and Android: the loop runs on the program's main thread, which the host hands to
+        // it ([`run_on_main_thread`]): the requests go there. Without it no window can be shown.
+        if cfg!(any(target_vendor = "apple", target_os = "android")) {
             if !MAIN_LOOP.load(Ordering::Acquire) {
                 no_window(
-                    "on macOS the game's window needs the program's main thread, which this \
-                     program did not hand to the window layer",
+                    "on macOS and Android the game's window needs the program's main thread, \
+                     which this program did not hand to the window layer",
                 );
             }
             main_requests().give(rx);
@@ -403,10 +543,12 @@ const MONITORS_WAIT: Duration = Duration::from_secs(10);
 /// loop reads them once when it starts. Where no window can be shown the run ends there, with the
 /// line naming why, as it would when the game makes its window.
 pub(super) fn monitors() -> Monitors {
-    if cfg!(target_vendor = "apple") && !MAIN_LOOP.load(Ordering::Acquire) {
+    if cfg!(any(target_vendor = "apple", target_os = "android"))
+        && !MAIN_LOOP.load(Ordering::Acquire)
+    {
         return Err(
-            "on macOS the window layer needs the program's main thread, which this program did \
-             not hand to it"
+            "on macOS and Android the window layer needs the program's main thread, which this \
+             program did not hand to it"
                 .into(),
         );
     }
@@ -426,9 +568,71 @@ pub(super) fn monitors() -> Monitors {
     })
 }
 
+/// Full display size before the surface exists. Using the decor-inset size here
+/// stretches the game's picture once the window expands into the cutout.
+#[cfg(target_os = "android")]
+fn android_display_size() -> Option<(u32, u32)> {
+    use jni::objects::JObject;
+    use jni::{jni_sig, jni_str, JValue};
+
+    let app = ANDROID_APP.get()?;
+    // SAFETY: the `JavaVM` is the process's own, from the activity the glue crate made it with, and
+    // lives as long as the process (`hide_system_bars_now` reads it the same way).
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let app = app.clone();
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<(u32, u32)>> {
+        // SAFETY: the activity is the Java object `android_main` was given, alive for the
+        // activity's life; the local reference dies with this frame.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let window_manager = env
+            .call_method(
+                &activity,
+                jni_str!("getWindowManager"),
+                jni_sig!("()Landroid/view/WindowManager;"),
+                &[],
+            )?
+            .l()?;
+        let display = env
+            .call_method(
+                &window_manager,
+                jni_str!("getDefaultDisplay"),
+                jni_sig!("()Landroid/view/Display;"),
+                &[],
+            )?
+            .l()?;
+        let point = env.new_object(jni_str!("android/graphics/Point"), jni_sig!("()V"), &[])?;
+        env.call_method(
+            &display,
+            jni_str!("getRealSize"),
+            jni_sig!("(Landroid/graphics/Point;)V"),
+            &[JValue::Object(&point)],
+        )?;
+        let x = env.get_field(&point, jni_str!("x"), jni_sig!("I"))?.i()?;
+        let y = env.get_field(&point, jni_str!("y"), jni_sig!("I"))?.i()?;
+        Ok(u32::try_from(x).ok().zip(u32::try_from(y).ok()))
+    })
+    .ok()
+    .flatten()
+    .filter(|&(w, h)| w > 0 && h > 0)
+}
+
 /// A winit monitor as the machine table takes it.
 fn monitor_of(m: &winit::monitor::MonitorHandle, primary: bool) -> crate::machine_table::Monitor {
     let size = m.size();
+    #[cfg(target_os = "android")]
+    let size = match android_display_size() {
+        Some((w, h)) if (size.width, size.height) != (w, h) => {
+            if size.width != 0 || size.height != 0 {
+                eprintln!(
+                    "nv-rs: the display is {}x{} where the window system said {}x{}; the JVM's \
+                     size is the machine table's",
+                    w, h, size.width, size.height
+                );
+            }
+            winit::dpi::PhysicalSize::new(w, h)
+        }
+        _ => size,
+    };
     crate::machine_table::Monitor {
         size: (size.width, size.height),
         scale: m.scale_factor(),
@@ -461,6 +665,24 @@ fn described_monitor() -> Option<winit::monitor::MonitorHandle> {
         .clone()
 }
 
+/// Whether the window system named a primary monitor when the monitors were read (X11 and macOS
+/// do; Wayland does not). Where it did not, a borderless window is not forced onto the first
+/// monitor winit listed but left for the compositor to place ([`borderless_target`]): with
+/// `Fullscreen::Borderless(None)` the output is the compositor's choice (usually the focused
+/// one), which on a desktop is the monitor it treats as the main one (#1222).
+static PRIMARY_NAMED: AtomicBool = AtomicBool::new(false);
+
+/// The monitor a borderless window is put on: the described one where the window system named a
+/// primary monitor (so the game's screen and its window agree), else `None`, for the compositor
+/// to choose (Wayland, which names no primary monitor).
+fn borderless_target<T>(primary_named: bool, described: Option<T>) -> Option<T> {
+    if primary_named {
+        described
+    } else {
+        None
+    }
+}
+
 /// Where the game's place `(x, y)` (its scaled pixels; the game's 0, 0 is the top left of the
 /// screen it was told about) is on the desktop, for a window at `scale`: the described monitor's
 /// corner plus the place. X11 puts a primary monitor where the desktop's layout has it, not
@@ -486,8 +708,11 @@ fn read_monitors(event_loop: &ActiveEventLoop) {
     }
     let primary = event_loop.primary_monitor();
     let handles: Vec<_> = event_loop.available_monitors().collect();
-    // The monitor the table describes (the primary one, else the first) is the one the borderless
-    // window is put on ([`described_monitor`]), so the game's screen and its window agree.
+    PRIMARY_NAMED.store(primary.is_some(), Ordering::Relaxed);
+    // The monitor the table describes (the primary one, else the first) is the one a borderless
+    // window is put on when the system named a primary ([`described_monitor`]), so the game's
+    // screen and its window agree; where it named none (Wayland), the compositor places the
+    // window itself ([`borderless_target`]).
     let described = crate::machine_table::display::described(
         handles.iter().map(|m| primary.as_ref() == Some(m)),
     );
@@ -559,6 +784,21 @@ pub(super) fn run(requests: Receiver<Request>) {
 
 fn run_loop(requests: Receiver<Request>) {
     let mut builder = EventLoop::builder();
+    // Android: the loop has to be told which activity it serves, and it must run on that
+    // activity's thread, which `run_on_main_thread` made this one.
+    #[cfg(target_os = "android")]
+    match ANDROID_APP.get() {
+        Some(app) => {
+            winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(
+                &mut builder,
+                app.clone(),
+            );
+        }
+        None => no_window(
+            "the activity was not handed to the window layer (the Android program must call \
+             d3d9real::set_android_app in android_main)",
+        ),
+    }
     // The game's window has a thread of its own, not the program's main thread (X11 and Wayland
     // allow it; macOS does not, [`window_thread`]).
     #[cfg(any(
@@ -611,6 +851,12 @@ impl Layer {
     /// Makes the windows asked for since the last look, and looks up whether each top-level window
     /// is minimised (for the drawing side, [`Shown::minimised`]).
     fn serve(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if d3d9_wgpu::is_suspended() {
+            // Android wakes the loop on resume; no surface exists for new window requests yet.
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         read_monitors(event_loop);
         while let Ok(request) = self.requests.try_recv() {
             let id = self.make(event_loop, &request).unwrap_or(0);
@@ -650,7 +896,7 @@ impl Layer {
             }
             let id = next_id();
             keep(id, &shown, top);
-            return Some(id);
+            return self.activated(id);
         }
         let borderless = borderless();
         let frame = input::frame_of_style(request.style);
@@ -662,9 +908,10 @@ impl Layer {
             .with_position(on_described(left, top, scale))
             .with_active(request.show != Showing::Background);
         if borderless {
+            let on = borderless_target(PRIMARY_NAMED.load(Ordering::Relaxed), described_monitor());
             attributes = attributes
                 .with_decorations(false)
-                .with_fullscreen(Some(Fullscreen::Borderless(described_monitor())));
+                .with_fullscreen(Some(Fullscreen::Borderless(on)));
         } else {
             let mut buttons = WindowButtons::empty();
             buttons.set(WindowButtons::CLOSE, frame.close);
@@ -687,6 +934,25 @@ impl Layer {
         let id = next_id();
         keep(id, &shown, id);
         self.tops.insert(winit_id, id);
+        self.activated(id)
+    }
+
+    /// A window the game just made is the window the player is looking at: on Android the
+    /// activity's surface is the active window while the activity is resumed, and no `Focused`
+    /// event follows the window's creation there, so the layer keeps the focus itself. It does
+    /// **not** pass an activation to the game there: `WM_ACTIVATE(1)` is what the game's window
+    /// procedure answers by calling `00a23c00(0)`, which clears `bBackground Mouse` and makes the
+    /// DirectInput mouse exclusive again — the original only gets that message after the window
+    /// lost the focus and got it back, and the port's own window layer skips the first activation
+    /// for the same reason (`input.rs`'s `reactivated`).
+    fn activated(&mut self, id: RealWindow) -> Option<RealWindow> {
+        #[cfg(target_os = "android")]
+        {
+            self.focused = true;
+        }
+        // Where a `Focused` event follows (X11, Wayland, macOS), that event activates the window.
+        #[cfg(not(target_os = "android"))]
+        let _ = id;
         Some(id)
     }
 
@@ -775,7 +1041,23 @@ impl ApplicationHandler for Layer {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Android: the system's bars go while the game's window is up, and again after each resume
+        // (the activity brings them back).
+        #[cfg(target_os = "android")]
+        hide_system_bars();
+        // Android: the activity's window is back (on the first resume it is there before any of
+        // the game's windows). A window's surface was made on the activity's earlier window, which
+        // went away at the suspension, so the drawing side makes it again on this one before the
+        // next frame (d3d9-wgpu's `resume_windows`); elsewhere this changes nothing.
+        d3d9_wgpu::resume_windows();
         self.serve(event_loop);
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Keep the guest window across surface loss, but release input and queue a pause.
+        input::focus_lost();
+        d3d9_wgpu::suspend_windows();
+        input::deactivated();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -784,6 +1066,13 @@ impl ApplicationHandler for Layer {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
         let Some(&id) = self.tops.get(&window) else {
+            // The first events of winit's window come before the game's window is registered (its
+            // size, its first redraw, and the focus). Only the focus is the window's own and
+            // nothing to look up: the game's activation (`input::reactivated`) depends on it, and
+            // on Android it is the only Focused(true) an activity gets until it is left.
+            if let WindowEvent::Focused(focused) = &event {
+                self.focused = *focused;
+            }
             return;
         };
         match event {
@@ -881,9 +1170,6 @@ impl ApplicationHandler for Layer {
                     input::moved(0, 0, wheel);
                 }
             }
-            // The game's mouse not exclusive (`bBackground Mouse=1`): the cursor's place over the
-            // focused window is the game's `WM_MOUSEMOVE`, as on Windows; for an exclusive one the
-            // hold is made again once the game made it exclusive again (`input::cursor_action`).
             WindowEvent::CursorMoved { position, .. } => {
                 if !self.follow(id, input::CursorEvent::Moved).record {
                     return;
@@ -1006,15 +1292,21 @@ pub fn window_moved(e: &mut Engine, handle: u32, rect: [i32; 4], flags: u32) {
     }
 }
 
-/// The game's framed window made the borderless one over `monitor` (the described one), as a
-/// borderless start makes it (`Layer::make`): no frame, winit's borderless full screen on that
-/// monitor, no size held (the compositor gives the monitor's).
+/// The game's framed window made the borderless one, as a borderless start makes it
+/// (`Layer::make`): no frame, winit's borderless full screen, no size held (the compositor gives
+/// the monitor's). The target is `borderless_target` like in `Layer::make`: the described
+/// `monitor` where the window system named a primary one, else `None` for the compositor to place
+/// the window on the desktop's main monitor (#1222) — on Wayland this second path into borderless
+/// must not force the first monitor winit listed either.
 fn fill_screen(w: &Window, monitor: winit::monitor::MonitorHandle) {
     w.set_resizable(true);
     w.set_min_inner_size(None::<LogicalSize<u32>>);
     w.set_max_inner_size(None::<LogicalSize<u32>>);
     w.set_decorations(false);
-    w.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+    w.set_fullscreen(Some(Fullscreen::Borderless(borderless_target(
+        PRIMARY_NAMED.load(Ordering::Relaxed),
+        Some(monitor),
+    ))));
 }
 
 #[cfg(test)]
@@ -1022,8 +1314,6 @@ mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
 
-    /// winit's own key codes, named as `input::dik_of_code` looks them up, give the codes
-    /// Windows' key messages give (a winit upgrade that renamed one would show here).
     #[test]
     fn winits_key_codes_give_the_codes_windows_gives() {
         for (code, dik) in [
@@ -1107,6 +1397,17 @@ mod tests {
         assert_eq!(kept.get(), (336, 279));
         kept.resized(PhysicalSize::new(1280, 720));
         assert_eq!(kept.get(), (1280, 720));
+    }
+
+    /// #1222: a borderless window is put on the described monitor only where the window system
+    /// named a primary one; where it named none (Wayland), it is left to the compositor
+    /// (`None`), which opens it on the desktop's main monitor rather than the first listed.
+    #[test]
+    fn a_borderless_window_follows_the_primary_only_where_one_is_named() {
+        assert_eq!(borderless_target(true, Some(7)), Some(7));
+        assert_eq!(borderless_target(true, None::<u8>), None);
+        assert_eq!(borderless_target(false, Some(7)), None);
+        assert_eq!(borderless_target(false, None::<u8>), None);
     }
 
     /// winit's buttons in DirectInput's order (Back is X1, Forward X2) and its wheel motion.

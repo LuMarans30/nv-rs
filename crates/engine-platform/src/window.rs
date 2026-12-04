@@ -11,11 +11,13 @@
 //! Windows sends a window's procedure while it is created or moved (`WM_CREATE`,
 //! `WM_WINDOWPOSCHANGED`, `WM_ACTIVATE`, ...): the game's procedure (`0086a0a0`) only acts on them
 //! once `Main` exists, and `main` makes its window before `Main`, but a window made or moved
-//! later gets none of them (recorded in the module's functions). Two messages are posted to the
-//! game's queue: `WM_MOUSEMOVE` while the game's mouse is not exclusive and its window active
-//! ([`post_mouse_move`]: its menus follow the cursor then), with `DefWindowProcA` for it, and
+//! later gets none of them (recorded in the module's functions). Posting to the game's queue:
+//! `WM_MOUSEMOVE` while the game's mouse is not exclusive and its window active
+//! ([`post_mouse_move`]: its menus follow the cursor then), with `DefWindowProcA` for it;
 //! `WM_ACTIVATE` when the real window becomes active again after it was not ([`post_activate`]:
-//! the game makes its mouse exclusive again); message boxes (the game shows
+//! the game makes its mouse exclusive again), and its deactivation ([`post_deactivate`]: Android's
+//! suspended activity, where the game opens its pause menu as the original does when its window
+//! loses the focus); message boxes (the game shows
 //! one only to stop: the run stops with its text); `ExitProcess`; `ShellExecuteA`.
 
 use super::KernelObject;
@@ -1012,6 +1014,9 @@ pub fn post_mouse_move(e: &mut Engine, at: [f64; 2], buttons: &[bool; 8]) {
 /// `WM_ACTIVATE`.
 pub const WM_ACTIVATE: u32 = 6;
 
+/// `WA_INACTIVE`.
+const WA_INACTIVE: u32 = 0;
+
 /// The real window became active again after it was not (`crate::d3d9real::Input::reactivated`,
 /// `wparam` the `WM_ACTIVATE` word: `WA_ACTIVE` 1 or `WA_CLICKACTIVE` 2, the high word set while
 /// minimised): the `WM_ACTIVATE` Windows sends the game's main window goes into the game's queue,
@@ -1020,9 +1025,10 @@ pub const WM_ACTIVATE: u32 = 6;
 /// and has the controls make the mouse exclusive again (`00a23c00(0)`: level 5, `bBackground
 /// Mouse`'s flag cleared), so after Alt+Tab back the menus follow the mouse's motion again, as in
 /// the original. Its first activation, when the window is made, the game ignores (before `Main`),
-/// and the window layers do not pass it. The deactivation is not passed either, as before (in the
-/// original it sets `Main` inactive and, in the game, opens the pause menu): unchanged here. One
-/// waits at a time. Nothing before the game has its window.
+/// and the window layers do not pass it. The deactivation is passed only where the window system
+/// says the window is gone for a while rather than merely not in front (Android:
+/// [`post_deactivate`]); Alt+Tab on a desktop is not passed, as before. One waits at a time.
+/// Nothing before the game has its window.
 pub fn post_activate(e: &mut Engine, wparam: u32) {
     let main = e.kernel.main_window;
     if main == 0 {
@@ -1034,6 +1040,16 @@ pub fn post_activate(e: &mut Engine, wparam: u32) {
         Some(waiting) => *waiting = message,
         None => queue.push_front(message),
     }
+}
+
+/// The real window is not the active one any more (Android: the activity was suspended; the
+/// player comes back to it later): the `WM_ACTIVATE` Windows sends a window another one becomes
+/// active over goes into the game's queue, `wparam` `WA_INACTIVE` (`0`), ahead of a waiting mouse
+/// move. The game's procedure (`0086a0a0`) sets `Main` inactive and opens its pause menu, as in
+/// the original when its window lost the focus: the game is paused while the player is away and
+/// waits, paused, for them to unpause it. Nothing before the game has its window.
+pub fn post_deactivate(e: &mut Engine) {
+    post_activate(e, WA_INACTIVE);
 }
 
 // Platform: replaces USER32.DLL DefWindowProcA (import)

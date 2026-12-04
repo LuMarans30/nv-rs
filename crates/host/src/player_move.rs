@@ -1705,7 +1705,7 @@ impl crate::Host {
     pub fn mouse(&mut self, motion: [i32; 3], buttons: [bool; 8]) {
         self.join();
         // The real game window's mouse (a backend drawing it, every system) moves and clicks too.
-        let (motion, buttons, pointer, reactivated) = {
+        let (motion, buttons, pointer, reactivated, deactivated) = {
             let w = engine_platform::d3d9real::take_input();
             let mut b = buttons;
             for (held, window) in b.iter_mut().zip(w.buttons) {
@@ -1720,6 +1720,7 @@ impl crate::Host {
                 b,
                 w.pointer.filter(|_| w.pointer_moved),
                 w.reactivated,
+                w.deactivated,
             )
         };
         // A scripted run (`NV_MOVE_KEYS`) drives the menus with keys; the real mouse moving over
@@ -1751,6 +1752,14 @@ impl crate::Host {
         engine_platform::dinput::mouse_move(e, motion[0], motion[1], motion[2]);
         for (button, down) in buttons.into_iter().enumerate() {
             engine_platform::dinput::mouse_button(e, button, down);
+        }
+        // A deactivation of the real window (Android: the activity was suspended, the screen or
+        // another app took the player away) goes to the game's procedure too: Windows sends it a
+        // window another one becomes active over, and the game's procedure pauses the game (its
+        // pause menu opens), as the original does when its window loses the focus. Before an
+        // activation: a suspension and a resume in the same frame end active and unpaused.
+        if deactivated {
+            engine_platform::window::post_deactivate(e);
         }
         // An activation of the real window after it was not active goes to the game's procedure
         // first (it makes the game's mouse exclusive again), as Windows sends it.
