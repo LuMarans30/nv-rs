@@ -11,6 +11,7 @@
 #![cfg_attr(windows, allow(dead_code))]
 
 use super::{input, shot, Input};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `DIK_F11`, `DIK_F12`.
 const DIK_F11: u8 = 0x57;
@@ -221,6 +222,172 @@ fn button_into(i: &mut Input, index: usize, down: bool) {
     }
 }
 
+/// The menu input mode sampled with the mouse buttons at the start of the guest frame.
+/// Android's touch pointer stays selected after lift; desktop's menu mode is unchanged.
+static TOUCH_POINTER: AtomicBool = AtomicBool::new(false);
+
+pub fn touch_pointer_active() -> bool {
+    TOUCH_POINTER.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Click {
+    #[default]
+    Idle,
+    Hover,
+    Press,
+    Held,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct TouchPointer {
+    selected: bool,
+    contact: bool,
+    click: Click,
+}
+
+impl TouchPointer {
+    fn press(&mut self) -> bool {
+        // Finish the previous click before letting another finger move its pointer.
+        if self.click != Click::Idle {
+            return false;
+        }
+        self.selected = true;
+        self.contact = true;
+        self.click = Click::Hover;
+        true
+    }
+
+    fn lift(&mut self) {
+        self.contact = false;
+        if self.click == Click::Held {
+            self.click = Click::Release;
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.contact = false;
+        self.click = Click::Idle;
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn pad_activity(&mut self) {
+        // A pad may take over only after the mouse-up has reached the guest.
+        if self.click == Click::Idle {
+            self.selected = false;
+        }
+    }
+
+    fn sample(&mut self) -> (bool, bool) {
+        // The guest picks a hovered tile with the button up. Give it a frame for that,
+        // then a frame with the button down, even when both OS edges arrived together.
+        let phase = self.click;
+        self.click = match phase {
+            Click::Hover => Click::Press,
+            Click::Press if self.contact => Click::Held,
+            Click::Press => Click::Release,
+            Click::Release => Click::Idle,
+            _ => phase,
+        };
+        (
+            matches!(phase, Click::Press | Click::Held),
+            matches!(phase, Click::Hover | Click::Release),
+        )
+    }
+}
+
+pub(super) fn touch_press(at: (f64, f64), size: (f64, f64)) -> bool {
+    let (Some(at), Ok(mut i)) = (pointer_fraction(at, size), input().lock()) else {
+        return false;
+    };
+    if !i.touch.press() {
+        return false;
+    }
+    point_into(&mut i, at);
+    true
+}
+
+pub(super) fn touch_lift(at: (f64, f64), size: (f64, f64)) {
+    if let Ok(mut i) = input().lock() {
+        if let Some(at) = pointer_fraction(at, size) {
+            point_into(&mut i, at);
+        }
+        i.touch.lift();
+    }
+}
+
+pub(super) fn touch_cancel() {
+    if let Ok(mut i) = input().lock() {
+        i.touch.cancel();
+        i.pointer_moved = false;
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn pad_activity() {
+    if let Ok(mut i) = input().lock() {
+        i.touch.pad_activity();
+    }
+}
+
+pub(super) fn sample_touch(i: &mut Input, now: &mut Input) {
+    let (down, moved) = i.touch.sample();
+    now.buttons[0] |= down;
+    now.pointer_moved |= moved;
+    TOUCH_POINTER.store(
+        cfg!(target_os = "android") && i.touch.selected,
+        Ordering::Relaxed,
+    );
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+
+    #[test]
+    fn touch_tap_keeps_pointer_mode_through_release_and_idle() {
+        let mut touch = TouchPointer::default();
+        assert!(touch.press());
+        touch.lift(); // Both events before the guest polls.
+        for (down, moved) in [(false, true), (true, false), (false, true)] {
+            assert!(!touch.press(), "don't move an unfinished click");
+            touch.pad_activity();
+            assert_eq!(touch.sample(), (down, moved));
+            assert!(touch.selected, "pad must not steal an unfinished click");
+        }
+        assert_eq!(touch.sample(), (false, false));
+        assert!(touch.selected, "lifting the finger isn't gamepad input");
+        touch.pad_activity();
+        assert!(!touch.selected);
+        assert!(touch.press());
+        assert!(touch.selected);
+    }
+
+    #[test]
+    fn touch_drag_stays_down_and_focus_loss_drops_any_outstanding_click() {
+        let mut input = Input::default();
+        assert!(input.touch.press());
+        assert_eq!(input.touch.sample(), (false, true));
+        assert!(input.touch.sample().0);
+        assert!(input.touch.sample().0);
+        input.touch.lift();
+        assert_eq!(input.touch.sample(), (false, true));
+        for samples in 0..=2 {
+            assert!(input.touch.press());
+            for _ in 0..samples {
+                input.touch.sample();
+            }
+            lose_focus(&mut input);
+            assert_eq!(input.touch.sample(), (false, false));
+            assert!(!input.touch.selected);
+        }
+        assert!(input.touch.press());
+        input.touch.cancel();
+        assert_eq!(input.touch.sample(), (false, false));
+    }
+}
+
 /// The mouse moved by `dx`, `dy` counts and the wheel by `wheel` (120 a notch), relative, as the
 /// raw input Windows hands an exclusive mouse (`win32.rs`'s `raw_mouse`).
 pub(super) fn moved(dx: i32, dy: i32, wheel: i32) {
@@ -310,6 +477,7 @@ pub(super) fn focus_lost() {
 
 fn lose_focus(i: &mut Input) {
     release(i);
+    i.touch = TouchPointer::default();
     i.pointer_moved = false;
 }
 

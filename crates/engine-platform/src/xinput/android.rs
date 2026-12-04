@@ -30,6 +30,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+mod touch;
+
 /// Android `InputDevice` source flags (`android.view.InputDevice` / `<android/input.h>`).
 pub const SOURCE_CLASS_JOYSTICK: u32 = 0x0000_0010;
 pub const SOURCE_GAMEPAD: u32 = 0x0000_0401;
@@ -521,9 +523,20 @@ struct List {
     pads: Vec<Pad>,
     not_pads: HashSet<i32>,
     next_key: u64,
+    touch_enabled: bool,
+    touch: touch::TouchPad,
 }
 
 impl List {
+    fn touch_available(&self) -> bool {
+        self.touch_enabled && !self.pads.iter().any(|p| !p.gone)
+    }
+
+    fn update_touch_overlay(&self) {
+        #[cfg(target_os = "android")]
+        d3d9_wgpu::touch_pad::set_visible(self.touch_available());
+    }
+
     fn live(&mut self) -> impl Iterator<Item = &mut Pad> {
         self.pads.iter_mut().filter(|p| !p.gone)
     }
@@ -546,6 +559,8 @@ impl List {
             .unwrap_or(self.pads.len());
         self.pads.insert(at, pad);
         self.moved_from(at + 1);
+        self.touch.clear();
+        self.update_touch_overlay();
     }
 
     fn mark_gone(&mut self, device_id: i32) {
@@ -557,6 +572,7 @@ impl List {
             self.pads[at].gone = true;
             self.pads[at].wanted = (0, 0);
             self.moved_from(at + 1);
+            self.update_touch_overlay();
         }
     }
 
@@ -582,6 +598,7 @@ impl Shared {
 
     fn release_all(&self) {
         let mut list = self.list();
+        list.touch.clear();
         let mut stopped_rumble = false;
         for pad in list.live() {
             pad.model.release_all();
@@ -610,11 +627,20 @@ pub struct AndroidPads {
 
 impl PadList for AndroidPads {
     fn count(&mut self) -> usize {
-        self.shared.list().live().count()
+        let mut list = self.shared.list();
+        if list.touch_available() {
+            1
+        } else {
+            list.live().count()
+        }
     }
 
     fn get_state(&mut self, n: usize, state: &mut [u8; 16]) -> u32 {
         let mut list = self.shared.list();
+        if n == 0 && list.touch_available() {
+            *state = list.touch.state();
+            return ERROR_SUCCESS;
+        }
         let Some(pad) = list.live().nth(n) else {
             return ERROR_DEVICE_NOT_CONNECTED;
         };
@@ -624,6 +650,9 @@ impl PadList for AndroidPads {
 
     fn set_state(&mut self, n: usize, left: u16, right: u16) -> u32 {
         let mut list = self.shared.list();
+        if n == 0 && list.touch_available() {
+            return ERROR_SUCCESS; // The software pad has no motors.
+        }
         let Some(pad) = list.live().nth(n) else {
             return ERROR_DEVICE_NOT_CONNECTED;
         };
@@ -640,12 +669,28 @@ pub fn release_all() {
     shared().release_all();
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn touch_event(event: &winit::event::Touch, size: (u32, u32)) -> bool {
+    let mut list = shared().list();
+    list.touch_available() && list.touch.event(event, size)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn clear_touch() {
+    shared().list().touch.clear();
+}
+
 /// Starts the Android pad poll and rumble threads (once) and returns the [`PadList`].
 #[cfg(target_os = "android")]
 pub fn start() -> AndroidPads {
     static STARTED: std::sync::Once = std::sync::Once::new();
     let s = shared().clone();
     STARTED.call_once(|| {
+        {
+            let mut list = s.list();
+            list.touch_enabled = true;
+            list.update_touch_overlay();
+        }
         let reading = s.clone();
         let _ = std::thread::Builder::new()
             .name("nv-rs pads".into())
@@ -658,35 +703,55 @@ pub fn start() -> AndroidPads {
     AndroidPads { shared: s }
 }
 
-/// Feed a pad key; true consumes it rather than sending it to DirectInput.
-#[cfg(target_os = "android")]
-pub fn key(device_id: i32, keycode: u32, down: bool) -> bool {
-    if !is_gamepad_key(keycode) || !ensure_device(device_id) {
-        return false;
-    }
-    let mut list = shared().list();
-    let Some(pad) = list.live().find(|p| p.device_id == device_id) else {
-        return false;
+/// A new press or deflection can take menu focus from the pointer. Device discovery, button
+/// releases, stick drift and repeated reports of a held control must not take it back.
+#[cfg(any(target_os = "android", test))]
+fn menu_input_started(before: Controls, after: Controls) -> bool {
+    // XInput's recommended left/right stick dead zones and trigger threshold.
+    let crossed = |old: i16, new: i16, dead: i16| {
+        (old <= dead && new > dead) || (old >= -dead && new < -dead)
     };
-    if !pad.model.key(keycode, down) {
-        return false;
-    }
-    pad.refresh();
-    true
+    let trigger = |old, new| old <= 30 && new > 30;
+    after.state(0).buttons & !before.state(0).buttons != 0
+        || crossed(before.left_x, after.left_x, 7849)
+        || crossed(before.left_y, after.left_y, 7849)
+        || crossed(before.right_x, after.right_x, 8689)
+        || crossed(before.right_y, after.right_y, 8689)
+        || trigger(before.left_trigger, after.left_trigger)
+        || trigger(before.right_trigger, after.right_trigger)
 }
 
-/// Feed a motion axis into the pad.
+/// Feeds a key into the pad. `None` lets the key reach DirectInput; `Some` consumes it, with
+/// `true` for a new pad action that can take menu focus.
 #[cfg(target_os = "android")]
-pub fn axis(device_id: i32, axis: u32, value: f32) {
+pub fn key(device_id: i32, keycode: u32, down: bool) -> Option<bool> {
+    if !is_gamepad_key(keycode) || !ensure_device(device_id) {
+        return None;
+    }
+    let mut list = shared().list();
+    let pad = list.live().find(|p| p.device_id == device_id)?;
+    let before = pad.controls;
+    if !pad.model.key(keycode, down) {
+        return None;
+    }
+    pad.refresh();
+    Some(menu_input_started(before, pad.controls))
+}
+
+/// Feeds one motion axis into the pad. Returns whether this started a new pad action.
+#[cfg(target_os = "android")]
+pub fn axis(device_id: i32, axis: u32, value: f32) -> bool {
     if !ensure_device(device_id) {
-        return;
+        return false;
     }
     let mut list = shared().list();
     let Some(pad) = list.live().find(|p| p.device_id == device_id) else {
-        return;
+        return false;
     };
+    let before = pad.controls;
     pad.model.axis(axis, value);
     pad.refresh();
+    menu_input_started(before, pad.controls)
 }
 
 #[cfg(target_os = "android")]
@@ -1441,6 +1506,69 @@ mod tests {
 
         shared.list().mark_gone(10);
         assert_eq!(pads.count(), 2);
+    }
+
+    #[test]
+    fn menu_input_started_ignores_drift_holds_and_releases() {
+        let idle = Controls::default();
+        for action in [
+            Controls {
+                south: true,
+                ..idle
+            },
+            Controls { up: true, ..idle },
+            Controls {
+                left_x: -15000,
+                ..idle
+            },
+            Controls {
+                right_y: 15000,
+                ..idle
+            },
+            Controls {
+                right_trigger: 128,
+                ..idle
+            },
+        ] {
+            assert!(menu_input_started(idle, action));
+            assert!(!menu_input_started(action, action));
+            assert!(!menu_input_started(action, idle));
+        }
+        let drift = Controls {
+            left_x: 1000,
+            right_y: -2000,
+            left_trigger: 5,
+            ..idle
+        };
+        assert!(!menu_input_started(idle, drift));
+    }
+
+    #[test]
+    fn physical_pad_preempts_the_touch_slot_until_disconnected() {
+        let shared = Arc::new(Shared::default());
+        shared.list().touch_enabled = true;
+        let mut pads = AndroidPads {
+            shared: shared.clone(),
+        };
+        let mut state = [0; 16];
+        assert_eq!(pads.count(), 1);
+        assert_eq!(pads.get_state(0, &mut state), ERROR_SUCCESS);
+        assert_eq!(pads.set_state(0, 1, 0), ERROR_SUCCESS);
+        let mut physical = Pad::new(12, 1, AxisLayout::default(), Vibrators::None);
+        physical.model.key(KEYCODE_BUTTON_B, true);
+        physical.refresh();
+        shared.list().add(physical);
+        assert_eq!(pads.count(), 1);
+        assert_eq!(pads.get_state(0, &mut state), ERROR_SUCCESS);
+        assert_eq!(
+            super::super::PadState::from_bytes(&state).buttons,
+            buttons::B
+        );
+        shared.list().mark_gone(12);
+        assert_eq!(pads.count(), 1);
+        assert_eq!(pads.get_state(0, &mut state), ERROR_SUCCESS);
+        assert_eq!(super::super::PadState::from_bytes(&state).buttons, 0);
+        assert_eq!(pads.get_state(1, &mut state), ERROR_DEVICE_NOT_CONNECTED);
     }
 
     #[test]
