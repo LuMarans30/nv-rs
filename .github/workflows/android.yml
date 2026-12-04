@@ -41,6 +41,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test Android startup settings on the host
         run: cargo test --locked -p nv-android -p nv-android-settings
+      - name: Test the Android driver ZIP and ELF checks on the host
+        run: |
+          classes=$(mktemp -d)
+          javac -d "$classes" android/app/src/main/java/org/nvrs/android/DriverArchive.java android/tests/DriverArchiveTest.java
+          java -cp "$classes" org.nvrs.android.DriverArchiveTest
       - name: Test the Android INI editor on the host
         run: |
           classes=$(mktemp -d)

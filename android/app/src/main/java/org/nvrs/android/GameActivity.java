@@ -7,9 +7,10 @@ import android.util.Log;
 
 import java.io.IOException;
 
-/** Runs in :game, not the launcher. */
+/** Runs in :game, not the launcher. Keep the driver and its files valid until the process exits. */
 public final class GameActivity extends NativeActivity {
     private static boolean prepared;
+    private static DriverStore.Guard driverInUse;
     private static ProfileSession profileInUse;
 
     @Override public void onCreate(Bundle state) {
@@ -19,6 +20,7 @@ public final class GameActivity extends NativeActivity {
             } catch (IOException e) {
                 throw new IllegalStateException("Could not protect the game's profile", e);
             }
+            driverInUse = new DriverStore(this).prepareGame();
             prepared = true;
         }
         super.onCreate(state);

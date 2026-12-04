@@ -1,3 +1,4 @@
+// Changed for nv-rs: Android can initialize and verify a custom Vulkan loader; vendor/README.md.
 use alloc::{borrow::ToOwned as _, boxed::Box, ffi::CString, string::String, sync::Arc, vec::Vec};
 use core::{
     ffi::{c_void, CStr},
@@ -571,8 +572,6 @@ impl super::Instance {
         desc: &crate::InstanceDescriptor<'_>,
         callback: Option<Box<super::CreateInstanceCallback>>,
     ) -> Result<Self, crate::InstanceError> {
-        profiling::scope!("Init Vulkan Backend");
-
         let entry = unsafe {
             profiling::scope!("Load vk library");
             // ohos support is already fixed on ash main, but it's unclear when
@@ -586,6 +585,15 @@ impl super::Instance {
         .map_err(|err| {
             crate::InstanceError::with_source(String::from("missing Vulkan entry points"), err)
         })?;
+        unsafe { Self::init_with_entry(desc, callback, entry) }
+    }
+
+    pub(super) unsafe fn init_with_entry(
+        desc: &crate::InstanceDescriptor<'_>,
+        callback: Option<Box<super::CreateInstanceCallback>>,
+        entry: ash::Entry,
+    ) -> Result<Self, crate::InstanceError> {
+        profiling::scope!("Init Vulkan Backend");
         let version = {
             profiling::scope!("vkEnumerateInstanceVersion");
             unsafe { entry.try_enumerate_instance_version() }
@@ -878,6 +886,10 @@ impl crate::Instance for super::Instance {
     type A = super::Api;
 
     unsafe fn init(desc: &crate::InstanceDescriptor<'_>) -> Result<Self, crate::InstanceError> {
+        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        if let Some(instance) = super::android_driver::try_instance(desc) {
+            return Ok(instance);
+        }
         unsafe { Self::init_with_callback(desc, None) }
     }
 

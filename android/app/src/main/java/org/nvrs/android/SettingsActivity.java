@@ -1,10 +1,16 @@
 package org.nvrs.android;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
 import android.widget.*;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public final class SettingsActivity extends Page {
     private Switch fps;
@@ -12,7 +18,12 @@ public final class SettingsActivity extends Page {
     private Button save;
     private TextView status;
     private Profile.Values loaded;
+    private static final int PICK_DRIVER = 8;
     private static final int EDIT_INI = 9;
+    private static CompletableFuture<DriverStore.Package> importing;
+    private DriverStore drivers;
+    private TextView driverSummary, driverStatus;
+    private Button importDriver, selectDriver, debugDriver, removeDriver;
 
     @Override
     public void onCreate(Bundle state) {
@@ -43,6 +54,7 @@ public final class SettingsActivity extends Page {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         loadDisplay(state);
         iniSection();
+        driverSection();
     }
 
     private void loadDisplay(Bundle state) {
@@ -81,11 +93,165 @@ public final class SettingsActivity extends Page {
             open.run();
     }
 
+    private void driverSection() {
+        section("GPU driver");
+        drivers = new DriverStore(this);
+        String unavailable = drivers.unavailable();
+        if (unavailable != null) {
+            label("Stock (system Vulkan). " + unavailable);
+            return;
+        }
+        driverSummary = label("");
+        driverSummary.setTextColor(AMBER);
+        driverSummary.setPadding(0, 0, 0, dp(4));
+        selectDriver = button("Choose driver", this::chooseDriver);
+        importDriver = button("Import Turnip ZIP", () -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
+                            new String[] { "application/zip", "application/x-zip-compressed",
+                                    "application/octet-stream" });
+            try {
+                startActivityForResult(pick, PICK_DRIVER);
+            } catch (android.content.ActivityNotFoundException e) {
+                driverStatus.setText("No system document picker available.");
+            }
+        });
+        debugDriver = button("Set Turnip TU_DEBUG", this::editDebug);
+        removeDriver = button("Remove selected package", this::removeDriver);
+        driverStatus = label("");
+        driverStatus.setTextColor(AMBER);
+        driverStatus.setPadding(0, dp(8), 0, 0);
+        driverStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        refreshDrivers();
+        if (importing != null)
+            watchImport(importing);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (driverSummary != null)
+            refreshDrivers();
+    }
+
+    private void refreshDrivers() {
+        driverSummary.setText(drivers.summary());
+        boolean idle = importing == null;
+        boolean hasSelection = false;
+        try {
+            hasSelection = drivers.selected() != null;
+        } catch (IOException ignored) {
+            /* Choose Stock to replace an unreadable selection. */ }
+        importDriver.setEnabled(idle);
+        selectDriver.setEnabled(idle);
+        debugDriver.setEnabled(idle && hasSelection);
+        removeDriver.setEnabled(idle && hasSelection);
+    }
+
+    private void chooseDriver() {
+        List<DriverStore.Package> packages = drivers.installed();
+        String[] names = new String[packages.size() + 1];
+        names[0] = "Stock (system Vulkan)";
+        for (int i = 0; i < packages.size(); i++)
+            names[i + 1] = packages.get(i).title();
+        showChoices(this, "GPU driver for the next launch", names, (dialog, index) -> {
+            try {
+                drivers.select(index == 0 ? null : packages.get(index - 1));
+                driverStatus.setText("Driver selection saved.");
+            } catch (IOException e) {
+                driverStatus.setText(e.getMessage());
+            }
+            refreshDrivers();
+        });
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == EDIT_INI) {
             loadDisplay(null);
+            return;
+        }
+        if (request != PICK_DRIVER || result != RESULT_OK || data == null || data.getData() == null
+                || driverSummary == null || importing != null)
+            return;
+        android.net.Uri uri = data.getData();
+        DriverStore store = drivers;
+        importing = CompletableFuture.supplyAsync(() -> {
+            try {
+                return store.install(uri);
+            } catch (IOException e) {
+                throw new CompletionException(e);
+            }
+        });
+        watchImport(importing);
+    }
+
+    private void watchImport(CompletableFuture<DriverStore.Package> job) {
+        driverStatus.setText("Checking driver package...");
+        refreshDrivers();
+        job.whenComplete((driver, error) -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed())
+                return;
+            if (importing == job)
+                importing = null;
+            if (importing != null)
+                return;
+            driverStatus.setText(error == null ? "Imported " + driver.title() + ". Use Choose driver to enable it."
+                    : "Import failed: "
+                            + (error.getCause() == null ? error.getMessage() : error.getCause().getMessage()));
+            refreshDrivers();
+        }));
+    }
+
+    private void editDebug() {
+        try {
+            DriverStore.Package driver = drivers.selected();
+            if (driver == null)
+                return;
+            EditText flags = new EditText(this);
+            flags.setSingleLine(true);
+            flags.setHint("e.g. nolrz");
+            styleInput(this, flags);
+            flags.setText(drivers.debug(driver));
+            LinearLayout wrap = new LinearLayout(this);
+            wrap.setPadding(dp(20), dp(8), dp(20), dp(8));
+            wrap.addView(flags, new LinearLayout.LayoutParams(-1, -2));
+            AlertDialog dialog = showDialog(this, dialogBuilder(this, "TU_DEBUG for " + driver.name)
+                    .setMessage("Comma-separated Turnip flags for this package only. Leave blank for defaults.")
+                    .setView(wrap).setNegativeButton("Cancel", null).setPositiveButton("Save", null));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                try {
+                    drivers.debug(driver, flags.getText().toString().trim());
+                    driverStatus.setText("Turnip flags saved for the next launch.");
+                    dialog.dismiss();
+                } catch (IOException e) {
+                    flags.setError(e.getMessage());
+                }
+            });
+        } catch (IOException e) {
+            driverStatus.setText(e.getMessage());
+        }
+    }
+
+    private void removeDriver() {
+        try {
+            DriverStore.Package driver = drivers.selected();
+            if (driver == null)
+                return;
+            showDialog(this, dialogBuilder(this, "Remove " + driver.name + "?")
+                    .setMessage("The next launch uses stock Vulkan.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Remove", (dialog, which) -> {
+                        try {
+                            drivers.remove(driver);
+                            driverStatus.setText("Driver package removed.");
+                        } catch (IOException e) {
+                            driverStatus.setText(e.getMessage());
+                        }
+                        refreshDrivers();
+                    }));
+        } catch (IOException e) {
+            driverStatus.setText(e.getMessage());
         }
     }
 
