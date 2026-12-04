@@ -107,6 +107,7 @@ static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = O
 /// Android: the activity `android_main` was given (`crate::d3d9real::set_android_app`).
 #[cfg(target_os = "android")]
 pub(super) fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    crate::xinput::android::set_android_app(app.clone());
     let _ = ANDROID_APP.set(app);
 }
 
@@ -1035,6 +1036,21 @@ fn key_name(key: PhysicalKey) -> Option<String> {
     }
 }
 
+/// Android: the `AKEYCODE_*` a game pad's `winit` key event carries. winit names the d-pad as the
+/// arrow keys and leaves every other game pad button as the activity's own Android keycode.
+#[cfg(target_os = "android")]
+fn android_keycode(key: PhysicalKey) -> Option<u32> {
+    use winit::keyboard::{KeyCode, NativeKeyCode};
+    match key {
+        PhysicalKey::Unidentified(NativeKeyCode::Android(code)) => Some(code),
+        PhysicalKey::Code(KeyCode::ArrowUp) => Some(crate::xinput::android::KEYCODE_DPAD_UP),
+        PhysicalKey::Code(KeyCode::ArrowDown) => Some(crate::xinput::android::KEYCODE_DPAD_DOWN),
+        PhysicalKey::Code(KeyCode::ArrowLeft) => Some(crate::xinput::android::KEYCODE_DPAD_LEFT),
+        PhysicalKey::Code(KeyCode::ArrowRight) => Some(crate::xinput::android::KEYCODE_DPAD_RIGHT),
+        _ => None,
+    }
+}
+
 impl ApplicationHandler for Layer {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
         self.serve(event_loop);
@@ -1057,6 +1073,8 @@ impl ApplicationHandler for Layer {
         // Keep the guest window across surface loss, but release input and queue a pause.
         input::focus_lost();
         d3d9_wgpu::suspend_windows();
+        #[cfg(target_os = "android")]
+        crate::xinput::android::release_all();
         input::deactivated();
     }
 
@@ -1096,6 +1114,8 @@ impl ApplicationHandler for Layer {
                 self.deactivated = true;
                 input::focus_lost();
                 self.let_go();
+                #[cfg(target_os = "android")]
+                crate::xinput::android::release_all();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(e) = windows().get(&id) {
@@ -1139,10 +1159,26 @@ impl ApplicationHandler for Layer {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.alt = modifiers.state().alt_key(),
             WindowEvent::KeyboardInput {
+                device_id,
                 event,
                 is_synthetic,
                 ..
             } => {
+                #[cfg(not(target_os = "android"))]
+                let _ = device_id;
+                // A game pad's buttons are XInput state, not keyboard keys: the pad's own events
+                // are consumed here (and a hybrid device's keyboard keys fall through).
+                #[cfg(target_os = "android")]
+                if let Some(keycode) = android_keycode(event.physical_key) {
+                    use winit::platform::android::DeviceIdExtAndroid;
+                    if crate::xinput::android::key(
+                        device_id.android_device_id(),
+                        keycode,
+                        event.state == ElementState::Pressed,
+                    ) {
+                        return;
+                    }
+                }
                 let name = key_name(event.physical_key);
                 if let Some(dik) = input::key_event(is_synthetic, name.as_deref()) {
                     input::key(
@@ -1169,6 +1205,15 @@ impl ApplicationHandler for Layer {
                 if wheel != 0 {
                     input::moved(0, 0, wheel);
                 }
+            }
+            #[cfg(target_os = "android")]
+            WindowEvent::AxisMotion {
+                device_id,
+                axis,
+                value,
+            } => {
+                use winit::platform::android::DeviceIdExtAndroid;
+                crate::xinput::android::axis(device_id.android_device_id(), axis, value as f32);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if !self.follow(id, input::CursorEvent::Moved).record {

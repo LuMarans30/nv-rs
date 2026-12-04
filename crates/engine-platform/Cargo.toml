@@ -73,7 +73,11 @@ libc = "0.2"
 [target.'cfg(target_vendor = "apple")'.dependencies]
 raw-window-metal = "=1.1.0"
 
-# Android: access to the activity for immersive mode and display sizing.
+# Android: the activity's Java side, from the game's window (`d3d9real/winit_window.rs` hides the
+# status and navigation bars on the activity's decor view when the game's window comes up, and
+# again after each resume) and from the system's pads (`xinput/android.rs`: the `InputDevice`s, the
+# keys and axes `winit` delivers, and the pad's own vibrator). The version `android-activity` 0.6
+# uses: already in the lock.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
 
