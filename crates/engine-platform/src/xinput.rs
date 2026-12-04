@@ -18,7 +18,9 @@
 //! that SDL's controller database has a line for ([`sdl_db`], [`dinput_order`]), each turned into
 //! XInput's state by position ([`layout`]); the game's four users run over all of them ([`Chain`]).
 //! On Linux (the Steam Deck among them) the pads are read from the kernel's event devices, Steam's
-//! virtual pad first when Steam started the game (`linux.rs`, [`evdev`]).
+//! virtual pad first when Steam started the game (`linux.rs`, [`evdev`]). On Android the system's
+//! `InputDevice`s are read through the activity's Java side (`android.rs`), their keys and axes
+//! arriving from `winit`'s Android window layer and their rumble through the device's vibrator.
 //!
 //! Measured on Windows 11 (`xinput1_3.dll`, `xinput1_4.dll`, `xinput9_1_0.dll`, 64-bit, no pad,
 //! 2026-11-18): a user with no pad answers `ERROR_DEVICE_NOT_CONNECTED` to both calls and the
@@ -33,6 +35,7 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod win32;
 
+pub mod android;
 pub mod chain;
 pub mod dinput_order;
 pub mod evdev;
@@ -156,7 +159,8 @@ pub fn set_source(e: &mut Engine, source: Option<Box<dyn PadSource>>) {
 /// and the controller database's pads read as HID devices ([`hid_win::start`], the database with
 /// the player's lines over it: [`sdl_db::Database::with_players_lines`]), through
 /// [`install_system`]. On Linux: the pads read from the kernel's event devices (`linux::start`),
-/// through [`install_lists`]. macOS: none yet (every user "not connected").
+/// through [`install_lists`]. On Android: the system's `InputDevice`s (`android::start`), through
+/// [`install_lists`]. macOS: none yet (every user "not connected").
 pub fn use_system_pads(e: &mut Engine) -> String {
     #[cfg(windows)]
     {
@@ -177,7 +181,14 @@ pub fn use_system_pads(e: &mut Engine) -> String {
          own Controls settings turn the pad and its vibration off)"
             .to_string()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        install_lists(e, vec![Box::new(android::start())]);
+        "nv-rs: game pads through Android InputDevice (the game's own Controls settings turn \
+         the pad and its vibration off)"
+            .to_string()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     {
         set_source(e, None);
         "nv-rs: game pads: not read on this system yet (keyboard and mouse)".to_string()
