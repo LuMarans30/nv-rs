@@ -34,6 +34,9 @@ public final class SettingsActivity extends Page {
     private Button save;
     private TextView status;
     private Profile.Values loaded;
+    private boolean fpsEdited, limitEdited, syncingDisplay;
+    private boolean refreshingDisplay, savingDisplay;
+    private int displayRead;
     private static final int PICK_DRIVER = 8;
     private static final int PICK_GAME = 10;
     private static final int PICK_PLAYER_DATA = 11;
@@ -156,6 +159,7 @@ public final class SettingsActivity extends Page {
     private void playerOperation(String message) {
         playerBusy = true;
         refreshPlayerData();
+        updateDisplayControls();
         playerMessage(message, false);
     }
 
@@ -163,10 +167,8 @@ public final class SettingsActivity extends Page {
         playerBusy = false;
         refreshPlayerData();
         playerMessage(error == null ? success : error, error != null);
-        if (error == null && (loaded == null || (fps.isChecked() == loaded.fps
-                && limit.getText().toString().trim().equals(Long.toString(loaded.limit))))) {
-            loadDisplay(null);
-        }
+        if (error == null) loaded = null;
+        loadDisplay();
     }
 
     private void displaySection(Bundle state) {
@@ -176,6 +178,9 @@ public final class SettingsActivity extends Page {
         fps.setMinHeight(dp(48));
         fps.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         styleSwitch(this, fps);
+        fps.setOnCheckedChangeListener((view, checked) -> {
+            if (!syncingDisplay) fpsEdited = true;
+        });
         body.addView(fps);
 
         LinearLayout limitRow = new LinearLayout(this);
@@ -229,8 +234,21 @@ public final class SettingsActivity extends Page {
         status = statusLabel();
         status.setTextColor(ERROR_INK);
         status.setPadding(0, dp(8), 0, 0);
-        onTextChanged(limit, () -> displayError(null));
-        loadDisplay(state);
+        onTextChanged(limit, () -> {
+            if (!syncingDisplay) {
+                limitEdited = true;
+                displayError(null);
+            }
+        });
+
+        loaded = Profile.cached(PlayerData.location(this).tree);
+        fpsEdited = state != null && state.containsKey("fps");
+        limitEdited = state != null && state.containsKey("limit");
+        boolean initialFps = loaded != null && loaded.fps;
+        String initialLimit = loaded == null ? "" : Long.toString(loaded.limit);
+        syncDisplay(fpsEdited ? state.getBoolean("fps") : initialFps,
+                limitEdited ? state.getString("limit", "") : initialLimit);
+        loadDisplay();
     }
 
     private static void onTextChanged(EditText input, Runnable changed) {
@@ -304,19 +322,21 @@ public final class SettingsActivity extends Page {
         importUpdates.postDelayed(updateImport, 200);
     }
 
-    private void loadDisplay(Bundle state) {
-        enable(false);
+    private void loadDisplay() {
+        int read = ++displayRead;
+        refreshingDisplay = true;
+        updateDisplayControls();
         displayError(null);
         Profile.request(this, -1, -1, (values, error) -> {
-            if (error != null) {
+            if (read != displayRead || playerBusy) return;
+            refreshingDisplay = false;
+            if (error == null) {
+                show(values);
+            } else {
+                loaded = null;
                 displayError(error);
-                return;
             }
-            show(values);
-            if (state != null && state.containsKey("limit")) {
-                fps.setChecked(state.getBoolean("fps"));
-                limit.setText(state.getString("limit"));
-            }
+            updateDisplayControls();
         });
     }
 
@@ -523,6 +543,7 @@ public final class SettingsActivity extends Page {
     }
 
     private void save() {
+        if (!save.isEnabled() || loaded == null) return;
         long n;
         try {
             n = Long.parseLong(limit.getText().toString().trim());
@@ -535,16 +556,19 @@ public final class SettingsActivity extends Page {
             return;
         }
         int changeFps = fps.isChecked() == loaded.fps ? -1 : (fps.isChecked() ? 1 : 0);
-        enable(false);
+        savingDisplay = true;
+        updateDisplayControls();
         displayError(null);
         Profile.request(this, changeFps, n == loaded.limit ? -1 : n, (values, error) -> {
+            savingDisplay = false;
             if (error != null) {
                 displayError(error);
-                enable(true);
-                return;
+            } else {
+                fpsEdited = limitEdited = false;
+                show(values);
+                Toast.makeText(this, "Display settings saved", Toast.LENGTH_SHORT).show();
             }
-            show(values);
-            Toast.makeText(this, "Display settings saved", Toast.LENGTH_SHORT).show();
+            updateDisplayControls();
         });
     }
 
@@ -554,23 +578,32 @@ public final class SettingsActivity extends Page {
 
     private void show(Profile.Values values) {
         loaded = values;
-        fps.setChecked(values.fps);
-        limit.setText(Long.toString(values.limit));
-        enable(true);
+        syncDisplay(fpsEdited ? fps.isChecked() : values.fps,
+                limitEdited ? limit.getText().toString() : Long.toString(values.limit));
     }
 
-    private void enable(boolean on) {
-        fps.setEnabled(on);
-        limit.setEnabled(on);
-        save.setEnabled(on);
+    private void syncDisplay(boolean checked, String limitText) {
+        syncingDisplay = true;
+        if (fps.isChecked() != checked) {
+            fps.setChecked(checked);
+            fps.jumpDrawablesToCurrentState();
+        }
+        if (!limitText.contentEquals(limit.getText())) limit.setText(limitText);
+        syncingDisplay = false;
+    }
+
+    private void updateDisplayControls() {
+        boolean editable = loaded != null && !playerBusy && !savingDisplay;
+        fps.setEnabled(editable);
+        limit.setEnabled(editable);
+        // Cached settings are safe to show immediately, but don't save against a stale baseline.
+        save.setEnabled(editable && !refreshingDisplay);
     }
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        if (loaded != null) {
-            state.putBoolean("fps", fps.isChecked());
-            state.putString("limit", limit.getText().toString());
-        }
+        if (fpsEdited) state.putBoolean("fps", fps.isChecked());
+        if (limitEdited) state.putString("limit", limit.getText().toString());
     }
 }
