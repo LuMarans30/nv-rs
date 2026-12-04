@@ -88,7 +88,14 @@ impl FirstLight {
             window.scale_factor(),
             window.is_visible().unwrap_or(false)
         ));
-        match Gpu::new(window.clone()) {
+        let gpu = Gpu::new(window.clone()).or_else(|reason| {
+            #[cfg(target_arch = "aarch64")]
+            if wgpu::hal::vulkan::android_driver::retry_with_stock(&reason) {
+                return Gpu::new(window.clone());
+            }
+            Err(reason)
+        });
+        match gpu {
             Ok(gpu) => {
                 logcat::info(&format!(
                     "nv-rs: swap chain {}x{} {:?} {:?}, latency {}",
