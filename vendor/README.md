@@ -52,3 +52,13 @@ published render pass path) and compare the pictures with the old build's. No CI
 crate alone (`cargo clippy` and `cargo test --lib vulkan::pipeline_library`, features `vulkan,dx12`,
 with its dev-dependencies left out to build offline), and d3d9-wgpu's frame tests on a Vulkan device
 with pipeline libraries.
+
+## winit 0.30.13
+
+- Source: the crates.io package `winit` 0.30.13 (the winit contributors,
+  https://github.com/rust-windowing/winit, commit e9809ef54b18499bb4f2cac945719ecc2a61061b), copied
+  from the local cargo registry. Left out: the `examples`, `tests`, `docs` and `FEATURES.md` folders
+  and files not needed to build, the packaging files (`Cargo.lock`, `Cargo.toml.orig`,
+  `.cargo_vcs_info.json`, `.cargo-ok`), and the `[[example]]` and `[[test]]` target declarations
+  those folders would have needed. The source is otherwise unchanged.
+- Licence: Apache-2.0, unchanged (`winit/LICENSE`).
