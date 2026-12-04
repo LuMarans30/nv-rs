@@ -121,6 +121,18 @@ pub trait WindowAttributesExtAndroid {}
 
 impl WindowAttributesExtAndroid for WindowAttributes {}
 
+/// Additional methods on [`DeviceId`](crate::event::DeviceId) that are specific to Android.
+pub trait DeviceIdExtAndroid {
+    /// Returns the Android `InputDevice` ID associated with this event source.
+    fn android_device_id(&self) -> i32;
+}
+
+impl DeviceIdExtAndroid for crate::event::DeviceId {
+    fn android_device_id(&self) -> i32 {
+        self.0 .0
+    }
+}
+
 pub trait EventLoopBuilderExtAndroid {
     /// Associates the [`AndroidApp`] that was passed to `android_main()` with the event loop
     ///

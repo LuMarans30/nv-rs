@@ -60,5 +60,22 @@ with pipeline libraries.
   from the local cargo registry. Left out: the `examples`, `tests`, `docs` and `FEATURES.md` folders
   and files not needed to build, the packaging files (`Cargo.lock`, `Cargo.toml.orig`,
   `.cargo_vcs_info.json`, `.cargo-ok`), and the `[[example]]` and `[[test]]` target declarations
-  those folders would have needed. The source is otherwise unchanged.
+  those folders would have needed. `src/` is unchanged apart from the two files below.
 - Licence: Apache-2.0, unchanged (`winit/LICENSE`).
+- Why: Android game pads and joysticks arrive as `android_activity` motion events whose axes winit
+  0.30 turns into touches and drops. The patch emits `WindowEvent::AxisMotion` for a joystick-class
+  source and exposes the Android `InputDevice` id, so `engine-platform`'s Android pad reader
+  (`xinput/android.rs`) can feed the game's XInput state and rumble the pad.
+
+### Changes
+
+| Change | Files |
+| --- | --- |
+| Android: a joystick or game pad motion event's axes are emitted as `WindowEvent::AxisMotion` (the Android axis ids kept) instead of a touch with the axes dropped; `DeviceId`'s Android `InputDevice` id is exposed by `DeviceIdExtAndroid::android_device_id`. | `src/platform/android.rs`, `src/platform_impl/android/mod.rs` |
+
+### Updating to a newer winit
+
+Copy the new version's package over `vendor/winit` (without `examples`, `tests`, `docs`,
+`FEATURES.md` and the packaging files), drop the example and test target declarations its
+`Cargo.toml` names, and re-apply the two changes above. Keep the same winit version in
+`crates/engine-platform/Cargo.toml` and `crates/nv-android/Cargo.toml`.
