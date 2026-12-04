@@ -1,0 +1,146 @@
+name: Android APK release
+
+on:
+  push:
+    branches: [feat/android-port]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.repository == 'LuMarans30/nv-rs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      signing: ${{ steps.sign.outputs.signing }}
+    env:
+      ANDROID_NDK_VERSION: '27.0.12077973'
+      ANDROID_BUILD_TOOLS: '35.0.0'
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          gradle-version: '8.13'
+      - name: Install Android SDK and NDK components
+        run: |
+          # The hosted runner has the SDK tools installed, but not on PATH.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+            "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Set up the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: android-release-ndk-${{ env.ANDROID_NDK_VERSION }}
+      - name: Build the release APK
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          gradle --no-daemon -p android/app assembleRelease
+      - name: Package licence notices
+        run: |
+          cargo tree --locked --target aarch64-linux-android -p nv-android -p nv-android-settings \
+            -e normal --prefix none --format '{p}' > "$RUNNER_TEMP/android-crates.txt"
+          sh scripts/package-licences.sh "$RUNNER_TEMP/android-crates.txt"
+          mkdir -p "$RUNNER_TEMP/android-release"
+          mapfile -t notices < <(awk -F '\t' '!/^#/ && NF == 2 { print $1 }' distribution/notices.txt)
+          git archive --format=zip --output="$RUNNER_TEMP/android-release/nv-rs-android-notices.zip" HEAD \
+            LICENSE LEGAL.md distribution/THIRD-PARTY-NOTICES.txt distribution/licenses "${notices[@]}"
+      - name: Sign and verify the release APK
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          keystore_dir=$(mktemp -d)
+          trap 'rm -rf -- "$keystore_dir"' EXIT
+          keystore="$keystore_dir/release.p12"
+          if [[ -z "$KEYSTORE_BASE64" && -z "$KEYSTORE_PASSWORD" ]]; then
+            signing=disposable
+            KEYSTORE_PASSWORD=$(openssl rand -hex 24)
+            export KEYSTORE_PASSWORD
+            keytool -genkeypair -storetype PKCS12 -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD \
+              -alias nv-rs-android -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=nv-rs Android Preview'
+          elif [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" ]]; then
+            signing=persistent
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          else
+            echo 'Set both Android signing secrets or leave both unset for disposable preview signing.' >&2
+            exit 1
+          fi
+          apk="$RUNNER_TEMP/android-release/nv-rs-android-arm64-v8a.apk"
+          apksigner="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
+          "$apksigner" sign --ks "$keystore" --ks-key-alias nv-rs-android \
+            --ks-pass env:KEYSTORE_PASSWORD --v4-signing-enabled false --out "$apk" \
+            android/app/build/outputs/apk/release/nv-rs-android-release-unsigned.apk
+          "$apksigner" verify --verbose "$apk"
+          echo "signing=$signing" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nv-rs-android-release
+          path: ${{ runner.temp }}/android-release/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+
+  publish:
+    if: github.repository == 'LuMarans30/nv-rs'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nv-rs-android-release
+          path: release
+      - name: Publish the APK to the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: LuMarans30/nv-rs
+          SIGNING: ${{ needs.build.outputs.signing }}
+        run: |
+          # One tag per push run, even if several pushes build in parallel.
+          tag="android-build-$GITHUB_RUN_ID"
+          apk=release/nv-rs-android-arm64-v8a.apk
+          notices=release/nv-rs-android-notices.zip
+          notes="$RUNNER_TEMP/android-release-notes.md"
+          {
+            echo "Automated Android arm64-v8a preview (Android 8.0+) from commit $GITHUB_SHA."
+            echo 'No game files or GPU drivers are included.'
+            if [[ "$SIGNING" == disposable ]]; then
+              echo
+              echo 'This APK uses a disposable signing key. It cannot update a previously installed build in place; back up your data before uninstalling.'
+            fi
+          } > "$notes"
+          draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          case "$draft" in
+            false)
+              echo "Release $tag is already published."
+              ;;
+            true)
+              # Resume a previous attempt that stopped while uploading assets.
+              gh release upload "$tag" "$apk" "$notices" --clobber
+              gh release edit "$tag" --draft=false --latest=false --notes-file "$notes"
+              ;;
+            *)
+              gh release create "$tag" "$apk" "$notices" --target "$GITHUB_SHA" \
+                --prerelease --latest=false --title "Android preview (${GITHUB_SHA:0:12})" --notes-file "$notes"
+              ;;
+          esac
