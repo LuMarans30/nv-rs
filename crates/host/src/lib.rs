@@ -404,6 +404,9 @@ impl Host {
             // The game's own `main` (`WinMain`, after the CRT start-up above) as its main
             // thread: `NiInit`, the INI files, the window, `Main`, the renderer, the scene
             // graph, the world, then its message loop, one frame per `Host::main_frame`.
+            #[cfg(target_os = "android")]
+            engine_platform::profile_io::with_startup_ini_snapshot(|| movement.start_main(&mut engine));
+            #[cfg(not(target_os = "android"))]
             movement.start_main(&mut engine);
             None
         } else {
