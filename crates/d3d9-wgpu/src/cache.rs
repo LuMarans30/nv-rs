@@ -179,14 +179,26 @@ pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> 
 /// `src/fingerprint.rs`): sixteen hex digits.
 const SOURCES: &str = env!("D3D9_WGPU_PIPELINE_SOURCES");
 
-/// The pipeline cache file's name without `.bin`: wgpu's name for the adapter, then the first eight
-/// digits of the sources' fingerprint.
+/// On Android the same vendor/device may be served by stock or Turnip. Upstream's key is just the
+/// IDs; split it further using the actual driver's strings, not the launcher selection. Keep the
+/// old names on desktop, and don't carry the old, shared Android cache into either driver.
+fn adapter_cache_key(info: &wgpu::AdapterInfo, per_driver: bool) -> Option<String> {
+    let key = wgpu::util::pipeline_cache_key(info)?;
+    if !per_driver {
+        return Some(key);
+    }
+    let identity = format!("{}:{}{}", info.driver.len(), info.driver, info.driver_info);
+    Some(format!("{key}_drv{:016x}", hash(identity.as_bytes())))
+}
+
+/// The pipeline cache file's name without `.bin`: the adapter key, then the first eight digits of
+/// the sources' fingerprint.
 pub(crate) fn cache_stem(adapter: &str, sources: &str) -> String {
     format!("{adapter}-{}", &sources[..8])
 }
 
 /// Whether `stem` names a pipeline cache file an earlier build wrote for this adapter: only names
-/// wgpu's key gives (`wgpu_pipeline_cache_BACKEND_...`), so nothing else in the folder can match:
+/// matching its key (`wgpu_pipeline_cache_BACKEND_...`), so nothing else in the folder can match:
 /// `ADAPTER` (before the fingerprint) and `ADAPTER-XXXXXXXX` (eight hex digits) other than
 /// `current`. A file renamed aside (`ADAPTER.bin.bak`) is not ours.
 fn earlier_build(stem: &str, adapter: &str, current: &str) -> bool {
@@ -456,12 +468,12 @@ impl PipelineCacheFile {
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
-        // wgpu's name for this adapter, then the sources' fingerprint (build.rs): a build whose
+        // The adapter key, then the sources' fingerprint (build.rs): a build whose
         // converted shaders or layouts may differ gets a file of its own, so its first start is
         // not "warm" (which would leave its unlisted shaders' libraries to a cache made for other
         // shaders): it makes every library at the start, from the previous build's entries where
         // they still match.
-        let adapter = wgpu::util::pipeline_cache_key(info)?;
+        let adapter = adapter_cache_key(info, cfg!(target_os = "android"))?;
         let name = cache_stem(&adapter, sources);
         // A folder that cannot be made (a read-only place, a path that is no folder) means no
         // cache, with one line: never a failed start. A relative path is taken from the working
@@ -1019,6 +1031,30 @@ mod tests {
         file.save_if_due(1, true);
     }
 
+    #[test]
+    fn android_driver_caches_do_not_carry_each_others_files() {
+        let mut info =
+            wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan);
+        info.vendor = 0x5143;
+        info.device = 825;
+        info.driver = "Qualcomm".into();
+        let shared = adapter_cache_key(&info, false).unwrap();
+        let stock = adapter_cache_key(&info, true).unwrap();
+        info.driver = "turnip".into();
+        info.driver_info = "Mesa 25.3.0".into();
+        let turnip = adapter_cache_key(&info, true).unwrap();
+        info.driver_info = "Mesa 25.3.1".into();
+        let update = adapter_cache_key(&info, true).unwrap();
+        assert_eq!(adapter_cache_key(&info, false).unwrap(), shared);
+        let old = "1111111111111111";
+        let current = cache_stem(&turnip, "2222222222222222");
+        assert!(earlier_build(&cache_stem(&turnip, old), &turnip, &current));
+        for other in [shared, stock, update] {
+            assert_ne!(other, turnip);
+            assert!(!earlier_build(&cache_stem(&other, old), &turnip, &current));
+        }
+    }
+
     /// On a Vulkan device, through the real cache: a build's first start reads the previous
     /// build's file as its start (not warm, carried) and keeps it until its own is written, then
     /// removes it; its next start reads its own (warm). A previous file over the cap is not carried
@@ -1036,7 +1072,8 @@ mod tests {
             .unwrap()
             .join(format!("d3d9-wgpu-carry-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let adapter = wgpu::util::pipeline_cache_key(&info).expect("Vulkan names a file");
+        let adapter =
+            adapter_cache_key(&info, cfg!(target_os = "android")).expect("Vulkan names a file");
         let file = |fp: &str| dir.join(format!("{}.bin", cache_stem(&adapter, fp)));
         let (one, two, three) = ("1111111111111111", "2222222222222222", "3333333333333333");
         // The first build: nothing to start from.
@@ -1107,7 +1144,8 @@ mod tests {
             .unwrap()
             .join(format!("d3d9-wgpu-line-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let adapter = wgpu::util::pipeline_cache_key(&info).expect("Vulkan names a file");
+        let adapter =
+            adapter_cache_key(&info, cfg!(target_os = "android")).expect("Vulkan names a file");
         let file = |fp: &str| dir.join(format!("{}.bin", cache_stem(&adapter, fp)));
         let builds = ["1", "2", "3", "4", "5"].map(|d| d.repeat(16));
         let mut kept = Vec::new();
