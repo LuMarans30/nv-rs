@@ -1507,6 +1507,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv-android-settings"
+version = "0.1.0"
+dependencies = [
+ "game-profile",
+ "jni",
+]
+
+[[package]]
 name = "nv-launcher"
 version = "0.1.0"
 dependencies = [

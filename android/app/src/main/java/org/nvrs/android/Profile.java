@@ -1,0 +1,58 @@
+package org.nvrs.android;
+
+import android.app.Activity;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Read or edit the actual game profile on a single IO thread, never SharedPreferences. */
+final class Profile {
+    private static final ExecutorService io = Executors.newSingleThreadExecutor();
+    private static native String update(String files, int showFps, long limit, boolean mayMigrate) throws IOException;
+
+    private static Values update(Activity activity, int fps, long limit) throws IOException {
+        String path = activity.getFilesDir().getAbsolutePath();
+        ProfileSession session;
+        try {
+            session = ProfileSession.open(activity.getFilesDir(), false);
+        } catch (IOException e) {
+            if (fps != -1 || limit != -1) throw e;
+            return new Values(update(path, -1, -1, false)); // Read only while the game owns it.
+        }
+        try (ProfileSession ignored = session) {
+            return new Values(update(path, fps, limit, true));
+        }
+    }
+
+    interface Result { void done(Values values, String error); }
+    static final class Values {
+        final boolean fps;
+        final long limit;
+        final String note;
+        Values(String result) {
+            String[] fields = result.split("\n", 3);
+            fps = fields[0].equals("1");
+            limit = Long.parseLong(fields[1]);
+            note = fields[2];
+        }
+    }
+
+    // -1 means leave that key alone. With both -1, only legacy migration may write.
+    static void request(Activity activity, int fps, long limit, Result result) {
+        io.execute(() -> {
+            Values values = null;
+            String error = null;
+            try {
+                System.loadLibrary("nv_android_settings");
+                values = update(activity, fps, limit);
+            } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
+                error = e.toString();
+            }
+            final Values answer = values;
+            final String message = error;
+            activity.runOnUiThread(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) result.done(answer, message);
+            });
+        });
+    }
+}
