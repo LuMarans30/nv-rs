@@ -690,6 +690,93 @@ pub fn start_menu_create(e: &mut Engine, flag_a: u8, flag_b: u8) -> bool {
     })
 }
 
+/// The pause menu's backdrop is a mesh authored for a 16:9 interface — `Interface\PauseScreen\
+/// PauseScreen01.NIF`, the `pause_background` tile of `Data\Menus\Options\start_menu.xml`
+/// (`<x> screen(width) / 2 </x>`, `<y> 480 </y>`, no width of its own) — so its size is the mesh's:
+/// `960 * 16/9 = 1706.67` interface units, which is `1706.67 / 0.75 = 2275.6` px at this phone's
+/// 2772x1280 (measured 2026-12-02 in the pause menu: the darkened, CRT-patterned area spans
+/// x = 248…2520, 2272 px, full height, with the frame undarkened beside it; the image-space blur
+/// itself covers the whole screen, and the menu background's target and the renderer's group are
+/// both 2772x1280, so neither is at fault).
+/// `NiAVObject::SetScale` (`00440490`, a float to `this + 0x64`).
+const NODE_SET_SCALE: u32 = 0x0044_0490;
+/// `Interface::GetScreenWidth` / `GetScreenHeight` (`00715d40` / `00715da0`), the interface's own
+/// screen size in interface units (2079 x 960 here, the screen's shape).
+const INTERFACE_SCREEN_WIDTH: u32 = 0x0071_5d40;
+const INTERFACE_SCREEN_HEIGHT: u32 = 0x0071_5da0;
+
+/// The node scale that makes a 16:9-authored backdrop reach both edges of a screen
+/// `width` x `height` interface units across: the screen's aspect over 16:9, never under 1.0 (a
+/// 16:9 or narrower screen is left alone).
+pub fn backdrop_scale(width: f32, height: f32) -> f32 {
+    if !(width > 0.0) || !(height > 0.0) {
+        return 1.0;
+    }
+    let aspect = f64::from(width) / f64::from(height);
+    let needed = aspect * 9.0 / 16.0;
+    if needed > 1.0 {
+        needed as f32
+    } else {
+        1.0
+    }
+}
+
+/// [`start_menu_create`] and then the pause menu's backdrop scaled to cover the screen's width —
+/// the port's row `bPauseBackdropCovers` (`NV_PAUSE_BACKDROP_COVERS_SCREEN`,
+/// `crates/host/src/pause_backdrop_covers.rs`), which registers this over `007cb7d0`.
+///
+/// Only that one tile's node is scaled: the menus, the button column and the HUD are untouched, and
+/// the backdrop's own top and bottom overflow the screen (it is a dark overlay with a CRT pattern,
+/// so 22% larger is not visible).
+pub fn start_menu_create_covering(e: &mut Engine, flag_a: u8, flag_b: u8) -> bool {
+    let made = start_menu_create(e, flag_a, flag_b);
+    if made {
+        pause_backdrop_covers_screen(e);
+    }
+    made
+}
+
+/// The `pause_background` tile of the start menu, its model scaled by [`backdrop_scale`].
+fn pause_backdrop_covers_screen(e: &mut Engine) {
+    let menu = e.mem.u32(START_MENU);
+    if menu == 0 {
+        return;
+    }
+    let root = e.get(
+        Ptr::<engine_bs::units::bsmenu::menu::Menu>::new(menu),
+        engine_bs::units::bsmenu::menu::Menu::pMenu,
+    );
+    if root.is_null() {
+        return;
+    }
+    let width = e.call(INTERFACE_SCREEN_WIDTH, &args![]).f32();
+    let height = e.call(INTERFACE_SCREEN_HEIGHT, &args![]).f32();
+    let scale = backdrop_scale(width, height);
+    if scale <= 1.0 {
+        return;
+    }
+    // The tile's name, as the game's own `Tile::GetChildByName` compares it (a NUL-terminated
+    // `char *` in guest memory): the stack frame's own bytes, not an allocation.
+    e.with_stack(0x20, |e, frame| {
+        let name = frame.addr();
+        e.mem.set_cstr(name, b"pause_background");
+        let tile = engine_bs::units::bsmenu::tile::tile_get_child_by_name(e, root, Ptr::new(name));
+        if tile.is_null() {
+            return;
+        }
+        let model = e.get(tile, engine_bs::units::bsmenu::tile::Tile::spModel);
+        if model.is_null() {
+            return;
+        }
+        // The scale to multiply: the tile itself fits the NIF to its bounds by a scale of its own
+        // (setting ours would replace that fit — measured 2026-12-02: the backdrop came out *narrower*,
+        // 2 080 px, instead of wider), so this one is multiplied in: `NiAVObject::m_fScale` is the
+        // float `NiAVObject::SetScale` writes, at `+0x64`.
+        let current = e.mem.f32(model.addr().wrapping_add(0x64));
+        e.call(NODE_SET_SCALE, &args![model, current * scale]);
+    });
+}
+
 fn start_menu_create_body(e: &mut Engine, frame: u32, flag_a: u8, flag_b: u8) -> bool {
     let now = e.call(TICK_COUNT, &args![]).u32();
     e.set_global(TICK_CREATED, now);
@@ -5161,6 +5248,21 @@ mod tests {
 
     type Calls = Rc<RefCell<Vec<(u32, Vec<u32>)>>>;
     type Values = Rc<RefCell<HashMap<(u32, u32), f32>>>;
+
+    /// The pause backdrop's node scale: the screen's aspect over 16:9, so the 16:9-authored mesh
+    /// reaches both edges of a wider screen; 16:9, 4:3 and a missing size are left alone (1.0).
+    #[test]
+    fn the_backdrop_scale_is_the_aspect_over_sixteen_by_nine() {
+        // This phone's interface screen: 2079 x 960 units (2.1656) -> 1.2182, the 22% the measured
+        // 2 272-px backdrop needed to reach 2 772 px.
+        assert!((super::backdrop_scale(2079.0, 960.0) - 1.218_164).abs() < 1e-5);
+        assert_eq!(super::backdrop_scale(1706.6667, 960.0), 1.0); // 16:9
+        assert_eq!(super::backdrop_scale(1280.0, 960.0), 1.0); // 4:3
+        assert_eq!(super::backdrop_scale(2560.0, 1080.0), 1.333_333_4); // 21:9
+        assert_eq!(super::backdrop_scale(0.0, 960.0), 1.0);
+        assert_eq!(super::backdrop_scale(2079.0, 0.0), 1.0);
+        assert_eq!(super::backdrop_scale(f32::NAN, 960.0), 1.0);
+    }
 
     /// Every callee outside this file (functions of the exe and import
     /// slots): the rig doubles all of them.
