@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{Axis, InputEvent, KeyAction, Keycode, MotionAction};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -33,6 +33,26 @@ pub(crate) use crate::cursor::{
 pub(crate) use crate::icon::NoIcon as PlatformIcon;
 
 static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
+
+/// The motion axes a game pad or joystick can report (`AMOTION_EVENT_AXIS_*`), emitted as
+/// `WindowEvent::AxisMotion` (their Android axis ids kept).
+const JOYSTICK_AXES: [Axis; 15] = [
+    Axis::X,
+    Axis::Y,
+    Axis::Z,
+    Axis::Rx,
+    Axis::Ry,
+    Axis::Rz,
+    Axis::HatX,
+    Axis::HatY,
+    Axis::Ltrigger,
+    Axis::Rtrigger,
+    Axis::Throttle,
+    Axis::Rudder,
+    Axis::Wheel,
+    Axis::Gas,
+    Axis::Brake,
+];
 
 /// Returns the minimum `Option<Duration>`, taking into account that `None`
 /// equates to an infinite timeout, not a zero timeout (so can't just use
@@ -376,6 +396,35 @@ impl<T: 'static> EventLoop<T> {
             InputEvent::MotionEvent(motion_event) => {
                 let window_id = window::WindowId(WindowId);
                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
+
+                // Game pads and joysticks arrive as motion events whose axes would otherwise be
+                // dropped by the touch conversion below. Emit each axis as an `AxisMotion` event;
+                // the framework includes every axis the device has in each event (the ones the
+                // device lacks read as 0), so the receiver sees the current state of all of them.
+                let source: u32 = motion_event.source().into();
+                const SOURCE_CLASS_JOYSTICK: u32 = 0x0000_0010;
+                const SOURCE_GAMEPAD: u32 = 0x0000_0400;
+                if source & (SOURCE_CLASS_JOYSTICK | SOURCE_GAMEPAD) != 0 {
+                    if motion_event.pointer_count() > 0 {
+                        let pointer = motion_event.pointer_at_index(0);
+                        for axis in JOYSTICK_AXES {
+                            let axis_id: u32 = axis.into();
+                            let value = pointer.axis_value(axis) as f64;
+                            callback(
+                                event::Event::WindowEvent {
+                                    window_id,
+                                    event: event::WindowEvent::AxisMotion {
+                                        device_id,
+                                        axis: axis_id,
+                                        value,
+                                    },
+                                },
+                                self.window_target(),
+                            );
+                        }
+                    }
+                    return input_status;
+                }
 
                 let phase = match motion_event.action() {
                     MotionAction::Down | MotionAction::PointerDown => {
@@ -763,7 +812,7 @@ impl From<u64> for WindowId {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct DeviceId(i32);
+pub struct DeviceId(pub(crate) i32);
 
 impl DeviceId {
     pub const fn dummy() -> Self {
