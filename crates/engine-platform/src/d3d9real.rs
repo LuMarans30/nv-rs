@@ -265,9 +265,25 @@ pub fn monitors() -> Result<Vec<crate::machine_table::Monitor>, String> {
     window_layer::monitors()
 }
 
+/// Android: the activity `android_main` was given, handed to the window layer before the game asks
+/// for its first window (winit's Android loop must be told which activity it serves, and it runs
+/// on the thread that entry point was called on: [`run_on_main_thread`]). The port's Android
+/// program (`crates/nv-android`) calls this once, at its start.
+#[cfg(target_os = "android")]
+pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    window_layer::set_android_app(app)
+}
+
+/// Restore immersive mode on resume, including for the no-installation diagnostic window.
+#[cfg(target_os = "android")]
+pub fn hide_system_bars() {
+    window_layer::hide_system_bars()
+}
+
 /// Runs `game` on a thread of its own and the window layer's loop on the calling thread, which
-/// must be the program's main thread: macOS, where winit's loop runs only there (the viewer does
-/// this there). Never returns: the process ends from the game's side, or when `game` returns.
+/// must be the program's main thread: macOS and Android, where winit's loop runs only there (the
+/// viewer does this on macOS, the Android program on Android). Never returns: the process ends
+/// from the game's side, or when `game` returns.
 #[cfg(not(windows))]
 pub fn run_on_main_thread(game: Box<dyn FnOnce() + Send>) -> ! {
     window_layer::run_on_main_thread(game)
@@ -653,6 +669,11 @@ pub struct Input {
     /// word (`input::reactivated`), which the host hands to the game's window procedure
     /// (`crate::window::post_activate`).
     pub reactivated: Option<u32>,
+    /// The window stopped being the active one since the last frame (Android: the activity was
+    /// suspended, `input::deactivated`): the host hands the game's window procedure the
+    /// `WM_ACTIVATE` Windows sends then (`crate::window::post_deactivate`), which pauses the game
+    /// (its pause menu) while the player is away.
+    pub deactivated: bool,
 }
 
 impl Default for Input {
@@ -664,6 +685,7 @@ impl Default for Input {
             pointer: None,
             pointer_moved: false,
             reactivated: None,
+            deactivated: false,
         }
     }
 }
@@ -740,7 +762,7 @@ pub fn held_keys() -> [bool; 256] {
 
 /// The real window's input for this frame: the keys and buttons held, the motion since the last
 /// call (taken: it starts again from 0), the cursor's place with whether it moved since (the move
-/// taken too), and a reactivation of the window since (taken).
+/// taken too), a reactivation of the window since (taken), and whether it was deactivated (taken).
 pub fn take_input() -> Input {
     match input().lock() {
         Ok(mut i) => {
@@ -748,6 +770,7 @@ pub fn take_input() -> Input {
             i.motion = [0; 3];
             i.pointer_moved = false;
             i.reactivated = None;
+            i.deactivated = false;
             now
         }
         Err(_) => Input::default(),

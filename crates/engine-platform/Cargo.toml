@@ -73,6 +73,10 @@ libc = "0.2"
 [target.'cfg(target_vendor = "apple")'.dependencies]
 raw-window-metal = "=1.1.0"
 
+# Android: access to the activity for immersive mode and display sizing.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+
 # The tests of the C runtime's stdio that moved here (crt_stdio_tests.rs) and of the process side
 # use the core's addresses and helpers behind this feature.
 [dev-dependencies]

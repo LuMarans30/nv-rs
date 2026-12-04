@@ -99,6 +99,7 @@ use d3d9_stream::{Backend, Cmd, Data, Handle, Reply};
 pub use device::{hardware_adapter, Output};
 pub use window::window_changed;
 pub use window::NoFrame;
+pub use window::{is_suspended, resume_windows, suspend_windows, wait_while_suspended};
 #[cfg(not(windows))]
 pub use window::{register_window, GameWindow};
 

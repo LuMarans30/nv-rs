@@ -286,6 +286,18 @@ pub(super) fn reactivated(wparam: u32) {
     }
 }
 
+/// The window stopped being the active one (Android: the activity was suspended, and its window
+/// went with it): kept for the host's next frame, which hands the game's window procedure the
+/// deactivation Windows sends (`crate::window::post_deactivate`), so the game pauses itself (its
+/// pause menu) as the original does when its window loses the focus. Only the window systems that
+/// suspend an app's windows call this (not a desktop's Alt+Tab, which the original would pause on
+/// too, but the port leaves as it was).
+pub(super) fn deactivated() {
+    if let Ok(mut i) = input().lock() {
+        i.deactivated = true;
+    }
+}
+
 /// The focus left the window: every key and button it held is let go (`win32.rs`'s
 /// `release_input` calls this too), the motion kept for the host's next frame, and a cursor place
 /// not yet taken dropped (the game takes no move while another program is active: `00871d10`
