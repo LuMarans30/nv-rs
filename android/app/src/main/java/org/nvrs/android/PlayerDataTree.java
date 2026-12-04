@@ -43,6 +43,8 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
         root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
     }
 
+    Uri treeUri() { return tree; }
+
     private static final class Item {
         final Uri uri;
         final String name;
