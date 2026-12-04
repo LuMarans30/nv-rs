@@ -176,8 +176,11 @@ fn file_size(e: &Engine, k: &[u8]) -> u64 {
         .disk
         .player
         .get(k)
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map_or(0, |m| m.len())
+        .and_then(|p| match super::profile_io::describe(p, false) {
+            Some(found) => found.ok()?.first().map(|m| m.size),
+            None => std::fs::metadata(p).ok().map(|m| m.len()),
+        })
+        .unwrap_or(0)
 }
 
 /// The size of the file `handle` has open at `k`, for the calls that answer one through a handle
@@ -220,8 +223,9 @@ fn read_range(
     let file = match kept {
         Some(file) => file,
         None => {
-            let file =
-                std::sync::Arc::new(std::fs::File::open(&path).map_err(|err| host_error(&err))?);
+            let file = std::sync::Arc::new(
+                super::profile_io::open(&path).map_err(|err| host_error(&err))?,
+            );
             if let Some(open) = open_file(e, handle) {
                 open.kept = Kept(Some(file.clone()));
             }
@@ -454,6 +458,13 @@ fn game_text(path: &[u8]) -> String {
 /// ([`super::host_paths::host_folders`]: folders whose names differ only in case).
 #[cfg(not(windows))]
 fn real_folders(path: &[u8]) -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        let real = real_path(path);
+        if super::profile_io::routed(&real) {
+            return vec![real];
+        }
+    }
     super::host_paths::host_folders(&chosen_text(path, &|text| {
         std::fs::symlink_metadata(super::host_paths::host_path(text)).is_ok()
     }))
@@ -821,6 +832,15 @@ pub(crate) fn folder_entries(e: &Engine, path: &[u8]) -> Vec<(Vec<u8>, bool)> {
 pub(crate) fn host_entries(hosts: &[std::path::PathBuf]) -> Vec<(Vec<u8>, bool)> {
     let mut out = Vec::new();
     for host in hosts {
+        if let Some(entries) = super::profile_io::describe(host, true) {
+            out.extend(entries.unwrap_or_default().into_iter().map(|doc| {
+                (
+                    host_name_bytes(std::ffi::OsStr::new(&doc.name)),
+                    doc.directory,
+                )
+            }));
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(host) else {
             continue;
         };
@@ -856,7 +876,18 @@ pub fn host_folders_in(folder: &std::path::Path, rel: &[u8]) -> Vec<std::path::P
     let under = |text: &str| {
         super::host_paths::host_path_under(folder, &super::host_paths::host_path(text))
     };
-    let text = chosen_text(rel, &|text| std::fs::symlink_metadata(under(text)).is_ok());
+    let text = chosen_text(rel, &|text| {
+        let path = under(text);
+        #[cfg(target_os = "android")]
+        if super::profile_io::routed(&path) {
+            return super::profile_io::exists(&path);
+        }
+        std::fs::symlink_metadata(path).is_ok()
+    });
+    #[cfg(target_os = "android")]
+    if super::profile_io::routed(folder) {
+        return vec![under(&text)];
+    }
     super::host_paths::host_folders_under(folder, &super::host_paths::host_path(&text))
 }
 
@@ -897,7 +928,7 @@ pub fn read_whole_or_error(e: &Engine, path: &[u8]) -> Result<Vec<u8>, u32> {
     if state_ref!(e).disk.deleted.contains(&k) {
         return Err(ERROR_FILE_NOT_FOUND);
     }
-    std::fs::read(real_path(path)).map_err(|err| host_error(&err))
+    super::profile_io::read(&real_path(path)).map_err(|err| host_error(&err))
 }
 
 /// The first `max` bytes of [`read_whole_or_error`]'s file, with its answers; only those bytes
@@ -916,7 +947,7 @@ pub fn read_head_or_error(e: &Engine, path: &[u8], max: usize) -> Result<Vec<u8>
 /// The first `max` bytes of the host file `path` (a folder fails, as `std::fs::read` does).
 pub fn read_head_of(path: &std::path::Path, max: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
-    let file = std::fs::File::open(path)?;
+    let file = super::profile_io::open(path)?;
     let mut bytes = Vec::new();
     file.take(max as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -963,7 +994,14 @@ pub fn attributes(e: &Engine, path: &[u8]) -> Option<u32> {
     if state_ref!(e).disk.deleted.contains(&k) {
         return None;
     }
-    let meta = std::fs::metadata(real_path(path)).ok()?;
+    let real = real_path(path);
+    if let Some(found) = super::profile_io::describe(&real, false) {
+        return found
+            .ok()?
+            .first()
+            .map(|doc| document_listing(doc).attributes);
+    }
+    let meta = std::fs::metadata(real).ok()?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -1373,7 +1411,7 @@ fn parent_of(path: &[u8]) -> Option<&[u8]> {
 
 /// Whether the host has a folder at the full path `parent`.
 fn host_folder(parent: &[u8]) -> bool {
-    std::fs::metadata(real_path(parent)).is_ok_and(|m| m.is_dir())
+    super::profile_io::is_dir(&real_path(parent))
 }
 
 /// What the host's file system answered for a read-only open of a file the run does not hold
@@ -1393,12 +1431,12 @@ enum HostOpen {
 /// kernel lock given back.
 fn ask_host(name: &[u8], folder: bool) -> HostOpen {
     let real = real_path(name);
-    if std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+    if super::profile_io::is_file(&real) {
         // The host file is opened now, as Windows opens it at this call: one the player may
         // not read, or another program holds without sharing, fails here with Windows'
         // answer (5, 32; measured) instead of at the first read. The handle keeps it
         // ([`Kept`]).
-        return match std::fs::File::open(&real) {
+        return match super::profile_io::open(&real) {
             Ok(file) => HostOpen::Opened(real, file),
             Err(err) => HostOpen::Refused(host_error(&err)),
         };
@@ -1465,6 +1503,29 @@ pub fn find_first_file_a(e: &mut Engine, name: Ptr, data: Ptr) -> u32 {
     }
     let real = real_path(&path);
     let trailing = path.ends_with(b"\\") || path.ends_with(b"/");
+    if let Some(found) = super::profile_io::describe(&real, false) {
+        let Some(doc) = found
+            .ok()
+            .and_then(|docs| docs.into_iter().next())
+            .filter(|_| !trailing)
+        else {
+            return fail(
+                e,
+                if directory_exists(e, &path) {
+                    ERROR_FILE_NOT_FOUND
+                } else {
+                    ERROR_PATH_NOT_FOUND
+                },
+            );
+        };
+        let name = host_name_text(std::ffi::OsStr::new(&doc.name));
+        if let Err(code) = write_listed(e, data, &document_listing(&doc), &name, "") {
+            return fail(e, code);
+        }
+        return e
+            .kernel
+            .insert(KernelObject::FindFile(Opaque::new(Search::default())));
+    }
     // The entry's own metadata: a link whose target is gone is still an entry of its folder.
     let own = std::fs::symlink_metadata(&real);
     match std::fs::metadata(&real) {
@@ -2692,6 +2753,32 @@ fn listing_of(
     let mut seen_folders: Vec<(u64, u64)> = Vec::new();
     let mut names_before: std::collections::HashSet<Vec<u16>> = Default::default();
     for folder in folders {
+        if let Some(result) = super::profile_io::describe(folder, true) {
+            let docs = result.map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    ERROR_PATH_NOT_FOUND
+                } else {
+                    host_error(&err)
+                }
+            })?;
+            for doc in docs {
+                if super::host_paths::windows_cannot_hold(&doc.name) {
+                    continue;
+                }
+                let name = host_name_text(std::ffi::OsStr::new(&doc.name));
+                if search_finds(pattern, &name, shown) {
+                    found.push(Found::Disk {
+                        path: folder.join(&doc.name),
+                        name,
+                        short: String::new(),
+                        directory: doc.directory,
+                        listed: Some(document_listing(&doc)),
+                    });
+                }
+            }
+            listed.push(folder);
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(folder) else {
             continue;
         };
@@ -2785,6 +2872,26 @@ fn listing_of(
     Ok(found)
 }
 
+fn document_listing(doc: &super::profile_io::Document) -> Listed {
+    let written = if doc.modified_ms == 0 {
+        0
+    } else {
+        super::zone::UNIX_EPOCH_TICKS.saturating_add(doc.modified_ms.saturating_mul(10_000))
+    };
+    Listed {
+        attributes: if doc.directory {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_ARCHIVE
+        },
+        size: doc.size,
+        created: written,
+        accessed: 0,
+        written,
+        tag: 0,
+    }
+}
+
 /// The directory entry of the player's file at the full path `path` as the disk keeps it (its
 /// name as stored, short name, attributes, size and times: the host's own search of that name,
 /// [`host_search`]), for a file the game takes into the run, renames or deletes; `None` when
@@ -2812,6 +2919,19 @@ fn player_entry(path: &[u8]) -> Option<Entry> {
     #[cfg(not(windows))]
     {
         let real = real_path(path);
+        if let Some(found) = super::profile_io::describe(&real, false) {
+            let doc = found.ok()?.into_iter().next()?;
+            let listed = document_listing(&doc);
+            return Some(Entry {
+                name: host_name_text(std::ffi::OsStr::new(&doc.name)),
+                short: Some(String::new()),
+                attributes: listed.attributes,
+                size: listed.size,
+                created: listed.created,
+                accessed: listed.accessed,
+                written: listed.written,
+            });
+        }
         // A link by what it links to, as the listing describes it ([`followed`], as Wine).
         let (meta, link_to_folder) = followed(&real).ok()?;
         // A time the file system does not keep is 0, as the listing gives it ([`known_or_zero`]).
@@ -3248,7 +3368,7 @@ fn open_or_make(
     let players = not_the_runs(e) && host_said.is_none() && {
         #[cfg(test)]
         tests_open_outside_lock::host_asked(e);
-        std::fs::metadata(real_path(&name)).is_ok_and(|m| m.is_file())
+        super::profile_io::is_file(&real_path(&name))
     };
     let exists = state!(e).disk.files.contains_key(&path) || players;
     let fail = |e: &mut Engine, code: u32| {
@@ -3393,8 +3513,8 @@ fn made(e: &mut Engine, name: &[u8], k: &[u8]) {
 pub fn write_whole(e: &mut Engine, path: &[u8], bytes: Vec<u8>) -> Result<(), u32> {
     let k = key(path);
     if !state!(e).disk.files.contains_key(&k) {
-        let players = !state!(e).disk.deleted.contains(&k)
-            && std::fs::metadata(real_path(path)).is_ok_and(|m| m.is_file());
+        let players =
+            !state!(e).disk.deleted.contains(&k) && super::profile_io::is_file(&real_path(path));
         if players {
             adopt(e, path, &k, false)?;
         } else if directory_exists(e, path) {

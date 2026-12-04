@@ -46,17 +46,23 @@ jobs:
           classes=$(mktemp -d)
           javac -d "$classes" android/app/src/main/java/org/nvrs/android/DriverArchive.java android/tests/DriverArchiveTest.java
           java -cp "$classes" org.nvrs.android.DriverArchiveTest
-      - name: Test the Android INI editor on the host
+      - name: Test the Android profile lock on the host
         run: |
           classes=$(mktemp -d)
           sources=android/app/src/main/java/org/nvrs/android
-          javac -d "$classes" "$sources/IniFiles.java" "$sources/ProfileSession.java" android/tests/IniFilesTest.java
-          java -cp "$classes" org.nvrs.android.IniFilesTest
+          javac -d "$classes" "$sources/ProfileSession.java" android/tests/ProfileSessionTest.java
+          java -cp "$classes" org.nvrs.android.ProfileSessionTest
       - name: Test the Android game import on the host
         run: |
           classes=$(mktemp -d)
           sources=android/app/src/main/java/org/nvrs/android
           javac -d "$classes" "$sources/GameImport.java" "$sources/ProfileSession.java" android/tests/GameImportTest.java
           java -cp "$classes" org.nvrs.android.GameImportTest
+      - name: Test Android player data migration on the host
+        run: |
+          classes=$(mktemp -d)
+          sources=android/app/src/main/java/org/nvrs/android
+          javac -d "$classes" "$sources/PlayerDataMigration.java" android/tests/PlayerDataMigrationTest.java
+          java -cp "$classes" org.nvrs.android.PlayerDataMigrationTest
       - name: Check the workspace for Android
         run: cargo check --locked --target aarch64-linux-android --workspace
