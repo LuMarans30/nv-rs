@@ -47,6 +47,7 @@ pub mod scene_light;
 #[cfg(test)]
 mod start_up_tests;
 pub mod topic_index;
+pub mod touch_pointer;
 pub mod uncap;
 
 use engine::Engine;

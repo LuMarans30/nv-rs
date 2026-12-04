@@ -370,6 +370,8 @@ pub(crate) struct Overlay {
     pub(crate) drawn: u64,
     /// The notes, made ahead ([`Overlay::prepare_notes`]).
     notes: Option<Notes>,
+    #[cfg(target_os = "android")]
+    touch: Option<((u32, u32), wgpu::BindGroup)>,
 }
 
 /// How long a note shows after it is given ([`Overlay::draw_note`]: the new lighting's switch).
@@ -542,7 +544,86 @@ impl Overlay {
             count: 0,
             drawn: 0,
             notes: None,
+            #[cfg(target_os = "android")]
+            touch: None,
         }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn draw_touch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
+        use crate::touch_pad;
+        if self.touch.as_ref().is_none_or(|(old, _)| *old != size) {
+            use wgpu::util::DeviceExt;
+            let (w, h, px) = touch_pad::image(size);
+            let view = crate::loading::texture(device, queue, (w, h, &px));
+            // Draw only the control bounds, not two full-panel translucent quads every frame.
+            let (tw, th) = (w as f32, h as f32 / 2.0);
+            let controls = touch_pad::layout(tw, th);
+            let mut quads = Vec::with_capacity(2 * touch_pad::COUNT * QUAD_BYTES);
+            for (v, colour) in [(0.0, [0.02, 0.04, 0.02, 1.0]), (0.5, [0.85, 1.0, 0.8, 1.0])] {
+                for c in controls {
+                    let r = c.radius + 1.0;
+                    let (x, y, d) = (c.x - r, c.y - r, 2.0 * r);
+                    let rect = [
+                        2.0 * x / tw - 1.0,
+                        1.0 - 2.0 * (y + d) / th,
+                        2.0 * d / tw,
+                        2.0 * d / th,
+                    ];
+                    let uv = [x / tw, v + 0.5 * y / th, d / tw, 0.5 * d / th];
+                    for f in rect.into_iter().chain(uv).chain(colour) {
+                        quads.extend(f.to_le_bytes());
+                    }
+                }
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("touch controls"),
+                contents: &quads,
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("touch controls"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buffer.as_entire_binding(),
+                    },
+                ],
+            });
+            self.touch = Some((size, group));
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("touch controls"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.touch.as_ref().unwrap().1, &[]);
+        pass.draw(0..4, 0..(2 * touch_pad::COUNT) as u32);
     }
 
     /// Makes the notes `texts` ahead for a window whose glyphs are `glyph` pixels high

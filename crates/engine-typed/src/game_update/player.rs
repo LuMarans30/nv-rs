@@ -9,9 +9,9 @@
 //! fields are read and written in place. The controls' state (`00a24660`, every key the update
 //! asks, about 30 a frame), the controls' presses and axes (`00a24280`, `00a23390`), the player's
 //! control flags (`005a03f0`, with xNVSE's `DisablePlayerControlsAlt`), the moving tests
-//! (`004938e0`, `004997b0`), the platform swap (`004b71d0`), the time (`00457fe0`), a node's first
+//! (`004938e0`, `004997b0`), the time (`00457fe0`), a node's first
 //! child (`00558310`), the cell test (`00425fd0`) and the image-space update (`0086fd90`) are this
-//! family's typed calls; the other families' typed functions (the point maths, the interface's
+//! family's typed calls (the platform swap `004b71d0` is called by address: overridable); the other families' typed functions (the point maths, the interface's
 //! menu tests and setters, the actor mover's flags and the actor's update, the process lists'
 //! sort, the object lighting, the extra data's sounds and trespass package, the lock level, the
 //! form lookup, the float maximum) are their typed calls. The one-instruction readers are read in
@@ -1899,7 +1899,7 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
         let mut axis_a = 0i32; // -0x1f4
         let mut axis_b = 0i32; // -0x1f8
         let mut axis_c = 0i32; // -0x1fc
-        let gamepad = typed_call!(FAMILY, 0x004b_71d0, readers::platform_swap(e));
+        let gamepad = e.call(0x004b_71d0, &[]).bool();
         if gamepad {
             axis_a = typed_call!(
                 FAMILY,
@@ -1947,7 +1947,7 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
         if move_speed as f64 > one {
             e.mem.set_f32(MOVE_SPEED, 1.0f32);
         }
-        if typed_call!(FAMILY, 0x004b_71d0, readers::platform_swap(e)) {
+        if e.call(0x004b_71d0, &[]).bool() {
             let divisor: f64 = e.mem.f64(AXIS_DIVISOR);
             let mut stick_x = narrow(axis_a as f64 / divisor); // -0x224
             let mut stick_y = narrow(axis_b as f64 / divisor); // -0x228
@@ -2200,9 +2200,7 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
                         controls::control_state(e, main_state, 9, 0)
                     ) != 0
             };
-            if !typed_call!(FAMILY, 0x004b_71d0, readers::platform_swap(e))
-                && byte(e, this.wrapping_add(F_ALWAYS_RUN))
-            {
+            if !e.call(0x004b_71d0, &[]).bool() && byte(e, this.wrapping_add(F_ALWAYS_RUN)) {
                 if !run_held(e) {
                     let process = process_of(e, this);
                     if e.vcall(process, 0x3e4, &args![]).u32() != 7
@@ -2858,7 +2856,7 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
                 let limit = setting(e, VIEW_TOGGLE_HOLD_TIME);
                 let timer: f32 = e.mem.f32(VIEW_TOGGLE_TIMER);
                 if limit as f64 > timer as f64 {
-                    let same = if typed_call!(FAMILY, 0x004b_71d0, readers::platform_swap(e)) {
+                    let same = if e.call(0x004b_71d0, &[]).bool() {
                         true
                     } else {
                         let a: f32 = e.mem.f32(CAMERA_DISTANCE);

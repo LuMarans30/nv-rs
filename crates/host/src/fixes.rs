@@ -75,6 +75,7 @@ pub static FIXES: &[Fix] = &[
     DRAW_THREAD,
     HAVOK_REF_COUNTS,
     GRID_STEPS,
+    crate::touch_pointer::FIX,
 ];
 
 /// The IO manager's wait for queued loads (`00c3dfa0`: main at a cell border, a load, a save) sleeps
@@ -2030,7 +2031,9 @@ mod tests {
         .unwrap();
         assert_eq!(choice.bound_menu_frame_limit(), None);
         assert!(choice.is_on(&crate::uncap::FIX));
-        assert!(!choice.describe().contains("menu"), "{}", choice.describe());
+        let line = choice.describe();
+        assert!(!line.contains(crate::uncap::MENU_FIX.name), "{line}");
+        assert!(!line.contains("menu limit"), "{line}");
         // The start-up line says it, and says nothing when the uncapped step is off.
         let line = Choice::from_parts(None, no_env).unwrap().describe();
         assert!(
