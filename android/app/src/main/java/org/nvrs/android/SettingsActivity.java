@@ -29,8 +29,10 @@ public final class SettingsActivity extends Page {
     private TextView status;
     private Profile.Values loaded;
     private static final int PICK_DRIVER = 8;
-    private static final int EDIT_INI = 9;
     private static final int PICK_GAME = 10;
+    private static final int PICK_PLAYER_DATA = 11;
+    private static final int BROWSE_PLAYER_DATA = 12;
+    static final String CHOOSE_PLAYER_DATA = "choosePlayerData";
     private static CompletableFuture<DriverStore.Package> importing;
     private final Handler importUpdates = new Handler(Looper.getMainLooper());
     private final Runnable updateImport = this::updateGameImport;
@@ -40,14 +42,19 @@ public final class SettingsActivity extends Page {
     private ProgressBar importProgress;
     private Button importGame, importDriver, selectDriver, debugDriver, removeDriver;
 
+    private TextView playerLocation, playerStatus;
+    private Button choosePlayer, openPlayer;
+    private boolean playerBusy;
+
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
         page("Settings");
         gameSection();
+        playerDataSection();
         displaySection(state);
-        iniSection();
         driverSection();
+        if (state == null && getIntent().getBooleanExtra(CHOOSE_PLAYER_DATA, false)) pickPlayerData();
     }
 
     private void gameSection() {
@@ -73,6 +80,73 @@ public final class SettingsActivity extends Page {
         refreshGameImport();
         if (GameImportService.lastJob() == null && !GameImport.isInstalled(getFilesDir()))
             setGameStatus("No game folder imported yet.", false);
+    }
+
+    private void playerDataSection() {
+        section("Player data");
+        label("Saves, INIs, and mod files are stored here. If you change folders, your files stay in the old folder unless you move them.");
+        playerLocation = label("");
+        playerLocation.setTextColor(AMBER);
+        choosePlayer = button("Choose player data folder", this::pickPlayerData);
+        openPlayer = button("Open player data folder in Files", this::openPlayerData);
+        playerStatus = statusLabel();
+        refreshPlayerData();
+    }
+
+    private void refreshPlayerData() {
+        PlayerData.Location location = PlayerData.location(this);
+        playerLocation.setText("Current location: " + location.label);
+        choosePlayer.setEnabled(!playerBusy);
+        openPlayer.setVisibility(location.tree == null ? View.GONE : View.VISIBLE);
+        openPlayer.setEnabled(!playerBusy);
+    }
+
+    private void playerMessage(String message, boolean error) {
+        playerStatus.setTextColor(error ? ERROR_INK : AMBER_DIM);
+        showStatus(playerStatus, message);
+    }
+
+    private void pickPlayerData() {
+        try {
+            startActivityForResult(PlayerData.picker(PlayerData.location(this).tree), PICK_PLAYER_DATA);
+        } catch (ActivityNotFoundException e) {
+            playerMessage("No system folder picker available.", true);
+        }
+    }
+
+    private void openPlayerData() {
+        Uri tree = PlayerData.location(this).tree;
+        if (tree == null) return;
+        Uri folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                android.provider.DocumentsContract.getTreeDocumentId(tree));
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(folder,
+                    android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            // Some Android Files apps only expose the document picker, not a folder viewer.
+            try {
+                startActivityForResult(PlayerData.picker(tree), BROWSE_PLAYER_DATA);
+            } catch (ActivityNotFoundException missing) {
+                playerMessage("Open this location with your file manager.", true);
+            }
+        }
+    }
+
+    private void playerOperation(String message) {
+        playerBusy = true;
+        refreshPlayerData();
+        playerMessage(message, false);
+    }
+
+    private void playerFinished(String success, String error) {
+        playerBusy = false;
+        refreshPlayerData();
+        playerMessage(error == null ? success : error, error != null);
+        if (error == null && (loaded == null || (fps.isChecked() == loaded.fps
+                && limit.getText().toString().trim().equals(Long.toString(loaded.limit))))) {
+            loadDisplay(null);
+        }
     }
 
     private void displaySection(Bundle state) {
@@ -181,26 +255,6 @@ public final class SettingsActivity extends Page {
         });
     }
 
-    private void iniSection() {
-        section("Game INI files");
-        for (IniFiles.Kind kind : IniFiles.Kind.values()) {
-            Button file = button(kind.filename, () -> openIni(kind));
-            file.setAllCaps(false);
-        }
-    }
-
-    private void openIni(IniFiles.Kind kind) {
-        Runnable open = () -> startActivityForResult(new Intent(this, IniEditorActivity.class)
-                .putExtra("ini", kind.name()), EDIT_INI);
-        if (loaded != null && (fps.isChecked() != loaded.fps
-                || !limit.getText().toString().trim().equals(Long.toString(loaded.limit)))) {
-            showDialog(this, dialogBuilder(this, "Discard unsaved display settings?")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Open INI", (dialog, which) -> open.run()));
-        } else
-            open.run();
-    }
-
     private void driverSection() {
         section("GPU driver");
         drivers = new DriverStore(this);
@@ -238,6 +292,7 @@ public final class SettingsActivity extends Page {
     @Override
     protected void onResume() {
         super.onResume();
+        refreshPlayerData();
         refreshGameImport();
         updateGameImport();
         if (driverSummary != null)
@@ -284,8 +339,12 @@ public final class SettingsActivity extends Page {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == EDIT_INI) {
-            loadDisplay(null);
+        if (request == PICK_PLAYER_DATA) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                playerOperation("Checking the selected folder…");
+                PlayerData.choose(this, data.getData(), data.getFlags(),
+                        error -> playerFinished("Player data folder is ready.", error));
+            }
             return;
         }
         if (request == PICK_GAME) {

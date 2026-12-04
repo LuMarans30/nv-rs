@@ -27,6 +27,12 @@ pub extern "C" fn android_main(app: AndroidApp) {
         return first_light::run(app);
     };
     let documents = files.join(".local/share/nv-rs/game/Documents/My Games/FalloutNV");
+    if let Err(e) = engine_platform::profile_io::install(&app, documents.clone()) {
+        logcat::warn(&format!(
+            "nv-rs: could not open the selected player data folder: {e}"
+        ));
+        host::end_process(1);
+    }
     configure_environment(&files, &documents);
 
     let folder = files.join("game");

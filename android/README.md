@@ -22,6 +22,27 @@ percentage. The phone needs room for a second copy of the game files, even when 
 an existing import. The source folder stays untouched, and your saves and INI files are kept.
 You don’t need `adb`.
 
+## Keep saves and settings in Android Files
+
+Choose a player data folder before playing. The picker starts
+in **Internal storage → Documents** when Android supports it; create and select an
+`nv-rs` subfolder there, or choose another dedicated, writable folder. You can change
+this later in **Settings → Player data**. Android requires you to approve the folder
+before nv-rs can use it.
+
+The folder contains `Saves/` (`.fos` saves and `.nvse` companion files), `Fallout.ini`,
+`FalloutPrefs.ini`, and `nv-rs mod files/` when mods write persistent files. Game assets,
+GPU drivers, and caches remain private. nv-rs reads and writes player files directly in
+this folder. There is no private mirror or sync step. Before upgrading an older profile,
+nv-rs copies any pending player files into the selected folder and only then removes the
+old private copies. If two copies have conflicting edits, nv-rs keeps both and asks you
+to resolve the conflict.
+
+Quit the game before editing INIs or moving save files with Android Files. Changing the
+selected folder leaves files in the old one; copy them yourself if you want to move the
+profile. If access is lost, reselect the folder before playing again. Uninstalling nv-rs
+does not delete the selected folder.
+
 ## Signing for in-place updates
 
 Without signing secrets, each build gets a disposable key. Android will not install that APK

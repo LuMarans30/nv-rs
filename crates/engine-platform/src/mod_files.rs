@@ -271,7 +271,7 @@ pub fn read(e: &Engine, name: &[u8]) -> Result<Vec<u8>, u32> {
         return Ok(bytes.clone());
     }
     if let Some(folder) = &mods.folder {
-        match std::fs::read(kept_path(folder, &rel)) {
+        match super::profile_io::read(&kept_path(folder, &rel)) {
             Ok(bytes) => return Ok(bytes),
             Err(err) if missing(code_of(&err)) => {}
             Err(err) => return Err(code_of(&err)),
@@ -296,8 +296,9 @@ pub fn exists(e: &Engine, name: &[u8]) -> bool {
     if let Some(folder) = &mods.folder {
         // What is there in the port's folder answers (a folder there hides the game's file, as
         // it fails the read).
-        if let Ok(meta) = std::fs::metadata(kept_path(folder, &rel)) {
-            return meta.is_file();
+        let path = kept_path(folder, &rel);
+        if super::profile_io::exists(&path) {
+            return super::profile_io::is_file(&path);
         }
     }
     is_file(files::attributes(e, &files::full_path(e, &rel)))
@@ -310,7 +311,7 @@ fn folder_exists(e: &Engine, rel: &[u8]) -> bool {
         return true;
     }
     if let Some(folder) = &mods.folder {
-        if kept_path(folder, rel).is_dir() {
+        if super::profile_io::is_dir(&kept_path(folder, rel)) {
             return true;
         }
     }
@@ -329,6 +330,9 @@ pub fn directory_exists(e: &Engine, name: &[u8]) -> bool {
 /// resolved), so nothing is made through a link that leads out. Checked again on every call (no
 /// folder is trusted for the session: one swapped for a junction later is refused, REVIEW-642b).
 fn confined(folder: &Path, target: &Path) -> Result<(), u32> {
+    if let Some(result) = super::profile_io::make_dir(target) {
+        return result.map_err(|err| code_of(&err));
+    }
     std::fs::create_dir_all(folder).map_err(|err| code_of(&err))?;
     let root = std::fs::canonicalize(folder).map_err(|err| code_of(&err))?;
     let mut existing = target.to_path_buf();
@@ -437,6 +441,13 @@ fn writable_file(e: &Engine, name: &[u8]) -> Result<Vec<u8>, u32> {
 fn write_rel(e: &mut Engine, rel: &[u8], bytes: &[u8]) -> Result<(), u32> {
     if let Some(folder) = state_ref!(e).mod_files.folder.clone() {
         let target = kept_path(&folder, rel);
+        if let Some(result) = super::profile_io::write(&target, bytes) {
+            result.map_err(|err| code_of(&err))?;
+            if remembered(rel) {
+                state!(e).mod_files.written.insert(key(rel), bytes.to_vec());
+            }
+            return Ok(());
+        }
         let parent = target.parent().unwrap_or(&folder).to_path_buf();
         let mut part = target.clone().into_os_string();
         part.push(PART);
@@ -523,6 +534,17 @@ pub fn append(e: &mut Engine, name: &[u8], bytes: &[u8]) -> Result<(), u32> {
 /// The folder's copy `target` appended to when it is a plain file (true); false when it is not
 /// there; anything else of that name (a link, a junction) refuses the append.
 fn appended_kept(target: &Path, bytes: &[u8]) -> Result<bool, u32> {
+    if let Some(result) = super::profile_io::open_writable(target) {
+        use std::io::Write;
+        return match result {
+            Ok(file) => append_open(file, bytes, |file, data| {
+                file.write_all(data).and_then(|()| file.flush())
+            })
+            .map(|()| true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(code_of(&e)),
+        };
+    }
     match std::fs::symlink_metadata(target) {
         Ok(meta) if meta.file_type().is_file() => append_to(target, bytes).map(|()| true),
         Ok(_) => {
@@ -575,7 +597,6 @@ fn append_with(
     bytes: &[u8],
     write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 ) -> Result<(), u32> {
-    use std::io::Seek as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
     #[cfg(windows)]
@@ -584,7 +605,7 @@ fn append_with(
         // FILE_FLAG_OPEN_REPARSE_POINT: the entry itself, not where a link leads.
         options.custom_flags(0x0020_0000);
     }
-    let mut file = options.open(target).map_err(|err| code_of(&err))?;
+    let file = options.open(target).map_err(|err| code_of(&err))?;
     let meta = file.metadata().map_err(|err| code_of(&err))?;
     #[cfg(windows)]
     {
@@ -601,15 +622,23 @@ fn append_with(
     if !meta.is_file() {
         return Err(ERROR_ACCESS_DENIED);
     }
+    append_open(file, bytes, write)
+}
+
+fn append_open(
+    mut file: std::fs::File,
+    bytes: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), u32> {
+    use std::io::Seek as _;
     let old = file
         .seek(std::io::SeekFrom::End(0))
         .map_err(|err| code_of(&err))?;
     if let Err(err) = write(&mut file, bytes) {
         if let Err(cut) = file.set_len(old) {
             println!(
-                "mod files: {} could not be cut back to {old} bytes after a failed append ({cut}); \
-                 its end may hold part of the line",
-                target.display()
+                "mod files: could not cut the file back to {old} bytes after a failed append ({cut}); \
+                 its end may hold part of the line"
             );
         }
         return Err(code_of(&err));

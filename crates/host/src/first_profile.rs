@@ -272,7 +272,7 @@ pub fn table_facts(table: &str) -> Facts {
 /// A file as a first start reads it: its bytes, `None` when it is not there, or why it could not
 /// be read (any error but "not found": such a file is never replaced, as Play.exe does).
 fn read_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
+    match engine_platform::profile_io::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
