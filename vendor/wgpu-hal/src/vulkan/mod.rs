@@ -1,4 +1,4 @@
-// Changed for nv-rs: dynamic rendering and pipeline libraries on Vulkan 1.3 devices (dynamic_rendering.rs, pipeline_library.rs, extras.rs); vendor/README.md.
+// Changed for nv-rs: dynamic rendering, Vulkan pipeline libraries and custom Android driver startup; vendor/README.md.
 /*!
 # Vulkan API internals.
 
@@ -26,6 +26,8 @@ Otherwise, we manage a pool of `VkFence` objects behind each `hal::Fence`.
 !*/
 
 mod adapter;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub mod android_driver;
 mod command;
 pub mod conv;
 mod descriptor;
@@ -1527,7 +1529,12 @@ impl crate::Queue for Queue {
     ) -> Result<(), crate::SurfaceError> {
         let mut swapchain = surface.swapchain.write();
 
-        unsafe { swapchain.as_mut().unwrap().present(self, texture) }
+        let result = unsafe { swapchain.as_mut().unwrap().present(self, texture) };
+        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        if result.is_ok() {
+            android_driver::frame_presented();
+        }
+        result
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {

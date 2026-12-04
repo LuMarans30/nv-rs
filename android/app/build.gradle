@@ -1,6 +1,8 @@
 plugins { id 'com.android.application' version '8.13.2' }
 
 def nativeLibs = layout.buildDirectory.dir('rust-libs')
+def hookLibs = layout.buildDirectory.dir('driver-hooks/libs')
+def hookNotices = layout.buildDirectory.dir('driver-hooks/assets')
 android {
     namespace 'org.nvrs.android'
     compileSdk 36
@@ -24,4 +26,16 @@ def rust = tasks.register('buildRust', Exec) {
             'build', '--locked', '--profile', 'play', '-p', 'nv-android', '-p', 'nv-android-settings'
 }
 
-tasks.named('preBuild') { dependsOn rust }
+// Always package the loader hooks, never a GPU driver. Driver selection stays opt-in at runtime.
+def hooks = tasks.register('buildDriverHooks', Exec) {
+    def script = file('../build-driver-hooks.sh')
+    inputs.files(script, file('../driver-hooks/CMakeLists.txt'))
+    inputs.property('ndk', providers.environmentVariable('ANDROID_NDK_HOME').orElse(''))
+    outputs.dirs(hookLibs, hookNotices)
+    commandLine 'bash', script, hookLibs.get().asFile, hookNotices.get().asFile,
+            layout.buildDirectory.dir('driver-hooks/work').get().asFile
+}
+// Wire origins as well as preBuild so AGP's independent JNI/asset merge tasks see the outputs.
+android.sourceSets.main.jniLibs.srcDir(files(hookLibs).builtBy(hooks))
+android.sourceSets.main.assets.srcDir(files(hookNotices).builtBy(hooks))
+tasks.named('preBuild') { dependsOn rust, hooks }

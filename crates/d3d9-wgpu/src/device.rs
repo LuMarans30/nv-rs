@@ -2175,14 +2175,19 @@ impl Device {
             lost,
         }) = opened
         else {
-            return Err(if failed.is_empty() {
+            let reason = if failed.is_empty() {
                 "no wgpu adapter".into()
             } else {
                 format!(
                     "no device on {} could show the game (why above)",
                     failed.join(", ")
                 )
-            });
+            };
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            if wgpu::hal::vulkan::android_driver::retry_with_stock(&reason) {
+                return Self::new(output, window, pp, back_buffers, depth, cache_dir);
+            }
+            return Err(reason);
         };
         // The driver's compiled pipelines from the last run, where the backend keeps them (Vulkan).
         let pipeline_cache =
@@ -2209,6 +2214,11 @@ impl Device {
             }));
         }
         let info = adapter.get_info();
+        #[cfg(target_os = "android")]
+        eprintln!(
+            "NV_D3D9 wgpu: {:?} ({:04x}:{:04x}) via {} {}",
+            info.name, info.vendor, info.device, info.driver, info.driver_info
+        );
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("registers"),
