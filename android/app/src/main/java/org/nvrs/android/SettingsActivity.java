@@ -3,13 +3,19 @@ package org.nvrs.android;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 
 import java.io.IOException;
@@ -41,7 +47,6 @@ public final class SettingsActivity extends Page {
     private TextView currentGameFolder, importStatus, importAmount, driverSummary, driverStatus;
     private ProgressBar importProgress;
     private Button importGame, importDriver, selectDriver, debugDriver, removeDriver;
-
     private TextView playerLocation, playerStatus;
     private Button choosePlayer, openPlayer;
     private boolean playerBusy;
@@ -87,9 +92,14 @@ public final class SettingsActivity extends Page {
         label("Saves, INIs, and mod files are stored here. If you change folders, your files stay in the old folder unless you move them.");
         playerLocation = label("");
         playerLocation.setTextColor(AMBER);
-        choosePlayer = button("Choose player data folder", this::pickPlayerData);
-        openPlayer = button("Open player data folder in Files", this::openPlayerData);
+        playerLocation.setPadding(0, dp(8), 0, dp(2));
+        LinearLayout playerActions = buttonRow();
+        choosePlayer = rowButton(playerActions, "Choose folder", this::pickPlayerData);
+        choosePlayer.setContentDescription("Choose player data folder");
+        openPlayer = rowButton(playerActions, "Open in Files", this::openPlayerData);
+        openPlayer.setContentDescription("Open player data folder");
         playerStatus = statusLabel();
+        playerStatus.setPadding(0, dp(8), 0, 0);
         refreshPlayerData();
     }
 
@@ -104,6 +114,16 @@ public final class SettingsActivity extends Page {
     private void playerMessage(String message, boolean error) {
         playerStatus.setTextColor(error ? ERROR_INK : AMBER_DIM);
         showStatus(playerStatus, message);
+    }
+
+    private void driverMessage(String message, boolean error) {
+        driverStatus.setTextColor(error ? ERROR_INK : AMBER_DIM);
+        showStatus(driverStatus, message);
+    }
+
+    private static String errorMessage(Throwable error) {
+        String message = error.getMessage();
+        return message == null || message.isEmpty() ? error.toString() : message;
     }
 
     private void pickPlayerData() {
@@ -154,26 +174,71 @@ public final class SettingsActivity extends Page {
         fps = new Switch(this);
         fps.setText("Show frame rate");
         fps.setMinHeight(dp(48));
-        styleSwitch(fps);
-        fps.setPadding(0, dp(2), 0, dp(8));
+        fps.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        styleSwitch(this, fps);
         body.addView(fps);
-        TextView caption = label("Gameplay frame limit (0 = uncapped)");
-        caption.setPadding(0, dp(4), 0, dp(4));
+
+        LinearLayout limitRow = new LinearLayout(this);
+        limitRow.setOrientation(LinearLayout.HORIZONTAL);
+        limitRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+        rowParams.topMargin = dp(4);
+        rowParams.bottomMargin = dp(4);
+        body.addView(limitRow, rowParams);
+
+        LinearLayout captions = new LinearLayout(this);
+        captions.setOrientation(LinearLayout.VERTICAL);
+        captions.setPaddingRelative(0, 0, dp(12), 0);
+        limitRow.addView(captions, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView caption = new TextView(this);
+        caption.setText("Gameplay frame limit");
+        caption.setTextColor(AMBER);
+        caption.setTypeface(Typeface.MONOSPACE);
+        caption.setTextSize(14);
+        captions.addView(caption);
+
+        TextView hint = new TextView(this);
+        hint.setText("0 = uncapped");
+        hint.setTextColor(AMBER_DIM);
+        hint.setTextSize(12);
+        hint.setPadding(0, dp(2), 0, 0);
+        captions.addView(hint);
+
         limit = new EditText(this);
         limit.setSingleLine(true);
         limit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        limit.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        limit.setGravity(Gravity.CENTER);
         limit.setMinHeight(dp(48));
+        limit.setTextSize(14);
         styleInput(this, limit);
-        limit.setId(android.view.View.generateViewId());
+        limit.setPadding(dp(6), dp(10), dp(6), dp(10));
+        limit.setId(View.generateViewId());
         caption.setLabelFor(limit.getId());
-        body.addView(limit);
-        save = primaryButton("Save settings", this::save);
-        status = label("");
+        limit.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            view.clearFocus();
+            return true;
+        });
+        limitRow.addView(limit, new LinearLayout.LayoutParams(dp(96), -2));
+
+        save = primaryButton("Apply display", this::save);
+        status = statusLabel();
         status.setTextColor(ERROR_INK);
-        status.setPadding(0, dp(6), 0, 0);
-        status.setVisibility(View.GONE);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setPadding(0, dp(8), 0, 0);
+        onTextChanged(limit, () -> displayError(null));
         loadDisplay(state);
+    }
+
+    private static void onTextChanged(EditText input, Runnable changed) {
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { changed.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
     }
 
     private void pickGame() {
@@ -266,24 +331,27 @@ public final class SettingsActivity extends Page {
         driverSummary = label("");
         driverSummary.setTextColor(AMBER);
         driverSummary.setPadding(0, 0, 0, dp(4));
-        selectDriver = button("Choose driver", this::chooseDriver);
-        importDriver = button("Import Turnip ZIP", () -> {
+        LinearLayout driverPrimary = buttonRow();
+        selectDriver = rowButton(driverPrimary, "Choose driver", this::chooseDriver);
+        importDriver = rowButton(driverPrimary, "Import ZIP", () -> {
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
                             new String[] { "application/zip", "application/x-zip-compressed",
                                     "application/octet-stream" });
             try {
                 startActivityForResult(pick, PICK_DRIVER);
-            } catch (android.content.ActivityNotFoundException e) {
-                driverStatus.setText("No system document picker available.");
+            } catch (ActivityNotFoundException e) {
+                driverMessage("No system document picker available.", true);
             }
         });
-        debugDriver = button("Set Turnip TU_DEBUG", this::editDebug);
-        removeDriver = button("Remove selected package", this::removeDriver);
-        driverStatus = label("");
-        driverStatus.setTextColor(AMBER);
+        importDriver.setContentDescription("Import Turnip ZIP");
+        LinearLayout driverActions = buttonRow();
+        debugDriver = rowButton(driverActions, "TU_DEBUG", this::editDebug);
+        debugDriver.setContentDescription("Set Turnip TU_DEBUG");
+        removeDriver = rowButton(driverActions, "Remove", this::removeDriver);
+        removeDriver.setContentDescription("Remove selected driver package");
+        driverStatus = statusLabel();
         driverStatus.setPadding(0, dp(8), 0, 0);
-        driverStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         refreshDrivers();
         if (importing != null)
             watchImport(importing);
@@ -328,9 +396,9 @@ public final class SettingsActivity extends Page {
         showChoices(this, "GPU driver for the next launch", names, (dialog, index) -> {
             try {
                 drivers.select(index == 0 ? null : packages.get(index - 1));
-                driverStatus.setText("Driver selection saved.");
+                driverMessage("Driver selection saved.", false);
             } catch (IOException e) {
-                driverStatus.setText(e.getMessage());
+                driverMessage(errorMessage(e), true);
             }
             refreshDrivers();
         });
@@ -362,7 +430,7 @@ public final class SettingsActivity extends Page {
         if (request != PICK_DRIVER || result != RESULT_OK || data == null || data.getData() == null
                 || driverSummary == null || importing != null)
             return;
-        android.net.Uri uri = data.getData();
+        Uri uri = data.getData();
         DriverStore store = drivers;
         importing = CompletableFuture.supplyAsync(() -> {
             try {
@@ -375,7 +443,7 @@ public final class SettingsActivity extends Page {
     }
 
     private void watchImport(CompletableFuture<DriverStore.Package> job) {
-        driverStatus.setText("Checking driver package...");
+        driverMessage("Checking driver package...", false);
         refreshDrivers();
         job.whenComplete((driver, error) -> runOnUiThread(() -> {
             if (isFinishing() || isDestroyed())
@@ -384,9 +452,12 @@ public final class SettingsActivity extends Page {
                 importing = null;
             if (importing != null)
                 return;
-            driverStatus.setText(error == null ? "Imported " + driver.title() + ". Use Choose driver to enable it."
-                    : "Import failed: "
-                            + (error.getCause() == null ? error.getMessage() : error.getCause().getMessage()));
+            if (error == null) {
+                driverMessage("Imported " + driver.title() + ". Use Choose driver to enable it.", false);
+            } else {
+                Throwable cause = error.getCause() == null ? error : error.getCause();
+                driverMessage("Import failed: " + errorMessage(cause), true);
+            }
             refreshDrivers();
         }));
     }
@@ -401,23 +472,32 @@ public final class SettingsActivity extends Page {
             flags.setHint("e.g. nolrz");
             styleInput(this, flags);
             flags.setText(drivers.debug(driver));
+            TextView dialogError = new TextView(this);
+            dialogError.setTextColor(ERROR_INK);
+            dialogError.setTextSize(12);
+            dialogError.setPadding(0, dp(6), 0, 0);
+            dialogError.setVisibility(View.GONE);
+            dialogError.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            onTextChanged(flags, () -> showStatus(dialogError, ""));
             LinearLayout wrap = new LinearLayout(this);
+            wrap.setOrientation(LinearLayout.VERTICAL);
             wrap.setPadding(dp(20), dp(8), dp(20), dp(8));
             wrap.addView(flags, new LinearLayout.LayoutParams(-1, -2));
+            wrap.addView(dialogError, new LinearLayout.LayoutParams(-1, -2));
             AlertDialog dialog = showDialog(this, dialogBuilder(this, "TU_DEBUG for " + driver.name)
                     .setMessage("Comma-separated Turnip flags for this package only. Leave blank for defaults.")
                     .setView(wrap).setNegativeButton("Cancel", null).setPositiveButton("Save", null));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 try {
                     drivers.debug(driver, flags.getText().toString().trim());
-                    driverStatus.setText("Turnip flags saved for the next launch.");
+                    driverMessage("Turnip flags saved for the next launch.", false);
                     dialog.dismiss();
                 } catch (IOException e) {
-                    flags.setError(e.getMessage());
+                    showStatus(dialogError, errorMessage(e));
                 }
             });
         } catch (IOException e) {
-            driverStatus.setText(e.getMessage());
+            driverMessage(errorMessage(e), true);
         }
     }
 
@@ -431,14 +511,14 @@ public final class SettingsActivity extends Page {
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove", (dialog, which) -> {
                         try {
                             drivers.remove(driver);
-                            driverStatus.setText("Driver package removed.");
+                            driverMessage("Driver package removed.", false);
                         } catch (IOException e) {
-                            driverStatus.setText(e.getMessage());
+                            driverMessage(errorMessage(e), true);
                         }
                         refreshDrivers();
                     }));
         } catch (IOException e) {
-            driverStatus.setText(e.getMessage());
+            driverMessage(errorMessage(e), true);
         }
     }
 
@@ -450,7 +530,8 @@ public final class SettingsActivity extends Page {
             n = -1;
         }
         if (n < 0 || n > 0xffffffffL) {
-            limit.setError("Enter a whole number from 0 to 4294967295");
+            displayError("Enter a whole number from 0 to 4294967295.");
+            limit.requestFocus();
             return;
         }
         int changeFps = fps.isChecked() == loaded.fps ? -1 : (fps.isChecked() ? 1 : 0);
@@ -468,8 +549,7 @@ public final class SettingsActivity extends Page {
     }
 
     private void displayError(String error) {
-        status.setText(error);
-        status.setVisibility(error == null ? View.GONE : View.VISIBLE);
+        showStatus(status, error == null ? "" : error);
     }
 
     private void show(Profile.Values values) {
