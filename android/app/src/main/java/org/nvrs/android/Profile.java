@@ -8,7 +8,8 @@ import java.util.concurrent.Executors;
 /** Read or edit the actual game profile on a single IO thread, never SharedPreferences. */
 final class Profile {
     private static final ExecutorService io = Executors.newSingleThreadExecutor();
-    private static native String update(String files, int showFps, long limit, boolean mayMigrate) throws IOException;
+    private static native String update(String files, PlayerDataTree tree, int showFps, long limit,
+            boolean mayMigrate) throws IOException;
 
     private static Values update(Activity activity, int fps, long limit) throws IOException {
         String path = activity.getFilesDir().getAbsolutePath();
@@ -17,10 +18,12 @@ final class Profile {
             session = ProfileSession.open(activity.getFilesDir(), false);
         } catch (IOException e) {
             if (fps != -1 || limit != -1) throw e;
-            return new Values(update(path, -1, -1, false)); // Read only while the game owns it.
+            return new Values(update(path, PlayerData.open(activity), -1, -1, false));
         }
         try (ProfileSession ignored = session) {
-            return new Values(update(path, fps, limit, true));
+            boolean editing = fps != -1 || limit != -1;
+            PlayerDataTree tree = editing ? PlayerData.prepareLocked(activity) : PlayerData.open(activity);
+            return new Values(update(path, tree, fps, limit, editing || PlayerData.isDirect(activity)));
         }
     }
 

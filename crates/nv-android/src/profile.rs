@@ -17,7 +17,11 @@ fn background_mouse(bytes: &[u8]) -> Vec<u8> {
 /// Prepare the INI before the shared play-settings reader runs. Only use the installation
 /// template for a missing profile, and never edit it in place.
 pub(super) fn prepare(ini: &Path, template: &Path) -> io::Result<()> {
-    let (bytes, existing) = match fs::read(ini) {
+    #[cfg(target_os = "android")]
+    let source = engine_platform::profile_io::read(ini);
+    #[cfg(not(target_os = "android"))]
+    let source = fs::read(ini);
+    let (bytes, existing) = match source {
         Ok(bytes) => (bytes, true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (fs::read(template)?, false),
         Err(e) => return Err(e),
@@ -30,6 +34,10 @@ pub(super) fn prepare(ini: &Path, template: &Path) -> io::Result<()> {
     }
     let edited = background_mouse(&bytes);
     if !existing || bytes != edited {
+        #[cfg(target_os = "android")]
+        if let Some(result) = engine_platform::profile_io::write(ini, &edited) {
+            return result;
+        }
         if let Some(dir) = ini.parent() {
             fs::create_dir_all(dir)?;
         }

@@ -11,7 +11,7 @@ import java.util.concurrent.CompletableFuture;
 public final class MainActivity extends Page {
     private Button play;
     private TextView playHint, profileError;
-    private boolean profileReady;
+    private boolean profileReady, preparingPlay, resumed;
     private CompletableFuture<Void> watchedImport;
 
     @Override
@@ -23,7 +23,7 @@ public final class MainActivity extends Page {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         page("nv-rs", true);
-        play = primaryButton("PLAY", this::launchGame);
+        play = primaryButton("PLAY", this::play);
         playHint = label("");
         playHint.setPadding(0, dp(8), 0, 0);
         playHint.setVisibility(View.GONE);
@@ -37,7 +37,45 @@ public final class MainActivity extends Page {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         refreshLaunchState();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    private void beginPreparingPlay() {
+        preparingPlay = true;
+        play.setEnabled(false);
+        playHint.setText("Opening player data folder…");
+        playHint.setVisibility(View.VISIBLE);
+    }
+
+    private void play() {
+        if (preparingPlay || GameImportService.activeJob() != null) return;
+        if (PlayerData.location(this).tree == null) {
+            startActivity(new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true));
+        } else {
+            beginPreparingPlay();
+            PlayerData.prepare(this, this::finishPreparingPlay);
+        }
+    }
+
+    private void finishPreparingPlay(String error) {
+        preparingPlay = false;
+        refreshLaunchState();
+        if (!resumed) return;
+        if (error == null) {
+            launchGame();
+        } else {
+            showDialog(this, dialogBuilder(this, "Could not open player data")
+                    .setMessage(error)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Choose folder", (dialog, which) -> startActivity(
+                            new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true))));
+        }
     }
 
     private void launchGame() {
@@ -74,13 +112,17 @@ public final class MainActivity extends Page {
             return;
         }
 
-        playHint.setVisibility(View.GONE);
-        play.setEnabled(profileReady);
+        boolean needsFolder = PlayerData.location(this).tree == null;
+        playHint.setText(preparingPlay ? "Opening player data folder…"
+                : needsFolder ? "Please choose a player data folder in Settings" : "");
+        playHint.setVisibility(preparingPlay || needsFolder ? View.VISIBLE : View.GONE);
+        play.setEnabled(profileReady && !preparingPlay && !needsFolder);
         Profile.request(this, -1, -1, (values, error) -> {
             profileError.setText(error);
             profileError.setVisibility(error == null ? View.GONE : View.VISIBLE);
             profileReady = true;
-            play.setEnabled(GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()));
+            play.setEnabled(!preparingPlay && !needsFolder
+                    && GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()));
         });
     }
 }

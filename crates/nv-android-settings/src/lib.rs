@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fs, io, io::Write, path::Path};
 const DISPLAY: &str = "nv-rs Display";
 const FPS: &str = "bShowFrameRate";
 const LIMIT: &str = "iFrameLimit";
+#[cfg(test)]
 const PROFILE: &str = ".local/share/nv-rs/game/Documents/My Games/FalloutNV/Fallout.ini";
 
 fn invalid(msg: &str) -> io::Error {
@@ -64,24 +65,28 @@ fn migrate(text: &mut String, legacy: &str) -> String {
     report
 }
 
+enum Ini<'a> {
+    Read,
+    Write(&'a [u8]),
+}
+
 /// Edits and legacy migration require the launcher's exclusive profile lock.
-fn settings(
+fn settings_with(
     files: &Path,
     fps: Option<bool>,
     limit: Option<u32>,
     may_migrate: bool,
+    mut access: impl FnMut(Ini<'_>) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<(bool, u32, String)> {
     if !may_migrate && (fps.is_some() || limit.is_some()) {
         return Err(invalid("The active game owns the profile"));
     }
-    let ini = files.join(PROFILE);
-    let (bytes, existing) = match fs::read(&ini) {
-        Ok(b) => (b, true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+    let (bytes, existing) = match access(Ini::Read)? {
+        Some(b) => (b, true),
+        None => {
             // Never install a settings-only INI in place of the game's full defaults.
             (fs::read(files.join("game/Fallout_default.ini")).map_err(|e| io::Error::new(e.kind(), format!("Install the game files (including Fallout_default.ini) to configure this profile: {e}")))?, false)
         }
-        Err(e) => return Err(e),
     };
     let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     if body.contains(&0) || body.starts_with(b"\xff\xfe") || body.starts_with(b"\xfe\xff") {
@@ -117,8 +122,7 @@ fn settings(
     let mut edited = bytes[..bytes.len() - body.len()].to_vec();
     edited.extend(text.chars().map(|c| c as u8));
     if edited != bytes || (!existing && (pending || fps.is_some() || limit.is_some())) {
-        fs::create_dir_all(ini.parent().unwrap())?;
-        replace(&ini, &edited)?;
+        access(Ini::Write(&edited))?;
     }
     // Record completion only after a successful profile write. The original is never removed.
     if pending {
@@ -143,12 +147,36 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+#[cfg(test)]
+fn settings(
+    files: &Path,
+    fps: Option<bool>,
+    limit: Option<u32>,
+    may_migrate: bool,
+) -> io::Result<(bool, u32, String)> {
+    let ini = files.join(PROFILE);
+    settings_with(files, fps, limit, may_migrate, |op| match op {
+        Ini::Read => match fs::read(&ini) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        },
+        Ini::Write(bytes) => {
+            fs::create_dir_all(ini.parent().unwrap())?;
+            replace(&ini, bytes)?;
+            Ok(None)
+        }
+    })
+}
+
 #[cfg(target_os = "android")]
 mod bridge {
     use super::*;
     use jni::{
         errors::ThrowRuntimeExAndDefault,
-        objects::{JClass, JString},
+        jni_sig, jni_str,
+        objects::{JByteArray, JClass, JObject, JString, JValue},
+        refs::Reference,
         EnvUnowned,
     };
 
@@ -158,6 +186,7 @@ mod bridge {
         mut env: EnvUnowned<'a>,
         _: JClass<'a>,
         path: JString<'a>,
+        tree: JObject<'a>,
         fps: i32,
         limit: i64,
         may_migrate: jni::sys::jboolean,
@@ -165,11 +194,47 @@ mod bridge {
         env.with_env(|env| -> jni::errors::Result<_> {
             let path = path.try_to_string(env)?;
             let result = match (fps, limit) {
-                (-1..=1, -1..=4294967295) => settings(
+                (-1..=1, -1..=4294967295) => settings_with(
                     Path::new(&path),
                     (fps >= 0).then_some(fps == 1),
                     u32::try_from(limit).ok(),
                     may_migrate,
+                    |op| {
+                        let perform = || -> jni::errors::Result<Option<Vec<u8>>> {
+                            match op {
+                                Ini::Read if tree.is_null() => Ok(None),
+                                Ini::Read => {
+                                    let bytes = env
+                                        .call_method(
+                                            &tree,
+                                            jni_str!("readIni"),
+                                            jni_sig!("()[B"),
+                                            &[],
+                                        )?
+                                        .l()?;
+                                    if bytes.is_null() {
+                                        return Ok(None);
+                                    }
+                                    let bytes = JByteArray::cast_local(env, bytes)?;
+                                    Ok(Some(env.convert_byte_array(&bytes)?))
+                                }
+                                Ini::Write(bytes) => {
+                                    let ini = env.new_string("Fallout.ini")?;
+                                    let bytes = env.byte_array_from_slice(bytes)?;
+                                    env.call_method(
+                                        &tree,
+                                        jni_str!("writeFile"),
+                                        jni_sig!("(Ljava/lang/String;[B)V"),
+                                        &[JValue::Object(&ini), JValue::Object(&bytes)],
+                                    )?
+                                    .v()?;
+                                    Ok(None)
+                                }
+                            }
+                        };
+                        let mut perform = perform;
+                        perform().map_err(|e| io::Error::other(e.to_string()))
+                    },
                 ),
                 _ => Err(invalid("Invalid frame rate setting")),
             };
@@ -177,6 +242,7 @@ mod bridge {
                 Ok((fps, limit, report)) => {
                     env.new_string(format!("{}\n{limit}\n{report}", u8::from(fps)))
                 }
+                Err(_) if env.exception_check() => Err(jni::errors::Error::JavaException),
                 Err(e) => {
                     env.throw_new(
                         jni::jni_str!("java/io/IOException"),
