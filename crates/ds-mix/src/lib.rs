@@ -2,7 +2,7 @@
 //! (docs/SOUND.md): the mixer ([`mixer`]), DirectSound's two sample-rate converters
 //! ([`resampler`]), where each kind of buffer goes on the device's speakers ([`speakers`]), the 3D
 //! stage ([`ds3d`]), the distortion effect ([`dsfx`]) and the output to the player's default
-//! device ([`sound_out`]: WASAPI on Windows, cpal on Linux and macOS).
+//! device ([`sound_out`]: WASAPI on Windows, cpal on Linux, macOS and Android).
 //!
 //! These were modules of `engine-platform` (its DirectSound layer, `dsound.rs`, and DirectShow's
 //! music, `dshow.rs`, drive them); they live here so that a program without the engine, the

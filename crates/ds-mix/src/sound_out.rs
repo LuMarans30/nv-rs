@@ -60,6 +60,24 @@
 //!   and PipeWire or PulseAudio move a stream of their `default` device themselves). Lines said
 //!   "once" are once per run ([`Said`]).
 //!
+//! **Android** (`mod device`, through cpal: AAudio, the only backend cpal 0.18.2 has there, and
+//! the reason the Android app asks for `minSdk` 26). The mixer is the same; only the device differs,
+//! and nothing of it is measured against Windows either.
+//! - Rate and channels: cpal's Android default device is always its `Device(None)`, whose default
+//!   config comes from cpal's own table (32-bit float, stereo, 48 kHz), not from a question to
+//!   the hardware; that is the mix ([`mix_of`]), and the stream is asked for the mix's own
+//!   channels. The device's list is not asked ([`asks_list`]): on the default device it is that
+//!   same canned table, so it proves nothing about the device.
+//! - Period: none asked. cpal's AAudio list names no buffer sizes (its `SupportedBufferSize` is
+//!   `Unknown`), so the stream opens with `BufferSize::Default` and cpal lets AAudio tune its
+//!   buffer around the device's burst size, growing it as underruns are counted; the period the
+//!   opened line names is then AAudio's burst size, not a callback size this module chose.
+//! - Thread: AAudio calls back on the audio thread it makes itself (documented as a high-priority
+//!   one; not measured here), so there is no thread line, as on macOS.
+//! - Reports: AAudio's xruns are counted as underruns, as ALSA's are; a disconnected device or an
+//!   invalidated stream is lost ([`Watch`]), and the owner opens a new stream on the default
+//!   device as it does on the other systems.
+//!
 //! **A lost device** ([`Output::lost`]). On Windows the stream is lost when its endpoint stops
 //! answering (unplugged, disabled, its format changed) or another endpoint becomes the default
 //! (asked once a second, [`DEFAULT_CHECK`]: a headset plugged in, a choice in Sound settings).
@@ -262,10 +280,15 @@ pub enum System {
     Linux,
     /// CoreAudio's default output unit (macOS).
     Apple,
+    /// AAudio (Android; cpal's only backend there).
+    Android,
 }
 
-/// This build's [`System`]: macOS's rules there, ALSA's on every other system off Windows.
-pub const SYSTEM: System = if cfg!(target_os = "macos") {
+/// This build's [`System`]: macOS's rules there, Android's on Android, ALSA's on every other
+/// system off Windows.
+pub const SYSTEM: System = if cfg!(target_os = "android") {
+    System::Android
+} else if cfg!(target_os = "macos") {
     System::Apple
 } else {
     System::Linux
@@ -303,7 +326,9 @@ pub fn range_for(ranges: &[Range], rate: u32, channels: u16) -> Option<&Range> {
 /// own hardware ranges) proves the exact rate and channel count first. macOS: no, because cpal's
 /// list names a single channel count (the sum over all the device's output streams), never two
 /// for a 6- or 8-channel device; the stream asked for there is the device's own offer
-/// ([`stream_channels`]), and only a refusal counts.
+/// ([`stream_channels`]), and only a refusal counts. Android: no, because the default device is
+/// cpal's `Device(None)`, whose list is the same canned table as its default config (not the
+/// device's answer), so asking it would prove nothing; the offer is used as it is.
 fn asks_list(system: System) -> bool {
     system == System::Linux
 }
@@ -366,13 +391,13 @@ pub fn open_as(
 }
 
 /// The channel count of the stream asked of the device for a mix `layout` on a device that offered
-/// `offer`: on Linux the layout's own; on macOS the device's own offered count (never fewer than
-/// the layout's), so that cpal, which sets the device's physical format to the first float format
-/// of at least that many channels before it opens the stream, finds the format the device is
-/// already in where it can. The mix goes in the first channels ([`widen`]).
+/// `offer`: on Linux and Android the layout's own; on macOS the device's own offered count (never
+/// fewer than the layout's), so that cpal, which sets the device's physical format to the first
+/// float format of at least that many channels before it opens the stream, finds the format the
+/// device is already in where it can. The mix goes in the first channels ([`widen`]).
 pub fn stream_channels(offer: Offer, layout: Layout, system: System) -> u16 {
     match system {
-        System::Linux => layout.channels,
+        System::Linux | System::Android => layout.channels,
         System::Apple => offer.channels.max(layout.channels),
     }
 }
@@ -393,7 +418,8 @@ pub fn widen(mix: &[f32], mix_channels: u16, out: &mut [f32], out_channels: u16)
 
 /// What is asked of the device off Windows for the layout `want`: the mix (rate and layout), the
 /// stream's layout, its channel count ([`stream_channels`]) and the period asked (Linux:
-/// [`fixed_period`] from the list entry of that stream; macOS: the system's own).
+/// [`fixed_period`] from the list entry of that stream; macOS and Android: the system's own,
+/// which on Android means AAudio's burst size and cpal's own buffer tuning).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
     pub mix: (u32, Layout),
@@ -419,7 +445,7 @@ pub fn plan(
             rate,
             range_for(ranges, rate, channels).and_then(|r| r.period),
         ),
-        System::Apple => None,
+        System::Apple | System::Android => None,
     };
     Ok(Plan {
         mix,
@@ -521,6 +547,10 @@ pub fn opened_line(
         System::Apple => {
             "these are the device's own offered channels and nominal rate, the request least \
              able to change its hardware format (not verified on a Mac)"
+        }
+        System::Android => {
+            "the rate and channels are cpal's own default for Android, not a question to the \
+             device, and the period named is AAudio's burst size (cpal lets AAudio tune its buffer)"
         }
     };
     format!(
@@ -641,8 +671,8 @@ impl Said {
     }
 }
 
-/// The Linux sound thread's line, the first time in the run (`None` after, and on macOS, where
-/// CoreAudio's IO thread is the system's own).
+/// The Linux sound thread's line, the first time in the run (`None` after, and on macOS and
+/// Android, where the system's own audio thread does the calling).
 pub fn thread_line(system: System, said: &Said) -> Option<String> {
     (system == System::Linux && Said::first(&said.thread))
         .then(|| "sound thread: normal priority (no real-time attempt off Windows yet)".to_string())
@@ -1811,6 +1841,27 @@ mod tests {
         assert_eq!(stream_channels(offer(48000, 1), Layout::STEREO, a), 2);
     }
 
+    /// Android: cpal's default device is its own canned offer (32-bit float, two channels,
+    /// 48 kHz), and its list is not asked, so the mix is that offer; the stream asks the mix's
+    /// own channels; no period is asked (AAudio's buffer sizes are not in cpal's list); another
+    /// layout is refused, so DirectSound's device locks to the mix.
+    #[test]
+    fn on_android_the_mix_is_cpals_canned_offer() {
+        let a = System::Android;
+        let dev = offer(48000, 2);
+        let p = plan(dev, &[], a, None).unwrap();
+        assert_eq!(p.mix, (48000, Layout::STEREO));
+        assert_eq!((p.rate, p.layout, p.channels), (48000, Layout::STEREO, 2));
+        assert_eq!(p.period, None, "Android asks no period");
+        assert_eq!(plan(dev, &[], a, Some(Layout::STEREO)), Ok(p));
+        assert_eq!(plan(dev, &[], a, Some(Layout::MONO)), Err(Refused::Layout));
+        // The list is not needed, even when it holds nothing (Linux would refuse the empty list).
+        assert!(mix_of(offer(44100, 2), &[], a).is_ok());
+        assert_eq!(mix_of(offer(48000, 6), &[], a), Ok((48000, Layout::STEREO)));
+        assert!(mix_of(offer(48000, 0), &[], a).is_err());
+        assert_eq!(stream_channels(offer(48000, 6), Layout::STEREO, a), 2);
+    }
+
     /// Which channels carry the mix: the first ones of each frame, the rest silent.
     #[test]
     fn the_mix_is_in_the_first_channels() {
@@ -1969,6 +2020,23 @@ mod tests {
             assert!(line.contains(piece), "{piece}: {line}");
         }
         assert!(!line.contains("converts"), "{line}");
+        let android = Periods {
+            opened: Some(240),
+            ..Periods::default()
+        };
+        let line = opened_line(System::Android, "Default Device", 48000, 2, 2, &android);
+        for piece in [
+            "\"Default Device\"",
+            "48000 Hz",
+            "2 channels asked",
+            "240 frames opened",
+            "the system's own",
+            "cpal's own default for Android",
+            "burst size",
+            "not measured",
+        ] {
+            assert!(line.contains(piece), "{piece}: {line}");
+        }
     }
 
     /// A source that writes a ramp.
@@ -2036,7 +2104,8 @@ mod tests {
         let w = || "why".to_string();
         assert_eq!(event(Kind::Xrun, w(), System::Linux), Event::Underrun);
         assert_eq!(event(Kind::Xrun, w(), System::Apple), Event::Overload);
-        for s in [System::Linux, System::Apple] {
+        assert_eq!(event(Kind::Xrun, w(), System::Android), Event::Underrun);
+        for s in [System::Linux, System::Apple, System::Android] {
             assert_eq!(
                 event(Kind::DeviceNotAvailable, w(), s),
                 Event::Lost("why".into())
@@ -2053,6 +2122,7 @@ mod tests {
             assert_eq!(event(Kind::Other, w(), s), Event::Other("why".into()));
         }
         assert_eq!(SYSTEM == System::Apple, cfg!(target_os = "macos"));
+        assert_eq!(SYSTEM == System::Android, cfg!(target_os = "android"));
     }
 
     /// Underruns count once frames were given and until the device is lost; a lost device is said
@@ -2105,9 +2175,10 @@ mod tests {
         );
         assert_eq!(w.on(Event::Underrun, true, &said), Reaction::Starved(1));
 
-        // The Linux thread line: once per run; none on macOS.
+        // The Linux thread line: once per run; none on macOS or Android.
         let run = Said::default();
         assert_eq!(thread_line(System::Apple, &run), None);
+        assert_eq!(thread_line(System::Android, &run), None);
         assert_eq!(
             thread_line(System::Linux, &run).as_deref(),
             Some("sound thread: normal priority (no real-time attempt off Windows yet)")
