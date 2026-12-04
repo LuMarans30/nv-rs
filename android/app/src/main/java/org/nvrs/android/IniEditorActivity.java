@@ -51,17 +51,17 @@ public final class IniEditorActivity extends Activity {
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackground(Page.crtBackground(this));
         int pad = Page.dp(this, 16);
         page.setPadding(pad, pad, pad, pad);
         page.setFocusableInTouchMode(true);
-        setContentView(page);
+        setContentView(Page.wrapPipBoyScreen(this, page));
 
         TextView title = new TextView(this);
         title.setText(kind.filename);
         title.setTextSize(22);
         title.setTextColor(Page.AMBER);
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        Page.phosphorGlow(title, true);
         page.addView(title);
         status = new TextView(this);
         status.setText("Reading file...");
@@ -69,6 +69,7 @@ public final class IniEditorActivity extends Activity {
         status.setTextSize(13);
         status.setPadding(0, Page.dp(this, 2), 0, Page.dp(this, 8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Page.phosphorGlow(status, false);
         page.addView(status);
         editor = new EditText(this);
         editor.setContentDescription(kind.filename + " contents");
