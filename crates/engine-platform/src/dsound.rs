@@ -671,8 +671,8 @@ fn setting_rule(line: &str, f: &[&str]) -> Option<u32> {
 /// (a replacement `dsound.dll` or an audio tool's on the PC, Wine's): one line in the log says so
 /// (how many lines, the first one and its rule), and the game is answered by [`fixed_table`]
 /// instead, Windows' own DirectSound's answers (with the capture's sound device or none), as
-/// on Linux and macOS. What is heard does not change: the layer mixes the game's sound itself
-/// and sends it to the device; the PC's DirectSound plays no part in it.
+/// on Linux, macOS and Android. What is heard does not change: the layer mixes the game's sound
+/// itself and sends it to the device; the PC's DirectSound plays no part in it.
 pub fn load_table(e: &mut Engine, text: &str) {
     let captured = Table::parse(text);
     state!(e).sound.table = Some(answering(captured, |line| eprintln!("{line}")));
@@ -746,9 +746,9 @@ pub fn fixed_table(device: bool) -> String {
     )
 }
 
-/// The sound table where no capture is given: Linux and macOS answer [`fixed_table`] for the
-/// default output device the speakers get (`super::sound_out::device_mix`); Windows has none (its
-/// table is captured on the PC).
+/// The sound table where no capture is given: Linux, macOS and Android answer [`fixed_table`]
+/// for the default output device the speakers get (`super::sound_out::device_mix`); Windows has
+/// none (its table is captured on the PC).
 #[cfg(not(windows))]
 fn fixed_table_here() -> Option<String> {
     Some(fixed_table(super::sound_out::device_mix().is_some()))
@@ -5040,9 +5040,9 @@ mod tests {
         e
     }
 
-    /// The fixed table (Linux and macOS) passes the layer's checks; the game's start-up gets its
-    /// device, the distortion's software answer and the reverb's "not registered"; without a sound
-    /// device `DirectSoundCreate8` answers `DSERR_NODRIVER` and gives no object.
+    /// The fixed table (Linux, macOS and Android) passes the layer's checks; the game's start-up
+    /// gets its device, the distortion's software answer and the reverb's "not registered";
+    /// without a sound device `DirectSoundCreate8` answers `DSERR_NODRIVER` and gives no object.
     #[test]
     fn the_fixed_table_answers_the_start_up() {
         let t = Table::parse(&fixed_table(true));
