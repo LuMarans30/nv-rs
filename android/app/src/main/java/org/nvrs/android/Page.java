@@ -24,6 +24,7 @@ import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
@@ -51,9 +52,10 @@ abstract class Page extends Activity {
     static final int PANEL = Color.rgb(20, 16, 8);
     static final int INPUT_BG = Color.rgb(8, 6, 3);
     static final int BORDER = Color.rgb(107, 75, 24);
+    static final int BORDER_DISABLED = Color.rgb(74, 55, 22);
     static final int AMBER = Color.rgb(255, 182, 66);
     static final int AMBER_DIM = Color.rgb(192, 138, 50);
-    static final int AMBER_DISABLED = Color.rgb(98, 72, 30);
+    static final int AMBER_DISABLED = Color.rgb(128, 95, 40);
     static final int ERROR_INK = Color.rgb(255, 118, 84);
     static final int DIALOG_THEME = android.R.style.Theme_Material_Dialog_Alert;
 
@@ -193,7 +195,7 @@ abstract class Page extends Activity {
         view.setShadowLayer(radius, 0f, 0f, bright ? AMBER_GLOW : AMBER_DIM_GLOW);
     }
 
-    static Drawable box(Activity activity, int fill, int stroke, int radiusDp) {
+    static GradientDrawable box(Activity activity, int fill, int stroke, int radiusDp) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(fill);
         drawable.setCornerRadius(dp(activity, radiusDp));
@@ -234,7 +236,7 @@ abstract class Page extends Activity {
         int restBorder = primary ? AMBER : BORDER;
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[] { -android.R.attr.state_enabled },
-                box(activity, Color.TRANSPARENT, Color.rgb(58, 43, 18), 2));
+                box(activity, Color.argb(10, 255, 182, 66), BORDER_DISABLED, 2));
         bg.addState(new int[] { android.R.attr.state_pressed }, box(activity, AMBER, AMBER, 2));
         bg.addState(new int[] { android.R.attr.state_focused },
                 box(activity, Color.argb(92, 255, 182, 66), AMBER, 2));
@@ -251,35 +253,86 @@ abstract class Page extends Activity {
         btn.setTextSize(15);
         btn.setLetterSpacing(0.05f);
         btn.setAllCaps(false);
+        btn.setGravity(Gravity.CENTER);
         btn.setMinimumHeight(dp(activity, 48));
         int h = dp(activity, 14);
         int v = dp(activity, 10);
         btn.setPadding(h, v, h, v);
-        phosphorGlow(btn, false);
+    }
+
+    private static ColorStateList controlInk() {
+        return new ColorStateList(
+                new int[][] { new int[] { -android.R.attr.state_enabled }, new int[0] },
+                new int[] { AMBER_DISABLED, AMBER });
     }
 
     static void styleInput(Activity activity, EditText input) {
-        input.setBackground(box(activity, Color.argb(190, 8, 6, 3), BORDER, 2));
-        input.setTextColor(AMBER);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] { -android.R.attr.state_enabled }, box(activity, INPUT_BG, BORDER_DISABLED, 2));
+        bg.addState(new int[] { android.R.attr.state_focused }, box(activity, INPUT_BG, AMBER, 2));
+        bg.addState(new int[0], box(activity, INPUT_BG, BORDER, 2));
+        input.setBackground(bg);
+        input.setTextColor(controlInk());
         input.setHintTextColor(AMBER_DISABLED);
         input.setHighlightColor(Color.argb(80, 255, 182, 66));
         input.setTypeface(Typeface.MONOSPACE);
+        if (Build.VERSION.SDK_INT >= 29) {
+            GradientDrawable cursor = new GradientDrawable();
+            cursor.setSize(dp(activity, 2), dp(activity, 18));
+            cursor.setColor(AMBER);
+            input.setTextCursorDrawable(cursor);
+        }
         int p = dp(activity, 10);
         input.setPadding(p, p, p, p);
-        phosphorGlow(input, false);
     }
 
-    static void styleSwitch(Switch toggle) {
-        toggle.setTextColor(AMBER);
+    static void styleSwitch(Activity activity, Switch toggle) {
+        toggle.setTextColor(controlInk());
         toggle.setTypeface(Typeface.MONOSPACE);
         toggle.setTextSize(14);
-        toggle.setThumbTintList(new ColorStateList(
-                new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
-                new int[] { AMBER, AMBER_DIM }));
-        toggle.setTrackTintList(new ColorStateList(
-                new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
-                new int[] { BORDER, Color.rgb(42, 32, 16) }));
-        phosphorGlow(toggle, false);
+        toggle.setShowText(false);
+        toggle.setSplitTrack(false);
+
+        int width = dp(activity, 48);
+        int height = dp(activity, 24);
+        int inset = dp(activity, 3);
+        int[] disabled = { -android.R.attr.state_enabled };
+        int[] checked = { android.R.attr.state_checked };
+        StateListDrawable trackStates = new StateListDrawable();
+        trackStates.addState(disabled, switchTrack(activity, INPUT_BG, BORDER_DISABLED, width, height));
+        trackStates.addState(checked, switchTrack(activity, Color.argb(72, 255, 182, 66), AMBER, width, height));
+        trackStates.addState(new int[0], switchTrack(activity, INPUT_BG, BORDER, width, height));
+        LayerDrawable track = new LayerDrawable(new Drawable[] { trackStates });
+        // Switch uses track padding to keep the thumb inside the outline at both ends.
+        track.setPadding(inset, inset, inset, inset);
+
+        int thumbWidth = dp(activity, 18);
+        int thumbHeight = height - 2 * inset;
+        StateListDrawable thumb = new StateListDrawable();
+        thumb.addState(disabled, switchThumb(activity, AMBER_DISABLED, thumbWidth, thumbHeight, inset));
+        thumb.addState(checked, switchThumb(activity, AMBER, thumbWidth, thumbHeight, inset));
+        thumb.addState(new int[0], switchThumb(activity, AMBER_DIM, thumbWidth, thumbHeight, inset));
+
+        toggle.setTrackTintList(null);
+        toggle.setThumbTintList(null);
+        toggle.setTrackDrawable(track);
+        toggle.setThumbDrawable(thumb);
+        toggle.setSwitchMinWidth(width);
+        toggle.setSwitchPadding(dp(activity, 12));
+    }
+
+    private static Drawable switchTrack(Activity activity, int fill, int stroke, int width, int height) {
+        GradientDrawable track = box(activity, fill, stroke, 2);
+        track.setSize(width, height);
+        return track;
+    }
+
+    private static Drawable switchThumb(Activity activity, int fill, int width, int height, int inset) {
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setCornerRadius(dp(activity, 1));
+        thumb.setColor(fill);
+        thumb.setSize(width, height);
+        return new InsetDrawable(thumb, 0, inset, 0, inset);
     }
 
     void page(String title) {
@@ -399,15 +452,93 @@ abstract class Page extends Activity {
         return addButton(text, click, true);
     }
 
-    private Button addButton(String text, Runnable click, boolean primary) {
-        Button btn = new Button(this);
+    /** A horizontal line of equal-height buttons for related actions. */
+    LinearLayout buttonRow() {
+        LinearLayout row = new EqualHeightRow(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        body.addView(row, lp);
+        return row;
+    }
+
+    /** Adds a button that shares its row evenly with its visible siblings. */
+    Button rowButton(LinearLayout row, String text, Runnable click) {
+        Button btn = new PipBoyButton(this, false);
         btn.setText(text);
-        styleButton(this, btn, primary);
+        btn.setTextSize(13.5f);
+        btn.setLetterSpacing(0.02f);
+        btn.setPadding(dp(8), dp(10), dp(8), dp(10));
+        btn.setOnClickListener(v -> click.run());
+        row.addView(btn, new LinearLayout.LayoutParams(0, -2, 1f));
+        return btn;
+    }
+
+    private Button addButton(String text, Runnable click, boolean primary) {
+        Button btn = new PipBoyButton(this, primary);
+        btn.setText(text);
         btn.setOnClickListener(v -> click.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(8);
         body.addView(btn, lp);
         return btn;
+    }
+
+    private static final class PipBoyButton extends Button {
+        private final boolean styled;
+
+        PipBoyButton(Activity activity, boolean primary) {
+            super(activity);
+            styleButton(activity, this, primary);
+            styled = true;
+            updateGlow();
+        }
+
+        @Override
+        protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            if (styled) updateGlow();
+        }
+
+        private void updateGlow() {
+            boolean glow = isEnabled() && !isPressed();
+            if (glow && getShadowColor() != AMBER_DIM_GLOW) {
+                phosphorGlow(this, false);
+            } else if (!glow && getShadowRadius() != 0f) {
+                setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
+            }
+        }
+    }
+
+    private static final class EqualHeightRow extends LinearLayout {
+        EqualHeightRow(Activity activity) {
+            super(activity);
+            setOrientation(HORIZONTAL);
+            setBaselineAligned(false);
+            GradientDrawable gap = new GradientDrawable();
+            gap.setSize(dp(activity, 8), 0);
+            gap.setColor(Color.TRANSPARENT);
+            setDividerDrawable(gap);
+            setShowDividers(SHOW_DIVIDER_MIDDLE);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            // Measure at the final weighted widths first, so labels can wrap without clipping.
+            int tallest = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() != GONE) tallest = Math.max(tallest, child.getMeasuredHeight());
+            }
+            int height = MeasureSpec.makeMeasureSpec(tallest, MeasureSpec.EXACTLY);
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() != GONE && child.getMeasuredHeight() != tallest) {
+                    int width = MeasureSpec.makeMeasureSpec(child.getMeasuredWidth(), MeasureSpec.EXACTLY);
+                    child.measure(width, height);
+                }
+            }
+        }
     }
 
     static AlertDialog.Builder dialogBuilder(Activity activity, String title) {
