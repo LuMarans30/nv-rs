@@ -1,0 +1,27 @@
+plugins { id 'com.android.application' version '8.13.2' }
+
+def nativeLibs = layout.buildDirectory.dir('rust-libs')
+android {
+    namespace 'org.nvrs.android'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.nvrs.android'
+        minSdk 26
+        targetSdk 34  // Keep the tested NativeActivity behavior until the edge-to-edge retest.
+        versionCode 16777473  // Upgrade the cargo-apk 0.1.0 debug build in place.
+        versionName '0.1.1-dev'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets.main {
+        jniLibs.srcDir nativeLibs
+    }
+    packaging { jniLibs.useLegacyPackaging = true }
+}
+
+def rust = tasks.register('buildRust', Exec) {
+    workingDir '../..'
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-P', '26', '-o', nativeLibs.get().asFile,
+            'build', '--locked', '--profile', 'play', '-p', 'nv-android'
+}
+
+tasks.named('preBuild') { dependsOn rust }

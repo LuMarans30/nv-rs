@@ -1,0 +1,109 @@
+//! NativeActivity entry. Winit owns the activity's native thread; the host runs the guest on a
+//! separate thread. Finish configuring the environment before starting either the renderer or
+//! the guest. Without an installation, use the stand-alone first-light window instead.
+
+use std::path::{Path, PathBuf};
+
+use host::fixes::Choice;
+use winit::platform::android::activity::AndroidApp;
+
+use crate::{first_light, logcat, profile};
+
+/// Invoked by android-activity with its own opaque `AndroidApp`.
+#[allow(improper_ctypes_definitions)]
+#[no_mangle]
+pub extern "C" fn android_main(app: AndroidApp) {
+    let files = app.internal_data_path();
+    logcat::info(&format!(
+        "nv-rs: android_main, SDK {}, inner data {}",
+        AndroidApp::sdk_version(),
+        files
+            .as_deref()
+            .map_or_else(|| "(none)".into(), |p| p.display().to_string())
+    ));
+    engine_platform::d3d9real::set_android_app(app.clone());
+    let Some(files) = files else {
+        logcat::warn("nv-rs: no app files directory; showing first light");
+        return first_light::run(app);
+    };
+    let documents = files.join(".local/share/nv-rs/game/Documents/My Games/FalloutNV");
+    configure_environment(&files, &documents);
+
+    let folder = files.join("game");
+    let data = folder.join("Data");
+    if !data.join("FalloutNV.esm").is_file() || !host::game_exe(&data).is_file() {
+        logcat::warn(&format!(
+            "nv-rs: no game yet: put FalloutNV.exe and Data/ in {}",
+            folder.display()
+        ));
+        return first_light::run(app);
+    }
+    let ini = documents.join("Fallout.ini");
+    if let Err(e) = profile::prepare(&ini, &folder.join("Fallout_default.ini")) {
+        logcat::warn(&format!("nv-rs: could not prepare Fallout.ini: {e}"));
+    }
+    host::run_on_main_thread(Box::new(move || run_game(data)));
+}
+
+fn configure_environment(files: &Path, documents: &Path) {
+    std::env::set_var("HOME", files);
+    std::env::set_var("NV_SAVE_OUT", documents.join("Saves"));
+    std::env::set_var("NV_PREFS_OUT", documents.join("FalloutPrefs.ini"));
+    std::env::set_var("NV_D3D9", "wgpu");
+    std::env::set_var("NV_SOUND", "out");
+    if std::env::var_os("NV_WGPU_CACHE").is_none() {
+        std::env::set_var("NV_WGPU_CACHE", files.join(".local/share/nv-rs/wgpu-cache"));
+    }
+
+    // Same launch-for-play signal as Play.exe. No settings.ini is required: Choice::read
+    // resolves the player's Fallout.ini and applies the shared INI/environment precedence.
+    std::env::set_var("NV_SETTINGS", files.join("settings.ini"));
+}
+
+/// Let the guest consume deactivation and open its pause menu before parking its main loop.
+/// Suspended frames are paced by the renderer (250 ms); parking immediately resumes unpaused.
+const FRAMES_BEFORE_PARK: u32 = 6;
+
+fn run_game(data: PathBuf) -> ! {
+    let game = host::check_installation(&data).and_then(|lines| {
+        for line in lines {
+            logcat::info(&format!("nv-rs: {line}"));
+        }
+        host::Host::start_with(&data, &Choice::read()?)
+    });
+    let mut game = game.unwrap_or_else(|e| {
+        logcat::warn(&format!("nv-rs: the game did not start: {e}"));
+        host::end_process(host::error_status(&e))
+    });
+    logcat::info(&format!("nv-rs: {}", game.describe()));
+    game.at_main_end = Some(Box::new(|_: &host::Host, end| {
+        host::run_exit_hooks();
+        logcat::info(&format!("nv-rs: the game's main ended ({})", end.status()));
+        host::end_process(end.status());
+    }));
+    game.end_if_main_ended();
+    let mut away = 0;
+    loop {
+        if d3d9_wgpu::is_suspended() {
+            away += 1;
+            if away > FRAMES_BEFORE_PARK {
+                logcat::info("nv-rs: suspended: the game's loop is parked");
+                d3d9_wgpu::wait_while_suspended();
+                logcat::info("nv-rs: resumed: the game's loop goes on");
+                away = 0;
+            }
+        } else {
+            away = 0;
+        }
+        game.set_keys_down(&[]);
+        game.mouse([0; 3], [false; 8]);
+        if !game.main_frame() {
+            break;
+        }
+        if game.repeatable_end() {
+            host::end_process(0);
+        }
+    }
+    logcat::warn("nv-rs: the game's frames ended without main ending");
+    host::end_process(3)
+}

@@ -524,9 +524,9 @@ fn first_starts(x86_64: bool) -> String {
         FIRST_STARTS.to_string()
     } else {
         format!(
-            "{FIRST_STARTS} On this processor: builds and passes unit tests on Apple silicon; \
-             maths differs from a PC's in the last bits in a few functions; never started with \
-             the game."
+            "{FIRST_STARTS} On this processor: builds and passes unit tests on Apple silicon \
+             and on Android's arm64; maths differs from a PC's in the last bits in a few \
+             functions; never started with the game before this port's Android build."
         )
     }
 }
@@ -575,13 +575,13 @@ fn stop_off_windows(
 }
 
 /// [`not_provided_here`]'s answer for the processor `arch` on the system `os`
-/// (`std::env::consts::ARCH`, `OS`): x86-64 goes on (Linux, macOS), aarch64 on macOS only (Apple
-/// silicon: built and unit-tested on CI's Mac); anything else, ARM Linux included (never built
-/// or tested), is refused, naming the processor and the system.
+/// (`std::env::consts::ARCH`, `OS`): x86-64 goes on (Linux, macOS), and aarch64 on macOS (Apple
+/// silicon: built and unit-tested on CI's Mac) and on Android (the arm64 APK). Other combinations,
+/// including ARM Linux, are refused, naming the processor and the system.
 #[cfg(any(not(windows), test))]
 fn not_provided_on(arch: &str, os: &str) -> Result<(), String> {
     match (arch, os) {
-        ("x86_64", _) | ("aarch64", "macos") => Ok(()),
+        ("x86_64", _) | ("aarch64", "macos" | "android") => Ok(()),
         (arch, os) => Err(format!(
             "{REFUSAL_START}nothing has been built or tested for this processor on this system \
              ({arch}, {os}) yet: x86-64, and Apple silicon on macOS, are"
@@ -796,7 +796,11 @@ fn load_adapter_table(e: &mut Engine, data: &Path) -> Result<(), String> {
         let text = match display_table_text()? {
             Some(display) => {
                 let text = text + &display;
-                if fixes::is_play_run(|name| std::env::var(name).ok()) {
+                if fixes::is_play_run(|name| std::env::var(name).ok())
+                    // On Android the host prepares both profile files on first start. The
+                    // render size defaults to the panel size.
+                    || cfg!(target_os = "android")
+                {
                     if let (Some(documents), Some(game)) =
                         (first_profile::documents_from_table(&text)?, data.parent())
                     {
@@ -1258,14 +1262,16 @@ mod tests {
         assert!(!super::light_from_sky_wanted(&choice, wgpu));
     }
 
-    /// Off Windows the start goes on on x86-64 (Linux, macOS) and on Apple silicon (aarch64 on
-    /// macOS); another processor or ARM Linux is refused, naming both. A start on a processor
-    /// other than x86-64 says that the maths differs from a PC's in the last bits.
+    /// Off Windows the start goes on on x86-64 (Linux, macOS), on Apple silicon (aarch64 on
+    /// macOS) and on Android's arm64; another processor or ARM Linux is refused, naming both. A
+    /// start on a processor other than x86-64 says that the maths differs from a PC's in the
+    /// last bits.
     #[test]
-    fn a_start_off_windows_goes_on_for_x86_64_and_apple_silicon_only() {
+    fn a_start_off_windows_goes_on_for_x86_64_apple_silicon_and_android() {
         assert_eq!(super::not_provided_on("x86_64", "linux"), Ok(()));
         assert_eq!(super::not_provided_on("x86_64", "macos"), Ok(()));
         assert_eq!(super::not_provided_on("aarch64", "macos"), Ok(()));
+        assert_eq!(super::not_provided_on("aarch64", "android"), Ok(()));
         for (arch, os) in [
             ("aarch64", "linux"),
             ("riscv64", "linux"),
@@ -1296,7 +1302,7 @@ mod tests {
         let arm = super::first_starts(false);
         assert!(arm.starts_with(super::FIRST_STARTS), "{arm}");
         assert!(
-            arm.contains("builds and passes unit tests on Apple silicon"),
+            arm.contains("builds and passes unit tests on Apple silicon and on Android's arm64"),
             "{arm}"
         );
         assert!(
