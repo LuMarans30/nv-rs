@@ -52,5 +52,11 @@ jobs:
           sources=android/app/src/main/java/org/nvrs/android
           javac -d "$classes" "$sources/IniFiles.java" "$sources/ProfileSession.java" android/tests/IniFilesTest.java
           java -cp "$classes" org.nvrs.android.IniFilesTest
+      - name: Test the Android game import on the host
+        run: |
+          classes=$(mktemp -d)
+          sources=android/app/src/main/java/org/nvrs/android
+          javac -d "$classes" "$sources/GameImport.java" "$sources/ProfileSession.java" android/tests/GameImportTest.java
+          java -cp "$classes" org.nvrs.android.GameImportTest
       - name: Check the workspace for Android
         run: cargo check --locked --target aarch64-linux-android --workspace
