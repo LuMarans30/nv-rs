@@ -88,7 +88,8 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use winit::event::{
-    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, StartCause, Touch,
+    TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
@@ -824,9 +825,66 @@ fn run_loop(requests: Receiver<Request>) {
         alt: false,
         held: None,
         rest: [0.0; 3],
+        touch_mouse: TouchMouse::default(),
     };
     if let Err(e) = event_loop.run_app(&mut layer) {
         no_window(&format!("the window's event loop ended ({e})"));
+    }
+}
+
+/// The first finger is the game's mouse. Other fingers do not take over when it lifts;
+/// only a fresh press can become the next mouse.
+#[derive(Default)]
+struct TouchMouse {
+    primary: Option<PrimaryFinger>,
+    rest: [f64; 2],
+}
+
+struct PrimaryFinger {
+    id: (DeviceId, u64),
+    at: (f64, f64),
+}
+
+#[derive(Debug, PartialEq)]
+enum TouchAction {
+    Press,
+    Move(f64, f64),
+    Lift,
+    Cancel,
+}
+
+impl TouchMouse {
+    fn event(&mut self, touch: &Touch) -> Option<TouchAction> {
+        let id = (touch.device_id, touch.id);
+        let at = (touch.location.x, touch.location.y);
+        if touch.phase == TouchPhase::Started {
+            if self.primary.is_some() {
+                return None;
+            }
+            self.primary = Some(PrimaryFinger { id, at });
+            self.rest = [0.0; 2];
+            return Some(TouchAction::Press);
+        }
+        let finger = self.primary.as_mut().filter(|finger| finger.id == id)?;
+        match touch.phase {
+            TouchPhase::Moved => {
+                let from = std::mem::replace(&mut finger.at, at);
+                Some(TouchAction::Move(at.0 - from.0, at.1 - from.1))
+            }
+            TouchPhase::Ended => {
+                self.primary = None;
+                Some(TouchAction::Lift)
+            }
+            TouchPhase::Cancelled => {
+                self.reset();
+                Some(TouchAction::Cancel)
+            }
+            TouchPhase::Started => None,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -837,6 +895,8 @@ struct Layer {
     tops: HashMap<WindowId, RealWindow>,
     /// Whether a window of the game's has the focus.
     focused: bool,
+    /// Only the first finger outside the pad drives the mouse.
+    touch_mouse: TouchMouse,
     /// Whether the game's window lost the focus since it was made: from then on each time it gets
     /// it, the game's window procedure gets the activation too (`input::reactivated`).
     deactivated: bool,
@@ -997,6 +1057,12 @@ impl Layer {
         action
     }
 
+    /// A window can lose focus or its surface without giving us the finger's lift.
+    fn release_input(&mut self) {
+        self.touch_mouse.reset();
+        input::focus_lost();
+    }
+
     /// Lets the cursor go (free, shown).
     fn let_go(&mut self) {
         let Some(id) = self.held.take() else { return };
@@ -1071,7 +1137,7 @@ impl ApplicationHandler for Layer {
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         // Keep the guest window across surface loss, but release input and queue a pause.
-        input::focus_lost();
+        self.release_input();
         d3d9_wgpu::suspend_windows();
         #[cfg(target_os = "android")]
         crate::xinput::android::release_all();
@@ -1112,7 +1178,7 @@ impl ApplicationHandler for Layer {
             WindowEvent::Focused(false) => {
                 self.focused = false;
                 self.deactivated = true;
-                input::focus_lost();
+                self.release_input();
                 self.let_go();
                 #[cfg(target_os = "android")]
                 crate::xinput::android::release_all();
@@ -1124,6 +1190,8 @@ impl ApplicationHandler for Layer {
                 d3d9_wgpu::window_changed();
             }
             WindowEvent::Resized(size) => {
+                #[cfg(target_os = "android")]
+                crate::xinput::android::clear_touch();
                 if let Some(e) = windows().get(&id) {
                     e.shown.size.resized(size);
                 }
@@ -1171,11 +1239,14 @@ impl ApplicationHandler for Layer {
                 #[cfg(target_os = "android")]
                 if let Some(keycode) = android_keycode(event.physical_key) {
                     use winit::platform::android::DeviceIdExtAndroid;
-                    if crate::xinput::android::key(
+                    if let Some(activity) = crate::xinput::android::key(
                         device_id.android_device_id(),
                         keycode,
                         event.state == ElementState::Pressed,
                     ) {
+                        if activity && self.focused && !d3d9_wgpu::is_suspended() {
+                            input::pad_activity();
+                        }
                         return;
                     }
                 }
@@ -1213,7 +1284,50 @@ impl ApplicationHandler for Layer {
                 value,
             } => {
                 use winit::platform::android::DeviceIdExtAndroid;
-                crate::xinput::android::axis(device_id.android_device_id(), axis, value as f32);
+                let activity =
+                    crate::xinput::android::axis(device_id.android_device_id(), axis, value as f32);
+                if activity && self.focused && !d3d9_wgpu::is_suspended() {
+                    input::pad_activity();
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                #[cfg(target_os = "android")]
+                if !self.focused || d3d9_wgpu::is_suspended() {
+                    return;
+                }
+                let size = windows()
+                    .get(&id)
+                    .map(|e| e.shown.window.inner_size())
+                    .unwrap_or_default();
+                #[cfg(target_os = "android")]
+                if crate::xinput::android::touch_event(&touch, (size.width, size.height)) {
+                    if touch.phase == TouchPhase::Started {
+                        input::pad_activity();
+                    }
+                    return;
+                }
+                // Outside the overlay, only the primary finger acts as the guest's mouse.
+                let at = (touch.location.x, touch.location.y);
+                let size = (f64::from(size.width), f64::from(size.height));
+                match self.touch_mouse.event(&touch) {
+                    Some(TouchAction::Press) => {
+                        if !input::touch_press(at, size) {
+                            self.touch_mouse.reset();
+                        }
+                    }
+                    Some(TouchAction::Move(x, y)) => {
+                        input::pointed(at, size);
+                        // DirectInput also sees relative motion for mouse look.
+                        if let Some((dx, dy)) =
+                            input::motion(self.focused, &mut self.touch_mouse.rest, (x, y))
+                        {
+                            input::moved(dx, dy, 0);
+                        }
+                    }
+                    Some(TouchAction::Lift) => input::touch_lift(at, size),
+                    Some(TouchAction::Cancel) => input::touch_cancel(),
+                    None => {}
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if !self.follow(id, input::CursorEvent::Moved).record {
@@ -1359,6 +1473,71 @@ mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
 
+    fn touch(id: u64, phase: TouchPhase, x: f64, y: f64) -> Touch {
+        Touch {
+            device_id: DeviceId::dummy(),
+            phase,
+            location: winit::dpi::PhysicalPosition::new(x, y),
+            force: None,
+            id,
+        }
+    }
+
+    #[test]
+    fn touch_mouse_keeps_the_first_finger_in_either_lift_order() {
+        use TouchPhase::*;
+        for primary_lifts_first in [false, true] {
+            let mut mouse = TouchMouse::default();
+            assert_eq!(
+                mouse.event(&touch(0, Started, 10.0, 20.0)),
+                Some(TouchAction::Press)
+            );
+            assert_eq!(mouse.event(&touch(1, Started, 90.0, 80.0)), None);
+            assert_eq!(mouse.event(&touch(1, Moved, 99.0, 88.0)), None);
+            if !primary_lifts_first {
+                assert_eq!(mouse.event(&touch(1, Ended, 99.0, 88.0)), None);
+            }
+            assert_eq!(
+                mouse.event(&touch(0, Moved, 12.0, 17.0)),
+                Some(TouchAction::Move(2.0, -3.0))
+            );
+            assert_eq!(
+                mouse.event(&touch(0, Ended, 12.0, 17.0)),
+                Some(TouchAction::Lift)
+            );
+            if primary_lifts_first {
+                assert_eq!(mouse.event(&touch(1, Moved, 99.0, 89.0)), None);
+                assert_eq!(mouse.event(&touch(1, Ended, 99.0, 89.0)), None);
+            }
+            assert_eq!(
+                mouse.event(&touch(1, Started, 99.0, 89.0)),
+                Some(TouchAction::Press)
+            );
+        }
+    }
+
+    #[test]
+    fn touch_mouse_cancels_only_its_owner_and_clears_motion_on_reset() {
+        use TouchPhase::*;
+        let mut mouse = TouchMouse::default();
+        mouse.event(&touch(0, Started, 10.0, 20.0));
+        mouse.rest = [0.5, 0.5];
+        assert_eq!(mouse.event(&touch(1, Cancelled, 15.0, 25.0)), None);
+        assert_eq!(mouse.rest, [0.5, 0.5]);
+        assert_eq!(
+            mouse.event(&touch(0, Cancelled, 10.0, 20.0)),
+            Some(TouchAction::Cancel)
+        );
+        assert_eq!(mouse.rest, [0.0; 2]);
+        assert_eq!(mouse.event(&touch(0, Moved, 30.0, 40.0)), None);
+        assert_eq!(
+            mouse.event(&touch(1, Started, 30.0, 40.0)),
+            Some(TouchAction::Press)
+        );
+    }
+
+    /// winit's own key codes, named as `input::dik_of_code` looks them up, give the codes
+    /// Windows' key messages give (a winit upgrade that renamed one would show here).
     #[test]
     fn winits_key_codes_give_the_codes_windows_gives() {
         for (code, dik) in [

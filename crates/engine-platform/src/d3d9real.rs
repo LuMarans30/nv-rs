@@ -66,6 +66,7 @@ mod winit_window;
 use winit_window as window_layer;
 // The keyboard and mouse of a window layer other than Win32's, into [`Input`].
 mod input;
+pub use input::touch_pointer_active;
 use window_layer::window_thread;
 pub use window_layer::{window_moved, window_titled};
 
@@ -674,6 +675,7 @@ pub struct Input {
     /// `WM_ACTIVATE` Windows sends then (`crate::window::post_deactivate`), which pauses the game
     /// (its pause menu) while the player is away.
     pub deactivated: bool,
+    touch: input::TouchPointer,
 }
 
 impl Default for Input {
@@ -686,6 +688,7 @@ impl Default for Input {
             pointer_moved: false,
             reactivated: None,
             deactivated: false,
+            touch: input::TouchPointer::default(),
         }
     }
 }
@@ -766,7 +769,8 @@ pub fn held_keys() -> [bool; 256] {
 pub fn take_input() -> Input {
     match input().lock() {
         Ok(mut i) => {
-            let now = *i;
+            let mut now = *i;
+            input::sample_touch(&mut i, &mut now);
             i.motion = [0; 3];
             i.pointer_moved = false;
             i.reactivated = None;
