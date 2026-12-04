@@ -78,7 +78,7 @@ pub const TEST_SWITCHES: &[&str] = &[
 ];
 
 /// `(section, key, variable, default)` for each of our keys, in the table's order.
-fn rows() -> impl Iterator<Item = (&'static str, &'static str, &'static str, &'static str)> {
+pub fn rows() -> impl Iterator<Item = (&'static str, &'static str, &'static str, &'static str)> {
     TABLE
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))

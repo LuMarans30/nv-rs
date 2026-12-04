@@ -1,0 +1,47 @@
+package org.nvrs.android;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
+import java.util.concurrent.Semaphore;
+
+/** Serializes launcher writes with the game process. */
+final class ProfileSession implements Closeable {
+    // On POSIX, closing a second descriptor for the lock file can release the first lock.
+    private static final Semaphore LOCAL = new Semaphore(1);
+    private final FileChannel channel;
+    private boolean closed;
+
+    private ProfileSession(FileChannel channel) {
+        this.channel = channel;
+    }
+
+    static ProfileSession open(File files, boolean gameStarting) throws IOException {
+        if (!LOCAL.tryAcquire()) throw new IOException("The profile is busy. Try again shortly.");
+        boolean acquired = false;
+        try {
+            FileChannel channel = FileChannel.open(new File(files, "profile-session.lock").toPath(),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            try {
+                // Only game startup waits; editors never wait for the game to exit.
+                if ((gameStarting ? channel.lock() : channel.tryLock()) == null) {
+                    throw new IOException("Quit the game before saving changes to its INI files.");
+                }
+                acquired = true;
+                return new ProfileSession(channel);
+            } finally {
+                if (!acquired) channel.close();
+            }
+        } finally {
+            if (!acquired) LOCAL.release();
+        }
+    }
+
+    @Override public synchronized void close() throws IOException {
+        if (closed) return;
+        closed = true;
+        try { channel.close(); } finally { LOCAL.release(); }
+    }
+}
