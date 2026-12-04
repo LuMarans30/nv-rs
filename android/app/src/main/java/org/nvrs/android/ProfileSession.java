@@ -4,6 +4,7 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.Semaphore;
 
@@ -18,6 +19,10 @@ final class ProfileSession implements Closeable {
         this.channel = channel;
     }
 
+    static Path workingFolder(File files) {
+        return files.toPath().resolve(".local/share/nv-rs/game/Documents/My Games/FalloutNV");
+    }
+
     static ProfileSession open(File files, boolean gameStarting) throws IOException {
         if (!LOCAL.tryAcquire()) throw new IOException("The profile is busy. Try again shortly.");
         boolean acquired = false;
@@ -25,9 +30,10 @@ final class ProfileSession implements Closeable {
             FileChannel channel = FileChannel.open(new File(files, "profile-session.lock").toPath(),
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             try {
-                // Only game startup waits; editors never wait for the game to exit.
+                // Only game startup waits; launcher writes never wait for the game to exit.
                 if ((gameStarting ? channel.lock() : channel.tryLock()) == null) {
-                    throw new IOException("Quit the game before saving changes to its INI files.");
+                    throw new IOException("Quit the game before changing its files. "
+                            + "If it is already closed, force-stop nv-rs and reopen it.");
                 }
                 acquired = true;
                 return new ProfileSession(channel);
