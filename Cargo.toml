@@ -10,10 +10,10 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.75"
 
-# wgpu-hal 30.0.1 with the changes vendor/README.md lists: wgpu and wgpu-core stay the published
-# 30.0.1 and use it in place of the crates.io copy.
+# The vendored crates replace their crates.io copies. See vendor/README.md.
 [patch.crates-io]
 wgpu-hal = { path = "vendor/wgpu-hal" }
+winit = { path = "vendor/winit" }
 
 # The play-build loop's nv-viewer (`cargo build --profile play`, exe in target/play/): the engine
 # crates and host at opt-level 1 (their time is almost all code generation: engine-fallout (one crate then) 370
