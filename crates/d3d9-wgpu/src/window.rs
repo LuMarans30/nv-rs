@@ -13,7 +13,11 @@
 //! drawn (the game runs on); a frame the window cannot give in time (`Timeout`, `Occluded`) is
 //! skipped, and none is asked for again for a while ([`RETRY_AFTER`], doubling while it gives none,
 //! up to [`RETRY_MOST`]), so a window that gives none (a locked screen, a display switched off)
-//! does not hold the game in wgpu's one-second wait for a frame on every frame;
+//! does not hold the game in wgpu's one-second wait for a frame on every frame; suspended (Android:
+//! the activity left the foreground and its surface went with it) no frame is asked for until it is
+//! resumed, and the window rests between them as a hidden one does (the game is paused, and a phone
+//! in a pocket does not run it), and then the surface is made again on the activity's new window
+//! ([`suspend_windows`]);
 //! an outdated swap chain (the window sized, the display changed) is made again at the window's
 //! size; a lost surface (the display or its driver gone) is made anew on the same window. Each
 //! stretch of frames not shown is one log line when it starts and one when frames come again.
@@ -36,6 +40,11 @@ use std::time::{Duration, Instant};
 /// that long every time.
 pub(crate) const RETRY_AFTER: Duration = Duration::from_millis(100);
 pub(crate) const RETRY_MOST: Duration = Duration::from_secs(2);
+
+/// While the windows are suspended (Android: the activity is away and the game is paused), a
+/// frame is asked for this often at most: the game's own loop keeps running, but a phone in a
+/// pocket must not run it at the display's rate ([`Window::pace`]).
+const SUSPENDED_FRAME: Duration = Duration::from_millis(250);
 
 /// `D3DPRESENT_INTERVAL_IMMEDIATE`.
 const INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
@@ -111,6 +120,108 @@ pub fn window_changed() {
     crate::frame_rate::gap();
 }
 
+/// Whether the window system has taken the windows' surfaces away (Android: the activity is not
+/// resumed, so its window is null and a surface cannot be made on it), and a place for a thread to
+/// wait until they are back ([`wait_while_suspended`]).
+struct Suspension {
+    suspended: std::sync::atomic::AtomicBool,
+    lock: std::sync::Mutex<()>,
+    back: std::sync::Condvar,
+}
+
+impl Suspension {
+    const fn new() -> Suspension {
+        Suspension {
+            suspended: std::sync::atomic::AtomicBool::new(false),
+            lock: std::sync::Mutex::new(()),
+            back: std::sync::Condvar::new(),
+        }
+    }
+
+    fn begin(&self) {
+        self.suspended
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn end(&self) {
+        self.suspended
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        // The lock first: a thread that has just seen the suspension and is about to wait holds
+        // it until it waits, so the notice below cannot go by before it is waiting.
+        drop(
+            self.lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.back.notify_all();
+    }
+
+    fn is_on(&self) -> bool {
+        self.suspended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns at once when not suspended (`false`); else waits for [`Suspension::end`] (`true`).
+    fn wait_until_over(&self) -> bool {
+        if !self.is_on() {
+            return false;
+        }
+        let mut held = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while self.is_on() {
+            held = self
+                .back
+                .wait(held)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        true
+    }
+}
+
+static SUSPENSION: Suspension = Suspension::new();
+
+/// How many times the window system gave the windows their surfaces back ([`resume_windows`]): a
+/// window whose surface was made on the one the system took away makes it again.
+static RESUMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The windows' surfaces are gone with the activity (Android: `onPause`, before the window is
+/// null): no frame is asked for of any window until [`resume_windows`], and the game runs on as it
+/// does in a minimised window. On Windows, Linux and macOS nothing calls this: a surface lives as
+/// long as its window.
+pub fn suspend_windows() {
+    SUSPENSION.begin();
+}
+
+/// The windows' surfaces are back (Android: `onResume`, the activity's new window is there): each
+/// window's surface is made again on the window as it is now -- the one made on the activity's old
+/// window can never show a frame in the new one -- and a frame is asked for at once (as after an
+/// activation, [`window_changed`]).
+pub fn resume_windows() {
+    // Publish the new surface generation before rendering can leave the suspension check.
+    RESUMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    window_changed();
+    SUSPENSION.end();
+}
+
+/// Whether the windows are suspended now (Android: the activity is away).
+fn suspended() -> bool {
+    SUSPENSION.is_on()
+}
+
+/// Whether the windows are suspended now ([`suspend_windows`] was called and [`resume_windows`]
+/// was not since): the program's loop may use it to stop turning the game's frames
+/// ([`wait_while_suspended`]).
+pub fn is_suspended() -> bool {
+    suspended()
+}
+
+/// Park a background thread until [`resume_windows`]; returns `false` if already active.
+/// The game loop must consume deactivation and open its pause menu before parking.
+pub fn wait_while_suspended() -> bool {
+    SUSPENSION.wait_until_over()
+}
+
 /// The game's window and its swap chain.
 pub(crate) struct Window {
     /// The window (an `HWND`).
@@ -143,6 +254,9 @@ pub(crate) struct Window {
     /// fast as the machine can, for nothing on screen.
     refresh: Duration,
     paced: Option<Instant>,
+    /// The [`RESUMED`] count the surface was last made on: when it changed, the surface was made
+    /// on a window the system has since taken away (Android's activity) and is made again.
+    resumed: u64,
     /// Frames asked for; those not shown since the last one shown, and why the last was not.
     asked: u64,
     skipped: u64,
@@ -160,6 +274,7 @@ pub(crate) struct Window {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoFrame {
     Minimised,
+    Suspended,
     NoArea,
     Resting,
     TimedOut,
@@ -174,6 +289,7 @@ impl NoFrame {
     fn says(self) -> &'static str {
         match self {
             NoFrame::Minimised => "the window is minimised",
+            NoFrame::Suspended => "the activity is suspended (its window is gone)",
             NoFrame::NoArea => "the window has no area to show a frame in",
             NoFrame::Resting => "the window is left alone a while after it gave none",
             NoFrame::TimedOut => "the window gave no frame in time",
@@ -235,6 +351,7 @@ impl Window {
             rest: Backoff::new(),
             seen_changes: CHANGED.load(std::sync::atomic::Ordering::Relaxed),
             refresh: refresh_interval(),
+            resumed: RESUMED.load(std::sync::atomic::Ordering::Relaxed),
             paced: None,
             asked: 0,
             skipped: 0,
@@ -396,19 +513,44 @@ impl Window {
     }
 
     /// A frame not shown: the game is held until a display refresh has passed since the last one,
-    /// as a shown frame waits for the display.
+    /// as a shown frame waits for the display -- or, while the windows are suspended (Android's
+    /// activity away), until [`SUSPENDED_FRAME`] has: the game is paused then (its pause menu was
+    /// opened when the activity was suspended), so it is run a few times a second rather than at
+    /// the display's rate for however long the phone stays in a pocket.
     fn pace(&mut self) {
         let now = Instant::now();
+        let least = if suspended() {
+            SUSPENDED_FRAME
+        } else {
+            self.refresh
+        };
         if let Some(last) = self.paced {
             let since = now.saturating_duration_since(last);
-            if since < self.refresh {
-                std::thread::sleep(self.refresh - since);
+            if since < least {
+                std::thread::sleep(least - since);
             }
         }
         self.paced = Some(Instant::now());
     }
 
     fn take(&mut self, device: &wgpu::Device) -> Result<wgpu::SurfaceTexture, NoFrame> {
+        // The activity is not resumed (Android): its window is null, so there is no surface to
+        // ask a frame of, and the old one would show it in no window. Nothing is asked for until it
+        // is resumed; the game runs on, once every [`SUSPENDED_FRAME`] (`Window::pace`) rather than
+        // at the display's rate, and is paused by then (its pause menu opened at the suspension).
+        if suspended() {
+            return Err(NoFrame::Suspended);
+        }
+        // The activity was resumed: the surface this window holds was made on the window the
+        // activity had before, which is gone. Made again on the window as it is now; until that
+        // works (the resume's first frame, the new surface not yet configured) the window rests.
+        let resumed = RESUMED.load(std::sync::atomic::Ordering::Relaxed);
+        if resumed != self.resumed {
+            match self.remake(device, "the activity was resumed") {
+                Ok(()) => self.resumed = resumed,
+                Err(why) => return Err(self.rested(why)),
+            }
+        }
         // Activated, the display changed or the machine woke: asked at once, rest or not.
         let changes = CHANGED.load(std::sync::atomic::Ordering::Relaxed);
         if changes != self.seen_changes {
@@ -507,6 +649,12 @@ impl Window {
     /// configured at the window's size; why not when it could not be made or configured (the
     /// window then rests).
     fn make_again(&mut self, device: &wgpu::Device) -> Result<(), NoFrame> {
+        self.remake(device, "the window's surface was lost")
+    }
+
+    /// [`make_again`](Window::make_again) with the line naming why (`why`): the surface was lost,
+    /// or the activity was resumed and the window it had is gone.
+    fn remake(&mut self, device: &wgpu::Device, why: &str) -> Result<(), NoFrame> {
         let Ok(surface) = crate::device::surface_for(&self.instance, self.hwnd) else {
             return Err(NoFrame::Lost);
         };
@@ -517,7 +665,7 @@ impl Window {
         if !self.choose() {
             return Err(NoFrame::Lost);
         }
-        eprintln!("NV_D3D9 wgpu: the window's surface was lost: made again");
+        eprintln!("NV_D3D9 wgpu: {why}: the window's surface is made again");
         self.fit(device, true)
     }
 }
@@ -716,7 +864,8 @@ mod tests {
     use super::*;
 
     /// The game's interval one waits for the display; `D3DPRESENT_INTERVAL_IMMEDIATE` does not,
-    /// `Immediate` where the surface has it.
+    /// `Immediate` where the surface has it; `NV_D3D9_PRESENT=mailbox` takes Mailbox where the
+    /// surface has it and Fifo where it does not.
     #[test]
     fn the_present_interval_picks_the_present_mode() {
         let caps = |modes: Vec<wgpu::PresentMode>| wgpu::SurfaceCapabilities {
@@ -766,5 +915,29 @@ mod tests {
         b.failed(at);
         assert!(b.resting(at + ms(99)));
         assert!(!b.resting(at + ms(100)), "short again after a frame");
+    }
+
+    /// A thread that waits on a suspension holds until it is over, and returns at once when none
+    /// is on (also when it began and ended before the thread looked).
+    #[test]
+    fn a_parked_thread_waits_for_the_end_of_the_suspension() {
+        use std::sync::{mpsc, Arc};
+        let s = Arc::new(Suspension::new());
+        assert!(!s.wait_until_over(), "no suspension: no wait");
+        s.begin();
+        s.end();
+        assert!(!s.wait_until_over(), "over before the look: no wait");
+
+        s.begin();
+        let (tx, rx) = mpsc::channel();
+        let parked = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || tx.send(s.wait_until_over()).unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err(), "still parked while suspended");
+        s.end();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        parked.join().unwrap();
     }
 }

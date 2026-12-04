@@ -13205,10 +13205,29 @@ pub(crate) fn surface_for(
                 .map_err(|e| format!("create_surface on the window's Metal layer: {e}"))
         };
     }
+    // The window system makes the window's handle (its native surface) a moment after the window
+    // itself: on Android the activity's surface arrives with the activity's own callback, so a
+    // start that reaches its device at once (a release build does: 20 ms from the window's
+    // creation) must wait for it rather than end the run.
+    let deadline = std::time::Instant::now() + HANDLE_WAIT;
+    while let Err(e) = raw_window_handle::HasWindowHandle::window_handle(&*w) {
+        let unavailable = matches!(e, raw_window_handle::HandleError::Unavailable);
+        if !unavailable || std::time::Instant::now() >= deadline {
+            return Err(format!("the window's handle: {e}"));
+        }
+        std::thread::sleep(HANDLE_POLL);
+    }
     instance
         .create_surface(wgpu::SurfaceTarget::from(w))
         .map_err(|e| format!("create_surface: {e}"))
 }
+
+/// How long [`surface_for`] waits for the window's handle to exist, and how often it looks: the
+/// window system's surface comes with its own callback, never more than a frame away.
+#[cfg(not(windows))]
+const HANDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(not(windows))]
+const HANDLE_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// A pipeline and the layouts of its two sampler groups (the pixel shader's, the vertex
 /// shader's).
