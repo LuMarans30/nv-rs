@@ -1,4 +1,4 @@
-//! zlib's inflate on the host (on unless `NV_NATIVE_INFLATE=0`): FalloutNV.exe's own zlib 1.2.1
+//! zlib's inflate on the host (`bNativeInflate`, on in `fixes`): FalloutNV.exe's own zlib 1.2.1
 //! (`00b43fe0` `inflateInit_`, `00b44000` `inflate`, `00b45db0` `inflateEnd`) decodes the
 //! compressed BSA files (`CompressedArchiveFile`, `00afc0e0`) and records (`DecompressCurrentForm`);
 //! the translation of its decoding loop (`00b49070`, zlib's `inflate_fast`) was about half of the
@@ -19,6 +19,15 @@ use zlib_rs::{Inflate, InflateError, InflateFlush, Status};
 const INFLATE_INIT: u32 = 0x00b4_3fe0;
 const INFLATE: u32 = 0x00b4_4000;
 const INFLATE_END: u32 = 0x00b4_5db0;
+
+/// Native decompression of the game's BSA assets and plugin records.
+pub const FIX: crate::fixes::Fix = crate::fixes::Fix {
+    name: "native decompression",
+    env: "NV_NATIVE_INFLATE",
+    addresses: &[INFLATE_INIT, INFLATE, INFLATE_END],
+    summary: "compressed BSA assets and plugin records are decoded by zlib-rs rather than the translated original zlib",
+    install,
+};
 
 const NEXT_IN: u32 = 0x0;
 const AVAIL_IN: u32 = 0x4;
@@ -76,12 +85,6 @@ fn decoders() -> std::sync::MutexGuard<'static, Decoders> {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Whether the host decoder is on: unless `NV_NATIVE_INFLATE=0` (the exe's zlib, its translation,
-/// for a comparison). The bytes out are the same (`the_host_decoder_matches_the_exes_zlib_over_the_bsas`).
-pub fn wanted() -> bool {
-    std::env::var("NV_NATIVE_INFLATE").map_or(true, |v| v.trim() != "0")
 }
 
 /// Registers the three entry points over their translations. The exe's other zlib entries

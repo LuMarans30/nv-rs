@@ -93,11 +93,6 @@ impl Drop for Host {
 pub(crate) fn install_rows_and_extenders(engine: &mut Engine, choice: &fixes::Choice) {
     // What differs from the exe in this run, registered over the translations (docs/FIXES.md).
     fixes::install(engine, choice);
-    // zlib's inflate on the host decoder (unless `NV_NATIVE_INFLATE=0`): the same bytes out, in every
-    // preset, since it changes no behaviour, only the time a compressed file takes.
-    if native_inflate::wanted() {
-        native_inflate::install(engine);
-    }
     // Full screen asked is drawn in the borderless window over the monitor, in every preset:
     // nv-rs offers no exclusive full-screen device yet ([`full_screen`]).
     full_screen::install(engine);
