@@ -16,6 +16,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use zlib_rs::{Inflate, InflateError, InflateFlush, Status};
 
+#[cfg(feature = "libdeflate-experiment")]
+mod one_shot;
+
 const INFLATE_INIT: u32 = 0x00b4_3fe0;
 const INFLATE: u32 = 0x00b4_4000;
 const INFLATE_END: u32 = 0x00b4_5db0;
@@ -57,6 +60,9 @@ thread_local! {
 /// One stream's host decoder.
 struct Decoder {
     inflate: Inflate,
+    /// One attempt, only at the first call of a stream initialized by TESFile.
+    #[cfg(feature = "libdeflate-experiment")]
+    try_one_shot: bool,
     /// The stream ended (a call answered 1): later calls answer 1 again, as zlib's done mode does.
     ended: bool,
 }
@@ -66,6 +72,8 @@ impl Decoder {
         // A zlib header, a window of up to 32 KB: the exe's `inflateInit_` (window bits 15).
         Box::new(Decoder {
             inflate: Inflate::new(true, 15),
+            #[cfg(feature = "libdeflate-experiment")]
+            try_one_shot: false,
             ended: false,
         })
     }
@@ -102,7 +110,14 @@ fn inflate_init_entry(e: &mut Engine, a: &[u32]) -> Ret {
     decoders().remove(&key);
     let ret = engine::units::unplaced::run_00b43db0::fn_00b43fe0(e, a[0], a[1], a[2]);
     if ret == 0 {
-        decoders().insert(key, Decoder::new());
+        let d = Decoder::new();
+        #[cfg(feature = "libdeflate-experiment")]
+        let d = {
+            let mut d = d;
+            d.try_one_shot = one_shot::is_record(e, a[0]);
+            d
+        };
+        decoders().insert(key, d);
     }
     Ret {
         eax: ret as u32,
@@ -161,8 +176,25 @@ fn decode(e: &mut Engine, stream: u32, flush: i32, d: &mut Decoder) -> i32 {
         InflateFlush::NoFlush
     };
     let (mut read, mut written) = (0u32, 0u32);
+    #[cfg(feature = "libdeflate-experiment")]
+    let try_one_shot = std::mem::take(&mut d.try_one_shot) && flush == 0;
     let result = STEP_BUFFERS.with(|buffers| {
         let (input, output) = &mut *buffers.borrow_mut();
+        #[cfg(feature = "libdeflate-experiment")]
+        if try_one_shot
+            && (6..=STEP).contains(&(avail_in as usize))
+            && (1..=STEP).contains(&(avail_out as usize))
+        {
+            let input = &mut input[..avail_in as usize];
+            let output = &mut output[..avail_out as usize];
+            e.mem.read(next_in, input);
+            if one_shot::decode_exact(input, output) {
+                e.mem.write(next_out, output);
+                (read, written) = (avail_in, avail_out);
+                return Ok(Status::StreamEnd);
+            }
+            // No stream fields, guest output, or zlib-rs state changed on failure.
+        }
         loop {
             let n_in = ((avail_in - read) as usize).min(STEP);
             let n_out = ((avail_out - written) as usize).min(STEP);
@@ -246,6 +278,51 @@ mod tests {
             zlib_rs::compress_slice(&mut out, data, zlib_rs::DeflateConfig::new(6));
         assert_eq!(code, zlib_rs::ReturnCode::Ok);
         packed.to_vec()
+    }
+
+    #[cfg(feature = "libdeflate-experiment")]
+    #[test]
+    fn one_shot_preserves_stream_results_and_only_takes_whole_records() {
+        let data = b"compressed form data".repeat(128);
+        let packed = zlib(&data);
+        let mut bad_checksum = packed.clone();
+        *bad_checksum.last_mut().unwrap() ^= 1;
+        let mut trailing = packed.clone();
+        trailing.push(0x55);
+        let mut e = Engine::new();
+        for (input, room, flush, fast) in [
+            (&packed[..], data.len(), 0, true),
+            (&bad_checksum, data.len(), 0, false),
+            (&trailing, data.len(), 0, false),
+            (&packed, data.len() + 1, 0, false),
+            (&packed, data.len() - 1, 0, false),
+            (&packed, data.len(), 2, false),
+            (&packed[..packed.len() - 2], data.len(), 0, false),
+        ] {
+            let mut run = |try_fast| {
+                let mut d = Decoder::new();
+                d.try_one_shot = try_fast;
+                let stream = e.mem.alloc(0x38);
+                let from = e.mem.alloc(input.len() as u32);
+                let to = e.mem.alloc((room + 1) as u32);
+                e.mem.write(from, input);
+                e.mem.write(to, &vec![0x77; room + 1]);
+                e.mem.set_u32(stream + NEXT_IN, from);
+                e.mem.set_u32(stream + AVAIL_IN, input.len() as u32);
+                e.mem.set_u32(stream + NEXT_OUT, to);
+                e.mem.set_u32(stream + AVAIL_OUT, room as u32);
+                let result = super::decode(&mut e, stream, flush, &mut d);
+                assert_eq!(d.inflate.total_in() == 0, try_fast && fast);
+                assert!(!d.try_one_shot);
+                let fields = [AVAIL_IN, TOTAL_IN, AVAIL_OUT, TOTAL_OUT, ADLER]
+                    .map(|offset| e.mem.u32(stream + offset));
+                assert_eq!(e.mem.u32(stream + NEXT_IN), from + fields[1]);
+                assert_eq!(e.mem.u32(stream + NEXT_OUT), to + fields[3]);
+                let bytes = e.mem.bytes(to, (room + 1) as u32);
+                (result, fields, bytes)
+            };
+            assert_eq!(run(true), run(false));
+        }
     }
 
     /// A trailer whose checksum does not match ends the stream with every byte out, as the exe's
