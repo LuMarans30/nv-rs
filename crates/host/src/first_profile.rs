@@ -118,6 +118,11 @@ pub fn prepare(inputs: &Inputs) -> Outcome {
     if borderless {
         lines.push(("bFull Screen".into(), "0".into()));
     }
+    // The High preset's 4x MSAA draws a black world on Adreno 825; don't change existing MSAA settings.
+    if cfg!(target_os = "android") && first_time {
+        lines.push(("iMultiSample".into(), "0".into()));
+        lines.push(("iWaterMultisamples".into(), "0".into()));
+    }
     if let Some(device) = inputs.device {
         // The game compares this name with the card's at every start (`004da570`, without case)
         // and, when they differ, shuts its renderer and asks for its launcher; it is written
@@ -310,8 +315,9 @@ pub fn first_start_with(
         default_ini: std::fs::read(game_folder.join("Fallout_default.ini")).ok(),
         high_ini: std::fs::read(game_folder.join("high.ini")).ok(),
         pending: pending.as_ref(),
-        desktop: facts.desktop,
-        screen: facts.screen,
+        // Ignore zero dimensions if the Android surface is not ready yet.
+        desktop: facts.desktop.filter(|&(w, h)| w != 0 && h != 0),
+        screen: facts.screen.filter(|&(w, h)| w != 0 && h != 0),
         device: facts.device.as_deref(),
     });
     let mut log = outcome.log.clone();

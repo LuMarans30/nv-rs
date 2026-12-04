@@ -1495,6 +1495,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv-android"
+version = "0.1.0"
+dependencies = [
+ "d3d9-wgpu",
+ "engine-platform",
+ "game-profile",
+ "host",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "nv-launcher"
 version = "0.1.0"
 dependencies = [

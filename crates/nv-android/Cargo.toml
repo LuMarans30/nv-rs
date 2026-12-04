@@ -1,0 +1,32 @@
+[package]
+name = "nv-android"
+version = "0.1.0"
+description = "nv-rs on Android: the activity's `android_main`, the window and the game's frames"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# GameActivity loads libnv_android.so; android-activity calls android_main.
+[lib]
+name = "nv_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Shared INI editor, also exercised by host-side startup tests.
+game-profile = { path = "../game-profile" }
+
+# Host tests do not need the Android window, driver or game engine.
+[target.'cfg(target_os = "android")'.dependencies]
+# Use winit's NativeActivity backend.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "android-native-activity"] }
+# The drawing API on the phone: Vulkan, the one wgpu has on Android (`d3d9-wgpu` is the game's own
+# renderer and comes in with the game, not with the first window).
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan"] }
+# The port itself: the platform layer (the window, the files, the machine table) and the game's
+# start and frames. The game is the same code as on every system; only the entry point is here.
+host = { path = "../host" }
+engine-platform = { path = "../engine-platform" }
+# The window layer's suspension (`is_suspended`, `wait_while_suspended`): the game's loop waits
+# there while the activity is away.
+d3d9-wgpu = { path = "../d3d9-wgpu" }
