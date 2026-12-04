@@ -113,6 +113,7 @@ pub mod mod_files;
 pub mod nls;
 pub mod nvapi;
 pub mod process;
+pub mod profile_io;
 pub use ds_mix::resampler;
 pub use ds_mix::sound_out;
 pub use ds_mix::speakers;

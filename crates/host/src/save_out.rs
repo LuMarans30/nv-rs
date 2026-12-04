@@ -665,6 +665,33 @@ pub fn jobs(e: &Engine, watch: &mut Watch, dir: Option<&Path>, prefs: Option<&Pa
 /// Does `job`'s disk work: the log line when there is one (`Ok`), or the line saying why a
 /// write failed (`Err`).
 pub fn run(job: &Job) -> Result<Option<String>, String> {
+    // Android routes only the profile subtree to its granted document tree. Do not run
+    // filesystem path checks or fall back to the app's former working copy for those jobs.
+    match job {
+        Job::Write {
+            target,
+            bytes,
+            copied,
+            ..
+        } => {
+            if let Some(result) = engine_platform::profile_io::write(target, bytes) {
+                return result
+                    .map(|()| {
+                        copied
+                            .as_ref()
+                            .map(|name| format!("NV_SAVE_OUT: copied {name}"))
+                    })
+                    .map_err(|why| format!("{} not saved: {why}", target.display()));
+            }
+        }
+        Job::Remove { target, name } => {
+            if let Some(result) = engine_platform::profile_io::remove(target) {
+                return result
+                    .map(|removed| removed.then(|| format!("NV_SAVE_OUT: copied {name} (deleted)")))
+                    .map_err(|why| format!("{} not deleted: {why}", target.display()));
+            }
+        }
+    }
     #[cfg(not(windows))]
     let _forget = ForgetFolder(job);
     // Off Windows the guard is asked again at write time; on Windows nothing is (the folder was

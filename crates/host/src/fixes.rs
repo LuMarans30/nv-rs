@@ -181,7 +181,7 @@ fn player_sets_post_process_budget() -> bool {
     };
     let prefs = ini.with_file_name("FalloutPrefs.ini");
     [ini, prefs].iter().any(|p| {
-        std::fs::read(p)
+        engine_platform::profile_io::read(p)
             .map(|b| ini_sets_post_process_budget(&String::from_utf8_lossy(&b)))
             .unwrap_or(false)
     })
@@ -957,7 +957,7 @@ impl Choice {
         command_line_test: bool,
     ) -> Result<Choice, String> {
         let ini = game_ini
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|p| engine_platform::profile_io::read(p).ok())
             .map(|bytes| decode_settings(&bytes));
         let text = match file.map(|p| (p, std::fs::read(p))) {
             None => None,
