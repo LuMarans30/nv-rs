@@ -58,6 +58,7 @@ pub static FIXES: &[Fix] = &[
     XNVSE_EXTRACT_ARGS,
     SHADER_WARM,
     IO_WAIT_ENDS_ON_COMPLETION,
+    crate::native_inflate::FIX,
     LOAD_STEPS,
     DEAD_LIGHTS,
     THREAD_HEAP,
@@ -1529,6 +1530,51 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    #[test]
+    fn native_inflate_follows_the_preset_and_overrides() {
+        let fix = &crate::native_inflate::FIX;
+        let fixes = Choice::from_parts(None, no_env).unwrap();
+        let ini_off = with_ini(None, "[nv-rs Fixes]\nbNativeInflate=0\n", &[]);
+        let ini_on = with_ini(
+            Some("Preset=vanilla"),
+            "[nv-rs Fixes]\nbNativeInflate=1\n",
+            &[],
+        );
+        let env_off = with_ini(
+            None,
+            "[nv-rs Fixes]\nbNativeInflate=1\n",
+            &[("NV_PRESET", "fixes"), ("NV_NATIVE_INFLATE", "0")],
+        );
+        let env_on = with_ini(
+            None,
+            "[nv-rs Fixes]\nbNativeInflate=0\n",
+            &[("NV_NATIVE_INFLATE", "1")],
+        );
+        for (choice, on) in [
+            (fixes, true),
+            (Choice::vanilla(), false),
+            (ini_off, false),
+            (ini_on, true),
+            (env_off, false),
+            (env_on, true),
+        ] {
+            assert_eq!(choice.is_on(fix), on);
+            let mut e = Engine::new();
+            for &addr in fix.addresses {
+                e.register(addr, |_, _| Ret {
+                    eax: 17,
+                    ..Ret::default()
+                });
+            }
+            install(&mut e, &choice);
+            // Null arguments fail in each native entry (init: bad version; inflate/end: bad
+            // stream). When the row is off, the existing entries must be left alone.
+            for (&addr, err) in fix.addresses.iter().zip([-6, -2, -2]) {
+                assert_eq!(e.call(addr, &[0; 3]).i32(), if on { err } else { 17 });
+            }
+        }
     }
 
     /// The load-steps row is on in the fixes preset, off in vanilla, and sees a player's own

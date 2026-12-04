@@ -32,6 +32,7 @@ nv-rs Fixes	bFaderCover	NV_FADER_COVER	1	Screen fades cover wide screens: the fa
 nv-rs Fixes	bTopicIndex	NV_TOPIC_INDEX	1	Dialogue topic index: the topic that holds a dialogue line is looked up, not searched for (the same answers, faster loads with dialogue mods).
 nv-rs Fixes	bShaderWarm	NV_SHADER_WARM	1	Shaders compiled ahead of first use: the graphics driver compiles each of the game's shaders in the menus, not at its first use in play.
 nv-rs Fixes	bIOWait	NV_IO_WAIT	1	IO wait ends on completion: the wait for queued loads (a cell border, a load, a save) ends when they are done, not at its next 50 ms step.
+nv-rs Fixes	bNativeInflate	NV_NATIVE_INFLATE	1	Native decompression: zlib-rs decodes compressed BSA assets and plugin records instead of the translated original zlib. Off uses the original decoder.
 nv-rs Fixes	bLoadSteps	NV_LOAD_STEPS	1	Loads finished in small steps: while running across cell borders the game finishes its background loads in smaller steps each frame, so frame times jump less; objects at the grid's edge may take up to about a second to appear.
 nv-rs Fixes	bDeadLightGuard	NV_DEAD_LIGHT_GUARD	1	Dead lights in a light list: a light destroyed while an object's light list still held it is taken out of the list instead of stopping the game (the original reads through it; seen in fights with JIP's projectile lights).
 nv-rs Fixes	bThreadHeap	NV_THREAD_HEAP	1	Thread heap: the game's small blocks (nearly every object and string) come from each thread's own cache, with no lock: pause menus with mods open faster and fights stutter less.
