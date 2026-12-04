@@ -13,7 +13,9 @@ pub struct Document {
 /// These methods return `None` for paths that don't belong to the Android profile. An error
 /// from the provider must not fall through to the old private files.
 #[cfg(target_os = "android")]
-pub use android::{describe, install, make_dir, open_writable, remove, routed, write};
+pub use android::{
+    describe, install, make_dir, open_writable, remove, routed, with_startup_ini_snapshot, write,
+};
 
 #[cfg(not(target_os = "android"))]
 mod native_only {
@@ -53,6 +55,10 @@ pub fn open(path: &Path) -> io::Result<File> {
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     use io::Read;
+    #[cfg(target_os = "android")]
+    if let Some(snapshot) = android::startup_ini(path) {
+        return snapshot;
+    }
     if let Some(file) = routed_open(path, false) {
         let mut bytes = Vec::new();
         file?.read_to_end(&mut bytes)?;
@@ -92,7 +98,12 @@ mod android {
         refs::{Global, Reference},
         Env, JavaVM,
     };
-    use std::{os::fd::FromRawFd, path::PathBuf, sync::OnceLock};
+    use std::{
+        io::Read,
+        os::fd::FromRawFd,
+        path::PathBuf,
+        sync::{Mutex, OnceLock},
+    };
     use winit::platform::android::activity::AndroidApp;
 
     struct Backend {
@@ -102,6 +113,61 @@ mod android {
     }
 
     static BACKEND: OnceLock<Backend> = OnceLock::new();
+    const STARTUP_INIS: [&str; 2] = ["Fallout.ini", "FalloutPrefs.ini"];
+    const MAX_SNAPSHOT_SIZE: u64 = 256 * 1024;
+    type IniSnapshot = [Option<io::Result<Vec<u8>>>; STARTUP_INIS.len()];
+    static STARTUP_INI: Mutex<IniSnapshot> = Mutex::new([None, None]);
+
+    /// WinMain reads the same INIs once per setting. Snapshot just those two files after profile
+    /// preparation, so this doesn't open a document-provider descriptor hundreds of times.
+    pub fn with_startup_ini_snapshot<T>(start: impl FnOnce() -> T) -> T {
+        let Some(backend) = BACKEND.get() else {
+            return start();
+        };
+        let snapshot = STARTUP_INIS.map(|name| {
+            match open(&backend.profile.join(name)) {
+                Ok(file) => {
+                    let mut bytes = Vec::new();
+                    file.take(MAX_SNAPSHOT_SIZE + 1)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    (bytes.len() as u64 <= MAX_SNAPSHOT_SIZE).then_some(Ok(bytes))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Err(e)),
+                // Leave oversized files and provider failures to the usual read/error path.
+                Err(_) => None,
+            }
+        });
+        struct EndSnapshot;
+        impl Drop for EndSnapshot {
+            fn drop(&mut self) {
+                *STARTUP_INI.lock().unwrap() = [None, None];
+            }
+        }
+        *STARTUP_INI.lock().unwrap() = snapshot;
+        let _end = EndSnapshot;
+        start()
+    }
+
+    fn ini_index(path: &Path) -> Option<usize> {
+        let relative = relative(path, &BACKEND.get()?.profile)?.as_os_str();
+        STARTUP_INIS
+            .iter()
+            .position(|name| relative.eq_ignore_ascii_case(name))
+    }
+
+    pub(super) fn startup_ini(path: &Path) -> Option<io::Result<Vec<u8>>> {
+        let index = ini_index(path)?;
+        STARTUP_INI.lock().unwrap()[index]
+            .as_ref()
+            .map(|snapshot| snapshot.as_ref().cloned().map_err(|e| e.kind().into()))
+    }
+
+    fn invalidate_ini(path: &Path) {
+        if let Some(index) = ini_index(path) {
+            STARTUP_INI.lock().unwrap()[index] = None;
+        }
+    }
 
     pub fn install(app: &AndroidApp, profile: PathBuf) -> io::Result<()> {
         // SAFETY: android-activity owns both references and keeps them for the activity lifetime.
@@ -203,6 +269,7 @@ mod android {
     }
 
     pub fn open_writable(path: &Path) -> Option<io::Result<File>> {
+        invalidate_ini(path);
         routed_open(path, true)
     }
 
@@ -260,6 +327,7 @@ mod android {
     }
 
     pub fn write(path: &Path, bytes: &[u8]) -> Option<io::Result<()>> {
+        invalidate_ini(path);
         call(path, |env, tree, rel| {
             let data = env.byte_array_from_slice(bytes)?;
             env.call_method(
@@ -285,6 +353,7 @@ mod android {
     }
 
     pub fn remove(path: &Path) -> Option<io::Result<bool>> {
+        invalidate_ini(path);
         call(path, |env, tree, rel| {
             env.call_method(
                 tree,
