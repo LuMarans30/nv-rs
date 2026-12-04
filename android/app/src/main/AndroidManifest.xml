@@ -1,5 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <queries>
         <intent>
             <action android:name="android.intent.action.EDIT" />
@@ -22,6 +25,7 @@
         <provider android:name=".IniEditProvider" android:authorities="${applicationId}.ini" android:exported="false">
             <grant-uri-permission android:pathPrefix="/draft/" />
         </provider>
+        <service android:name=".GameImportService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".GameActivity" android:process=":game" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="nv_android" />
         </activity>
