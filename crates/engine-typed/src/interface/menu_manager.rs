@@ -747,6 +747,10 @@ pub fn fn_0071fb30(e: &mut Engine, this: Ptr, flags: u32) -> Ptr {
 // Typed from 0071fb60
 /// The `TextEditMenu` destructor: the vtable, the editor (+0x34), the `Menu` base.
 pub fn fn_0071fb60(e: &mut Engine, this: Ptr) {
+    #[cfg(target_os = "android")]
+    if let Some(ui) = engine_core::units::platform::text_editor() {
+        (ui.close)(this.addr());
+    }
     e.mem.set_u32(this.addr(), TEXT_EDIT_MENU_VTABLE);
     e.call(TEXT_EDITOR_DESTRUCT, &args![this.addr().wrapping_add(0x34)]);
     e.call(MENU_DESTRUCT, &args![this]);

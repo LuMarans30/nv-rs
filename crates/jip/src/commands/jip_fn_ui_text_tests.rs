@@ -677,7 +677,9 @@ fn the_numbers_flag_takes_numbers_only() {
 #[test]
 fn enter_with_the_flag_clicks_ok() {
     let (mut e, t) = shown_menu();
-    e.mem.set_u8(MENU + 0x57, 2);
+    assert!(!enter_submits(&e, MENU));
+    e.mem.set_u8(MENU + MISC_FLAGS, 2);
+    assert!(enter_submits(&e, MENU));
     type_text(&mut e, b"x");
     log();
     assert_eq!(key(&mut e, ENTER), 1);
@@ -689,6 +691,31 @@ fn enter_with_the_flag_clicks_ok() {
     assert_eq!(key(&mut e, ENTER), 1);
     assert!(logged(CLICK_FN).is_empty());
     assert_eq!(current(&e), b"x");
+}
+
+#[test]
+fn android_submit_replaces_the_text_and_clicks_ok_without_the_enter_flag() {
+    let (mut e, t) = shown_menu();
+    type_text(&mut e, b"default");
+    assert!(submit_text_prompt(&mut e, MENU, b"first\nsecond").is_ok());
+    assert_eq!(current(&e), b"first\nsecond");
+    assert_eq!(logged(CLICK_FN), vec![vec![MENU, 1, t.ok]]);
+}
+
+#[test]
+fn android_submit_obeys_jips_length_and_numbers_rules() {
+    let (mut e, t) = shown_menu();
+    e.mem.set_u16(MENU + 0x48, 2);
+    e.mem.set_u16(MENU + 0x4a, 5);
+    e.mem.set_u8(MENU + 0x57, 1);
+    for invalid in [b"1".as_slice(), b"123456", b"1-2", b"1..2", b"1a"] {
+        assert!(submit_text_prompt(&mut e, MENU, invalid).is_err());
+    }
+    assert!(current(&e).is_empty());
+    assert!(logged(CLICK_FN).is_empty());
+    assert!(submit_text_prompt(&mut e, MENU, b"-1.5").is_ok());
+    assert_eq!(current(&e), b"-1.5");
+    assert_eq!(logged(CLICK_FN), vec![vec![MENU, 1, t.ok]]);
 }
 
 /// Not taking keys (+0x55 is 0): nothing changes.

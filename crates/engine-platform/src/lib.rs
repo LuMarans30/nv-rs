@@ -121,6 +121,8 @@ pub mod profile_io;
 pub use ds_mix::resampler;
 pub use ds_mix::sound_out;
 pub use ds_mix::speakers;
+#[cfg(target_os = "android")]
+pub mod text_editor;
 pub mod time;
 pub mod vorbisfile;
 pub mod window;
@@ -398,6 +400,8 @@ pub static LAYER: Layer = Layer {
     d3dx: &d3dx::DIRECT,
     #[cfg(target_os = "android")]
     console_editor: console_editor::BRIDGE,
+    #[cfg(target_os = "android")]
+    text_editor: text_editor::BRIDGE,
 };
 
 /// This crate's registered functions, as the `engine` facade takes each engine crate's.

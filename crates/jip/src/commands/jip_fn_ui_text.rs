@@ -45,6 +45,8 @@ use super::{
 use crate::game_patches::Area;
 use engine_core::extend::{Hook, Owner, SiteSlot};
 use engine_core::prelude::*;
+#[cfg(target_os = "android")]
+use engine_core::units::platform::{text_editor, TextPrompt};
 use nvse::args::Arg;
 use nvse::commands::Read;
 use nvse::{handled, CommandArgs};
@@ -150,6 +152,8 @@ const TILE_READ_FILE: u32 = 0x00a0_1b00;
 const ADD_TO_ENTER_STACK: u32 = 0x0071_4d90;
 const GET_MAX_DEPTH: u32 = 0x00a1_dfb0;
 const TILE_SET_FLOAT: u32 = 0x00a0_12d0;
+#[cfg(target_os = "android")]
+const TILE_GET_STRING: u32 = 0x00a0_11f0;
 const TILE_IS_TRUE: u32 = 0x00a0_1230;
 const PREP_FOR_VISIBILITY: u32 = 0x00a1_dc20;
 /// A tile value's number (+8).
@@ -572,6 +576,10 @@ fn set_text_input_extended_props(e: &mut Engine, w: &[u32]) -> Ret {
     let most = if most != 0 { most & 0x7fff } else { 0x7fff };
     e.mem.set_u16(menu + MAX_LENGTH, most as u16);
     e.mem.set_u8(menu + MISC_FLAGS, (flags & 3) as u8);
+    #[cfg(target_os = "android")]
+    if let Some(ui) = text_editor() {
+        (ui.set_multiline)(menu, !enter_submits(e, menu));
+    }
     handled(true)
 }
 
@@ -608,6 +616,10 @@ fn set_text(e: &mut Engine, menu: u32, text: &[u8]) {
     string_set(e, menu + CURRENT_TEXT, &text[..keep]);
     e.mem.set_u32(menu + CURSOR, 0);
     e.vcall(menu, KEY_SLOT, &args![END]);
+    #[cfg(target_os = "android")]
+    if let Some(ui) = text_editor() {
+        (ui.replace_text)(menu, &text_at(e, e.mem.u32(menu + CURRENT_TEXT + STR_DATA)));
+    }
 }
 
 // ---- JIP's hooks ----
@@ -649,7 +661,69 @@ fn text_input_refresh_routine(e: &mut Engine, w: &[u32]) -> Ret {
         return e.call(EXE_FRAME, &args![w[0]]);
     }
     text_input_refresh(e, w[0]);
+    #[cfg(target_os = "android")]
+    if e.mem.u32(TEXT_EDIT_MENU) == w[0] && e.mem.u8(w[0] + IS_ACTIVE) != 0 {
+        android_text_prompt(e, w[0]);
+    }
     Ret::default()
+}
+
+#[cfg(target_os = "android")]
+fn android_text_prompt(e: &mut Engine, menu: u32) {
+    let Some(ui) = text_editor() else { return };
+    if !(ui.is_for)(menu) {
+        // Read on the first frame, after scripts have had a chance to set initial text.
+        let title_tile = e.mem.u32(menu + TITLE_TILE);
+        let title = if title_tile == 0 {
+            0
+        } else {
+            e.call(TILE_GET_STRING, &args![title_tile, TRAIT_STRING])
+                .u32()
+        };
+        (ui.open)(
+            menu,
+            TextPrompt {
+                title: text_at(e, title),
+                initial: text_at(e, e.mem.u32(menu + CURRENT_TEXT + STR_DATA)),
+                multiline: !enter_submits(e, menu),
+                max_len: 0x7fff,
+            },
+        );
+    }
+    if let Some((id, text)) = (ui.take_submit)(menu) {
+        if let Err(reason) = submit_text_prompt(e, menu, &text) {
+            (ui.reject)(id, reason);
+        } else if (ui.is_for)(menu) {
+            (ui.reject)(id, "The game did not close the prompt. Try again.");
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn submit_text_prompt(e: &mut Engine, menu: u32, text: &[u8]) -> Result<(), &'static str> {
+    let min = usize::from(e.mem.u16(menu + MIN_LENGTH));
+    let max = usize::from(e.mem.u16(menu + MAX_LENGTH));
+    if text.len() < min || text.len() > max {
+        return Err("The text is too short or too long for this prompt.");
+    }
+    if e.mem.u8(menu + MISC_FLAGS) & 1 != 0 {
+        let digits = text.strip_prefix(b"-").unwrap_or(text);
+        if !digits.iter().all(|b| b.is_ascii_digit() || *b == b'.')
+            || digits.iter().filter(|&&b| b == b'.').count() > 1
+        {
+            return Err("This prompt only accepts numbers.");
+        }
+    }
+    string_set(e, menu + CURRENT_TEXT, text);
+    e.mem.set_u32(menu + CURSOR, text.len() as u32);
+    redraw_text_with_cursor(e, menu);
+    let button = e.mem.u32(menu + OK_BUTTON);
+    if !e.call(TILE_IS_TRUE, &args![button, TRAIT_TARGET]).bool() {
+        return Err("The game does not accept this text. Please change it and try again.");
+    }
+    // Android's OK button submits even when Enter inserts a newline.
+    e.vcall(menu, CLICK_SLOT, &args![1u32, button]);
+    Ok(())
 }
 
 /// The first byte `c` at or after `at` before the text's 0: its address.
@@ -780,6 +854,10 @@ fn handle_input_key(e: &mut Engine, menu: u32, key: u32) -> bool {
     }
 }
 
+fn enter_submits(e: &Engine, menu: u32) -> bool {
+    e.mem.u8(menu + MISC_FLAGS) & 2 != 0
+}
+
 // Translated from JIP LN NVSE 57.30 (5a30ac4), internal/hooks.h: TextInputKeyPressHook (asm).
 /// The key slot's routine (`thiscall`, the menu and the key; always answers handled). Enter with
 /// JIP's Enter flag: when the OK button's `target` is true, the menu's click slot is called with
@@ -787,7 +865,7 @@ fn handle_input_key(e: &mut Engine, menu: u32, key: u32) -> bool {
 /// shown text is the text with the cursor byte (`0x7F` while the cursor's state is off, `|`
 /// while on) put in at the cursor, shown in the text tile, and the menu refreshed.
 fn text_input_key_press(e: &mut Engine, menu: u32, key: u32) {
-    if key == ENTER && e.mem.u8(menu + MISC_FLAGS) & 2 != 0 {
+    if key == ENTER && enter_submits(e, menu) {
         let ok_button = e.mem.u32(menu + OK_BUTTON);
         if e.call(TILE_IS_TRUE, &args![ok_button, TRAIT_TARGET]).bool() {
             let click = e.mem.u32(TEXT_EDIT_VTABLE + CLICK_SLOT);
@@ -795,9 +873,12 @@ fn text_input_key_press(e: &mut Engine, menu: u32, key: u32) {
         }
         return;
     }
-    if !handle_input_key(e, menu, key) {
-        return;
+    if handle_input_key(e, menu, key) {
+        redraw_text_with_cursor(e, menu);
     }
+}
+
+fn redraw_text_with_cursor(e: &mut Engine, menu: u32) {
     let text = text_at(e, e.mem.u32(menu + CURRENT_TEXT + STR_DATA));
     string_set(e, menu + SHOWN_TEXT, &text);
     let c = if e.mem.u8(menu + CURSOR_VISIBLE) == 0 {

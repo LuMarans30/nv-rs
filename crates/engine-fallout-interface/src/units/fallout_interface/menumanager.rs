@@ -1536,6 +1536,10 @@ pub fn fn_0071fb30(e: &mut Engine, this: Ptr<TextEditMenu>, flags: u32) -> Ptr<T
 /// (+0x34) and the `Menu` base.
 // Translation incomplete: 0071fb60 - the C++ exception-unwinding frame (FS:[0]) that destroys the Menu base when the editor destructor throws is not translated
 pub fn fn_0071fb60(e: &mut Engine, this: Ptr<TextEditMenu>) {
+    #[cfg(target_os = "android")]
+    if let Some(ui) = engine_core::units::platform::text_editor() {
+        (ui.close)(this.addr());
+    }
     set_vtable(e, this.cast(), TEXT_EDIT_MENU_VTABLE);
     e.call(TEXT_EDITOR_DESTRUCT, &args![this.addr() + 0x34]);
     e.call(MENU_DESTRUCT, &args![this]);

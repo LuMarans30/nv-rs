@@ -19,6 +19,10 @@
 - **Controller:** Connect a controller through Android to use the game's Xbox-style controls. A DualShock 4 has been tested via Bluetooth with both sticks, buttons, and rumble.
 - **GPU driver:** Stock uses the phone's system Vulkan driver. On a 64-bit Adreno device with KGSL running **Android 9 or newer**, you can try a trusted Turnip ADPKG ZIP: **Settings -> GPU driver -> Import ZIP**, then **Choose driver**. If a custom driver starts but never confirms its first frame, the next launch uses stock.
 
+## Typing in the game
+
+The Android keyboard opens automatically for the player-name prompt and other prompts that use the game's text-edit menu, including JIP LN NVSE text prompts. Edit the text and tap **OK** to submit it. For single-line prompts you can also press the keyboard's **Done** key. If you hide the keyboard, tap the text field to bring it back.
+
 ## Using the console
 
 There’s no console button on the HUD. Double-tap near the **top center** of the game screen, a little below the edge, to open the console and Android keyboard. With the Android cursor, double-click in the same spot. You can do this during gameplay or from the pause menu.

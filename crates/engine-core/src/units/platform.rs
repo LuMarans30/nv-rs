@@ -57,6 +57,9 @@ pub struct Layer {
     /// Android's console gesture and native command editor.
     #[cfg(target_os = "android")]
     pub console_editor: ConsoleEditor,
+    /// Android's keyboard for in-game text prompts (not console commands).
+    #[cfg(target_os = "android")]
+    pub text_editor: TextEditor,
 }
 
 /// Keep a submitted line, including its terminator, within the game's 100-byte recording slot.
@@ -104,6 +107,33 @@ pub struct ConsoleEditor {
 #[cfg(target_os = "android")]
 pub fn console_editor() -> Option<&'static ConsoleEditor> {
     LAYER.get().map(|layer| &layer.console_editor)
+}
+
+/// A text menu's initial UI state, in the game's code page.
+#[cfg(target_os = "android")]
+pub struct TextPrompt {
+    pub title: Vec<u8>,
+    pub initial: Vec<u8>,
+    pub multiline: bool,
+    pub max_len: usize,
+}
+
+/// The game thread owns each prompt and applies submissions. The session ID returned by
+/// `take_submit` lets rejection messages reach only the dialog that submitted the text.
+#[cfg(target_os = "android")]
+pub struct TextEditor {
+    pub is_for: fn(menu: u32) -> bool,
+    pub open: fn(menu: u32, prompt: TextPrompt),
+    pub close: fn(menu: u32),
+    pub replace_text: fn(menu: u32, text: &[u8]),
+    pub set_multiline: fn(menu: u32, multiline: bool),
+    pub take_submit: fn(menu: u32) -> Option<(i64, Vec<u8>)>,
+    pub reject: fn(session: i64, reason: &'static str),
+}
+
+#[cfg(target_os = "android")]
+pub fn text_editor() -> Option<&'static TextEditor> {
+    LAYER.get().map(|layer| &layer.text_editor)
 }
 
 /// [`Layer::d3dx`], `None` without the layer.

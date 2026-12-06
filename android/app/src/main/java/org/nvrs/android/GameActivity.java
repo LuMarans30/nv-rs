@@ -10,6 +10,7 @@ import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -29,10 +30,16 @@ public final class GameActivity extends NativeActivity {
     private static ProfileSession profileInUse;
     private static PlayerDataTree playerData;
     private Dialog consoleDialog;
+    private Dialog textDialog;
+    private EditText gameText;
+    private long textSession;
+    private long textRevision;
+    private boolean textMultiline;
     private boolean resumed;
 
     private static native boolean nativeSubmitConsoleLine(String line);
     private static native void nativeCloseConsoleEditor();
+    private static native String nativeSubmitGameText(long session, long revision, String text);
 
     /** Read by the native profile bridge once, before the game starts. */
     public PlayerDataTree playerData() { return playerData; }
@@ -64,6 +71,7 @@ public final class GameActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        showGameTextEditor();
         Log.i("nv-rs", MediaOutput.describe(getSystemService(AudioManager.class)).replace('\n', ';'));
     }
 
@@ -71,7 +79,13 @@ public final class GameActivity extends NativeActivity {
         resumed = false;
         nativeCloseConsoleEditor();
         dismissConsoleEditor();
+        if (textDialog != null) textDialog.hide(); // Keep the draft for this same prompt on resume.
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        dismissGameTextEditor();
+        super.onDestroy();
     }
 
     // A separate window keeps the IME from resizing the NativeActivity surface.
@@ -80,7 +94,7 @@ public final class GameActivity extends NativeActivity {
             dismissConsoleEditor();
             return;
         }
-        if (!resumed || isFinishing() || isDestroyed()) {
+        if (!resumed || isFinishing() || isDestroyed() || textDialog != null) {
             nativeCloseConsoleEditor();
             return;
         }
@@ -124,6 +138,95 @@ public final class GameActivity extends NativeActivity {
         showEditor(dialog, command);
     }
 
+    /** Session zero closes the prompt; a new revision replaces the draft. */
+    public void setGameTextEditor(long session, long revision, String title, String text,
+            boolean multiline, String error) {
+        if (session != textSession) dismissGameTextEditor();
+        if (session == 0 || isFinishing() || isDestroyed()) return;
+        boolean opening = textDialog == null;
+        if (opening) {
+            if (consoleDialog != null) {
+                nativeCloseConsoleEditor();
+                dismissConsoleEditor();
+            }
+            Dialog dialog = new Dialog(this);
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            dialog.setCancelable(false); // Back can hide the IME without abandoning the prompt.
+
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            int padding = Math.round(8 * getResources().getDisplayMetrics().density);
+            content.setPadding(padding, 0, padding, 0);
+            TextView label = new TextView(this);
+            label.setText(title.isEmpty() ? "Enter text" : title);
+            label.setMaxLines(2);
+            content.addView(label);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            content.addView(row);
+            EditText field = new EditText(this);
+            label.setLabelFor(View.generateViewId());
+            field.setId(label.getLabelFor());
+            row.addView(field, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            Button done = new Button(this);
+            done.setText(android.R.string.ok);
+            done.setOnClickListener(v -> submitGameText(session, field));
+            row.addView(done);
+            dialog.setContentView(content);
+            configureEditorWindow(dialog);
+            textSession = session;
+            textDialog = dialog;
+            gameText = field;
+        }
+        boolean modeChanged = opening || textMultiline != multiline;
+        if (modeChanged) configureGameTextInput(session, gameText, multiline);
+        if (textRevision != revision) {
+            textRevision = revision;
+            gameText.setText(text);
+            if (multiline) gameText.setSelection(gameText.length());
+            else gameText.selectAll();
+            gameText.setError(null);
+        }
+        if (!error.isEmpty()) gameText.setError(error);
+        if (opening) showGameTextEditor();
+        else if (modeChanged && resumed) {
+            getSystemService(InputMethodManager.class).restartInput(gameText);
+        }
+    }
+
+    private void configureGameTextInput(long session, EditText field, boolean multiline) {
+        textMultiline = multiline;
+        field.setInputType(InputType.TYPE_CLASS_TEXT | (multiline
+                ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
+        field.setMaxLines(multiline ? 3 : 1);
+        field.setImeOptions((multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE)
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setOnEditorActionListener(multiline ? null : submitOn(EditorInfo.IME_ACTION_DONE,
+                () -> submitGameText(session, field)));
+    }
+
+    private void submitGameText(long session, EditText field) {
+        if (!resumed || textSession != session) return;
+        field.setError(nativeSubmitGameText(session, textRevision, field.getText().toString()));
+    }
+
+    private void showGameTextEditor() {
+        if (textDialog != null && resumed && !isFinishing() && !isDestroyed()) {
+            showEditor(textDialog, gameText);
+        }
+    }
+
+    private void dismissGameTextEditor() {
+        Dialog dialog = textDialog;
+        textDialog = null;
+        gameText = null;
+        textSession = 0;
+        textRevision = 0;
+        if (dialog != null) dialog.dismiss();
+    }
+
     private static TextView.OnEditorActionListener submitOn(int imeAction, Runnable submit) {
         return (view, action, event) -> {
             if (event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
@@ -153,7 +256,7 @@ public final class GameActivity extends NativeActivity {
         dialog.getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.WRAP_CONTENT);
         field.post(() -> {
-            if (resumed && consoleDialog == dialog) {
+            if (resumed && (consoleDialog == dialog || textDialog == dialog)) {
                 getSystemService(InputMethodManager.class).showSoftInput(field,
                         InputMethodManager.SHOW_IMPLICIT);
             }

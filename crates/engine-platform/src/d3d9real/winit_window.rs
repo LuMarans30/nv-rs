@@ -1155,7 +1155,7 @@ impl ApplicationHandler for Layer {
                 {
                     crate::xinput::android::release_all();
                     // The native editors take Android focus without leaving the game.
-                    if crate::console_editor::is_open() {
+                    if crate::console_editor::is_open() || crate::text_editor::is_open() {
                         return;
                     }
                 }

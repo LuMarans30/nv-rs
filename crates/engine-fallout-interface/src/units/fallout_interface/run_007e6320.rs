@@ -15,8 +15,12 @@
 //! its vtable (`010779bc`, complete object locator type
 //! `.?AVTraitMenu@@`). Its exception frame is not translated.
 
+#[cfg(any(target_os = "android", test))]
+use super::interfacemanager::TextEntry;
 #[allow(unused_imports)]
 use crate::prelude::*;
+#[cfg(target_os = "android")]
+use engine_core::units::platform::{text_editor, TextPrompt};
 
 /// The text edit menu singleton.
 const TEXT_EDIT_MENU: u32 = 0x011d_aec4;
@@ -125,6 +129,12 @@ const TRAIT_0X1772: i32 = 0x1772;
 
 /// Offset of the embedded text editor.
 const EDITOR: u32 = 0x34;
+
+// The 0x400-byte display buffer also needs room for the caret and terminators.
+#[cfg(target_os = "android")]
+const ANDROID_TEXT_LIMIT: usize = 0x400 - 3;
+#[cfg(any(target_os = "android", test))]
+const EDITOR_ACCEPTS_WIDTH: u32 = 0x0071_7230;
 
 /// The seam at the click handler's start (JIP LN NVSE's `TextInputClose`).
 const JIP_TEXT_INPUT_CLOSE: u32 = 0x007e_66a0;
@@ -283,6 +293,10 @@ pub fn fn_007e65b0(e: &mut Engine) {
         return;
     }
     let this = singleton(e);
+    #[cfg(target_os = "android")]
+    if let Some(ui) = text_editor() {
+        (ui.close)(this.addr());
+    }
     let tile = typed_call!(leaf::FAMILY, 0x0072_6070, leaf::word_at_4(e, this));
     e.call(SET_TRAIT_FROM_INT, &args![tile, TRAIT_0X1772, 1i32]);
     let this = singleton(e);
@@ -298,7 +312,76 @@ pub fn fn_007e65f0(e: &mut Engine, this: Ptr<TextEditMenu>) {
     if e.call(EDITOR_IS_ACTIVE, &args![editor]).bool() {
         e.call(EDITOR_STEP, &args![editor]);
         fn_007e6700(e, this);
+        #[cfg(target_os = "android")]
+        if this.addr() == singleton(e).addr() {
+            android_text_prompt(e, this);
+        }
     }
+}
+
+#[cfg(target_os = "android")]
+fn android_text_prompt(e: &mut Engine, this: Ptr<TextEditMenu>) {
+    let Some(ui) = text_editor() else { return };
+    if !(ui.is_for)(this.addr()) {
+        let title = e
+            .call(
+                GET_STRING_TRAIT,
+                &args![tile_at(e, this, 0x30), TRAIT_STRING],
+            )
+            .u32();
+        let initial = e.call(EDITOR_TEXT, &args![this.addr() + EDITOR]).u32();
+        let read = |ptr| {
+            if ptr == 0 {
+                Vec::new()
+            } else {
+                e.mem.cstr(ptr)
+            }
+        };
+        (ui.open)(
+            this.addr(),
+            TextPrompt {
+                title: read(title),
+                initial: read(initial),
+                multiline: false,
+                max_len: ANDROID_TEXT_LIMIT,
+            },
+        );
+    }
+    if let Some((id, text)) = (ui.take_submit)(this.addr()) {
+        if let Err(reason) = submit_text_prompt(e, this, &text) {
+            (ui.reject)(id, reason);
+        } else if (ui.is_for)(this.addr()) {
+            (ui.reject)(id, "The game did not close the prompt. Try again.");
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn submit_text_prompt(
+    e: &mut Engine,
+    this: Ptr<TextEditMenu>,
+    text: &[u8],
+) -> Result<(), &'static str> {
+    let editor = Ptr::<TextEntry>::new(this.addr() + EDITOR);
+    e.with_stack(text.len() as u32 + 1, |e, buf| {
+        e.mem.write(buf.addr(), text);
+        e.mem.set_u8(buf.addr() + text.len() as u32, 0);
+        if e.get(editor, TextEntry::max_width) != -1
+            && !e.call(EDITOR_ACCEPTS_WIDTH, &args![editor, buf]).bool()
+        {
+            return Err("This text is too wide. Try something shorter.");
+        }
+        e.call(EDITOR_SET_TEXT, &args![editor, buf]);
+        e.set(editor, TextEntry::cursor, text.len() as i32);
+        e.set(editor, TextEntry::clears_text_on_edit, 0);
+        // Refresh the OK button using the game's text check, then use its normal Enter path.
+        fn_007e6700(e, this);
+        if fn_007e6620(e, this, 0x8000_0008) {
+            Ok(())
+        } else {
+            Err("The game does not accept this text. Please change it and try again.")
+        }
+    })
 }
 
 // Translated from 007e6620 (decompiled, FalloutNV.exe 1.4.0.525)
@@ -608,6 +691,55 @@ mod tests {
         e.call_log = Some(vec![]);
         assert!(!e.call(0x007e_6620, &args![this, 0x8000_0008u32]).bool());
         assert!(calls(&e, DO_CLICK).is_empty());
+    }
+
+    #[test]
+    fn submitted_text_replaces_the_default_and_uses_the_menus_ok_path() {
+        let mut e = engine();
+        let this = menu(&mut e);
+        let editor = Ptr::<TextEntry>::new(this.addr() + EDITOR);
+        e.set_global(TEXT_EDIT_MENU, this.addr());
+        e.set(this, TextEditMenu::pTextCheck, TEXT_CHECK);
+        e.set(editor, TextEntry::clears_text_on_edit, 1);
+        e.mem.set_u32(VTABLE + 0xc, 0x007e_66a0);
+        let storage = e.mem.alloc(32);
+        e.register_double(EDITOR_SET_TEXT, move |e, a| {
+            let text = e.mem.cstr(a[1]);
+            e.mem.write(storage, &text);
+            e.mem.set_u8(storage + text.len() as u32, 0);
+            Ret::default()
+        });
+        e.register_double(EDITOR_TEXT, move |_, _| word(storage));
+        e.register(EDITOR_ACCEPTS_WIDTH, |e, a| {
+            word((e.mem.cstr(a[1]).len() <= 16) as u32)
+        });
+        e.register(TEXT_CHECK, |e, a| {
+            word((!e.mem.cstr(a[0]).is_empty()) as u32)
+        });
+        let target = e.mem.alloc(4);
+        e.register_double(SET_TRAIT_FROM_INT, move |e, a| {
+            if a[1] == TRAIT_TARGET as u32 {
+                e.mem.set_u32(target, a[2]);
+            }
+            Ret::default()
+        });
+        e.register_double(IS_TRAIT_TRUE, move |e, _| word(e.mem.u32(target)));
+
+        e.mem.write(storage, b"Courier\0");
+        assert!(submit_text_prompt(&mut e, this, b"Too wide for the text box").is_err());
+        assert_eq!(e.mem.cstr(storage), b"Courier");
+        assert!(submit_text_prompt(&mut e, this, b"").is_err());
+        assert_eq!(singleton(&e).addr(), this.addr());
+        assert!(calls(&e, STRING_ASSIGN).is_empty());
+        assert!(submit_text_prompt(&mut e, this, b"Rose of Sharon").is_ok());
+        assert_eq!(e.mem.cstr(storage), b"Rose of Sharon");
+        assert_eq!(e.get(editor, TextEntry::cursor), 14);
+        assert_eq!(e.get(editor, TextEntry::clears_text_on_edit), 0);
+        assert_eq!(
+            calls(&e, STRING_ASSIGN),
+            vec![vec![ENTERED_TEXT, storage, 0]]
+        );
+        assert!(singleton(&e).is_null());
     }
 
     #[test]
