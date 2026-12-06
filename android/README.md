@@ -2,6 +2,8 @@
 
 **[Download the Android preview APK](https://github.com/LuMarans30/nv-rs/releases).** Choose `nv-rs-android-arm64-v8a.apk` from an Android preview release. You need a 64-bit ARM device running Android 8.0 (API 26) or newer, your own extracted PC installation of **Fallout: New Vegas**, and a **controller** for gameplay.
 
+To update, download and install the newer preview APK without uninstalling nv-rs.
+
 ## First launch
 
 | Folder | Example | How nv-rs uses it |
@@ -61,7 +63,7 @@ rustup toolchain install                 # reads rust-toolchain.toml
 rustup target add aarch64-linux-android
 cargo install cargo-ndk --version 4.1.2 --locked
 gradle -p android/app assembleDebug
-# Install on a connected device (subject to the signing rule above):
+# Install on a connected test device:
 adb install -r android/app/build/outputs/apk/debug/nv-rs-android-debug.apk
 ```
 
@@ -73,16 +75,3 @@ cargo check --locked --target aarch64-linux-android --workspace
 ```
 
 The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for game import, player data migration, profile locking, and driver archives.
-
-### Publishing previews with a stable signing key
-
-Git pushes to `feat/android-port` on `LuMarans30/nv-rs` publish a prerelease; the APK and licence notices are also Actions artifacts for 14 days. Without signing secrets, the workflow creates a disposable key for that build. For in-place updates, create a dedicated key **once**, in a private directory outside the checkout, and keep using it:
-
-```sh
-keytool -genkeypair -storetype PKCS12 -keystore nv-rs-android.p12 \
-  -alias nv-rs-android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=nv-rs Android'
-base64 < nv-rs-android.p12 | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64 --repo LuMarans30/nv-rs
-gh secret set ANDROID_KEYSTORE_PASSWORD --repo LuMarans30/nv-rs
-```
-
-Enter the keystore password at the secret prompt. Back up the keystore and password securely; do not commit either. Switching from a disposable or local debug key still requires a one-time uninstall.

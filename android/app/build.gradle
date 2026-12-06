@@ -3,6 +3,7 @@ plugins { id 'com.android.application' version '8.13.2' }
 def nativeLibs = layout.buildDirectory.dir('rust-libs')
 def hookLibs = layout.buildDirectory.dir('driver-hooks/libs')
 def hookNotices = layout.buildDirectory.dir('driver-hooks/assets')
+def ciBuildNumber = providers.gradleProperty('androidCiBuildNumber').map { it.toInteger() }.getOrElse(0)
 android {
     namespace 'org.nvrs.android'
     compileSdk 36
@@ -10,7 +11,8 @@ android {
         applicationId 'org.nvrs.android'
         minSdk 26
         targetSdk 34  // Keep the tested NativeActivity behavior until the edge-to-edge retest.
-        versionCode 16777473  // Upgrade the cargo-apk 0.1.0 debug build in place.
+        // Keep local builds above cargo-apk 0.1.0; CI previews increase with the workflow run number.
+        versionCode(16777473 + ciBuildNumber)
         versionName '0.1.1-dev'
         ndk { abiFilters 'arm64-v8a' }
     }

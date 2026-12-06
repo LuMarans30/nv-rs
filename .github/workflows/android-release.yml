@@ -16,14 +16,19 @@ jobs:
     if: github.repository == 'LuMarans30/nv-rs'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    outputs:
-      signing: ${{ steps.sign.outputs.signing }}
     env:
       ANDROID_NDK_VERSION: '27.0.12077973'
       ANDROID_BUILD_TOOLS: '35.0.0'
       CARGO_BUILD_JOBS: 2
       CARGO_INCREMENTAL: 0
     steps:
+      - name: Require persistent Android signing credentials
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          : "${KEYSTORE_BASE64:?Set ANDROID_KEYSTORE_BASE64 as documented in android/RELEASING.md}"
+          : "${KEYSTORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD as documented in android/RELEASING.md}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -50,7 +55,7 @@ jobs:
       - name: Build the release APK
         run: |
           cargo install cargo-ndk --version 4.1.2 --locked
-          gradle --no-daemon -p android/app assembleRelease
+          gradle --no-daemon -p android/app -PandroidCiBuildNumber="$GITHUB_RUN_NUMBER" assembleRelease
       - name: Package licence notices
         run: |
           cargo tree --locked --target aarch64-linux-android -p nv-android -p nv-android-settings \
@@ -61,7 +66,6 @@ jobs:
           git archive --format=zip --output="$RUNNER_TEMP/android-release/nv-rs-android-notices.zip" HEAD \
             LICENSE LEGAL.md distribution/THIRD-PARTY-NOTICES.txt distribution/licenses "${notices[@]}"
       - name: Sign and verify the release APK
-        id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -70,26 +74,13 @@ jobs:
           keystore_dir=$(mktemp -d)
           trap 'rm -rf -- "$keystore_dir"' EXIT
           keystore="$keystore_dir/release.p12"
-          if [[ -z "$KEYSTORE_BASE64" && -z "$KEYSTORE_PASSWORD" ]]; then
-            signing=disposable
-            KEYSTORE_PASSWORD=$(openssl rand -hex 24)
-            export KEYSTORE_PASSWORD
-            keytool -genkeypair -storetype PKCS12 -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD \
-              -alias nv-rs-android -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=nv-rs Android Preview'
-          elif [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" ]]; then
-            signing=persistent
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          else
-            echo 'Set both Android signing secrets or leave both unset for disposable preview signing.' >&2
-            exit 1
-          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
           apk="$RUNNER_TEMP/android-release/nv-rs-android-arm64-v8a.apk"
           apksigner="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
           "$apksigner" sign --ks "$keystore" --ks-key-alias nv-rs-android \
             --ks-pass env:KEYSTORE_PASSWORD --v4-signing-enabled false --out "$apk" \
             android/app/build/outputs/apk/release/nv-rs-android-release-unsigned.apk
           "$apksigner" verify --verbose "$apk"
-          echo "signing=$signing" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nv-rs-android-release
@@ -114,7 +105,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: LuMarans30/nv-rs
-          SIGNING: ${{ needs.build.outputs.signing }}
         run: |
           # One tag per push run, even if several pushes build in parallel.
           tag="android-build-$GITHUB_RUN_ID"
@@ -124,10 +114,8 @@ jobs:
           {
             echo "Automated Android arm64-v8a preview (Android 8.0+) from commit $GITHUB_SHA."
             echo 'No game files or GPU drivers are included.'
-            if [[ "$SIGNING" == disposable ]]; then
-              echo
-              echo 'This APK uses a disposable signing key. It cannot update a previously installed build in place; back up your data before uninstalling.'
-            fi
+            echo
+            echo 'To update, install this APK without uninstalling nv-rs.'
           } > "$notes"
           draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
           case "$draft" in
