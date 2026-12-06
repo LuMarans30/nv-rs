@@ -54,6 +54,56 @@ pub struct Layer {
     /// The layer's D3DX maths imports as registered and as themselves, so that typed code calls them
     /// as plain Rust calls while their slots hold them ([`crate::d3dx_direct`]).
     pub d3dx: &'static crate::d3dx_direct::D3dxFns,
+    /// Android's console gesture and native command editor.
+    #[cfg(target_os = "android")]
+    pub console_editor: ConsoleEditor,
+}
+
+/// Keep a submitted line, including its terminator, within the game's 100-byte recording slot.
+#[cfg(target_os = "android")]
+pub const CONSOLE_LINE_LIMIT: usize = 99;
+
+#[cfg(any(target_os = "android", test))]
+pub enum ConsoleEditorInput {
+    Submit(Vec<u8>),
+    Close,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl ConsoleEditorInput {
+    pub fn take_ready(pending: &mut Option<Self>, accepts_command: bool) -> Option<Self> {
+        pending.take_if(|input| accepts_command || matches!(input, Self::Close))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn console_commands_wait_for_the_input_gate_but_close_does_not() {
+    use ConsoleEditorInput::{Close, Submit};
+
+    let take_ready = ConsoleEditorInput::take_ready;
+    let mut pending = Some(Submit(b"help".to_vec()));
+    assert!(take_ready(&mut pending, false).is_none());
+    assert!(matches!(take_ready(&mut pending, true), Some(Submit(line)) if line == b"help"));
+    assert!(pending.is_none());
+
+    let mut pending = Some(Close);
+    assert!(matches!(take_ready(&mut pending, false), Some(Close)));
+}
+
+/// The Android editor crosses the thread boundary with requests, never with an engine reference.
+#[cfg(target_os = "android")]
+pub struct ConsoleEditor {
+    pub take_toggle: fn() -> bool,
+    pub is_open: fn() -> bool,
+    pub set_open: fn(bool),
+    /// Close is always available; commands stay queued until the console accepts input.
+    pub take_input: fn(accepts_command: bool) -> Option<ConsoleEditorInput>,
+}
+
+#[cfg(target_os = "android")]
+pub fn console_editor() -> Option<&'static ConsoleEditor> {
+    LAYER.get().map(|layer| &layer.console_editor)
 }
 
 /// [`Layer::d3dx`], `None` without the layer.

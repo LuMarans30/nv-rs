@@ -2184,6 +2184,8 @@ pub fn interface_manager_idle(e: &mut Engine, this: Ptr<InterfaceManager>) {
             idle_menu_mode(e, this, &mut state);
         }
         idle_console_and_hot_keys(e, this, &mut state);
+        #[cfg(target_os = "android")]
+        super::menuconsole::idle_android_editor(e);
     });
 }
 

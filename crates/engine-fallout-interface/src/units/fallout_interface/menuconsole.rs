@@ -1234,7 +1234,14 @@ fn idle_enter_line(e: &mut Engine, this: Ptr<MenuConsole>, ebp: u32, length: i32
         }
         i += 1;
     }
-    if line_byte(e, ebp, 0) == 0 {
+    submit_line(e, this, ebp, false);
+}
+
+/// A complete line, with no keyboard editing left to perform. The Android editor echoes its
+/// input literally, not as the format string normally passed by the game's key path.
+fn submit_line(e: &mut Engine, this: Ptr<MenuConsole>, ebp: u32, literal_echo: bool) {
+    let line = at(ebp, frame::LINE);
+    if e.mem.u8(line) == 0 {
         return;
     }
     e.mem.set_u8(COMMAND_ENTERED, 1);
@@ -1247,9 +1254,13 @@ fn idle_enter_line(e: &mut Engine, this: Ptr<MenuConsole>, ebp: u32, length: i32
     .into_ret()
     .i32();
     fn_0071d380(e, this, count);
-    menu_console_print_line(e, this, at(ebp, frame::LINE), &[]);
+    if literal_echo {
+        menu_console_print_line(e, this, STRING_FORMAT_S, &[line]);
+    } else {
+        menu_console_print_line(e, this, line, &[]);
+    }
     let entered = at(ebp, frame::ENTERED_LINE);
-    e.call(STRING_FROM_C_STRING, &args![entered, at(ebp, frame::LINE)]);
+    e.call(STRING_FROM_C_STRING, &args![entered, line]);
     e.call(0x0071_df20, &args![this.addr() + INPUTS_LIST, entered]);
     e.set(this, MenuConsole::iInputsPos, 0);
     let font = setting_int(e, CONSOLE_FONT);
@@ -1257,6 +1268,42 @@ fn idle_enter_line(e: &mut Engine, this: Ptr<MenuConsole>, ebp: u32, length: i32
     debug_text_print(e, CURSOR_TEXT, x, y, font as u32);
     idle_run_command(e, this, ebp, interface);
     e.call(STRING_DESTRUCT, &args![entered]);
+}
+
+/// Handle editor input in the console's normal input phase. The regular frame tail handles
+/// the opening gesture separately, since this phase can be skipped while the console is shut.
+#[cfg(target_os = "android")]
+pub(super) fn idle_android_editor(e: &mut Engine) {
+    use engine_core::units::platform::{console_editor, ConsoleEditorInput};
+
+    const VISIBLE: u32 = 0x0070_3d50; // Interface::IsConsoleVisible
+    const CLOSE: u32 = 0x0070_3da0; // Interface::CloseConsole
+
+    let Some(editor) = console_editor() else {
+        return;
+    };
+    if !(editor.is_open)() || !engine_core::thread_host::on_main(e) || !e.call(VISIBLE, &[]).bool()
+    {
+        return;
+    }
+    let console = menu_console_instance(e, 0);
+    let accepts_command = !console.is_null() && menu_console_idle(e, console, 0) != 0;
+    match (editor.take_input)(accepts_command) {
+        Some(ConsoleEditorInput::Close) => {
+            e.call(CLOSE, &[]);
+            (editor.set_open)(false);
+        }
+        Some(ConsoleEditorInput::Submit(bytes)) => {
+            e.with_stack(frame::SIZE, |e, block| {
+                let ebp = block.addr() + frame::POINTER;
+                let line = at(ebp, frame::LINE);
+                e.mem.write(line, &bytes);
+                e.mem.set_u8(line + bytes.len() as u32, 0);
+                submit_line(e, console, ebp, true);
+            });
+        }
+        None => {}
+    }
 }
 
 /// The command dispatch of an entered line.

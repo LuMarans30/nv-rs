@@ -48,7 +48,8 @@ pub extern "C" fn android_main(app: AndroidApp) {
     if let Err(e) = profile::prepare(&ini, &folder.join("Fallout_default.ini")) {
         logcat::warn(&format!("nv-rs: could not prepare Fallout.ini: {e}"));
     }
-    host::run_on_main_thread(Box::new(move || run_game(data)));
+    let console_allowed = profile::console_allowed(&ini);
+    host::run_on_main_thread(Box::new(move || run_game(data, console_allowed)));
 }
 
 fn configure_environment(files: &Path, documents: &Path) {
@@ -70,7 +71,7 @@ fn configure_environment(files: &Path, documents: &Path) {
 /// Suspended frames are paced by the renderer (250 ms); parking immediately resumes unpaused.
 const FRAMES_BEFORE_PARK: u32 = 6;
 
-fn run_game(data: PathBuf) -> ! {
+fn run_game(data: PathBuf, console_allowed: bool) -> ! {
     let game = host::check_installation(&data).and_then(|lines| {
         for line in lines {
             logcat::info(&format!("nv-rs: {line}"));
@@ -88,6 +89,7 @@ fn run_game(data: PathBuf) -> ! {
         host::end_process(end.status());
     }));
     game.end_if_main_ended();
+    engine_platform::console_editor::set_gesture_enabled(console_allowed);
     let mut away = 0;
     loop {
         if d3d9_wgpu::is_suspended() {

@@ -19,6 +19,16 @@
 - **Controller:** Connect a controller through Android to use the game's Xbox-style controls. A DualShock 4 has been tested via Bluetooth with both sticks, buttons, and rumble.
 - **GPU driver:** Stock uses the phone's system Vulkan driver. On a 64-bit Adreno device with KGSL running **Android 9 or newer**, you can try a trusted Turnip ADPKG ZIP: **Settings -> GPU driver -> Import ZIP**, then **Choose driver**. If a custom driver starts but never confirms its first frame, the next launch uses stock.
 
+## Using the console
+
+There’s no console button on the HUD. Double-tap near the **top center** of the game screen, a little below the edge, to open the console and Android keyboard. With the Android cursor, double-click in the same spot. You can do this during gameplay or from the pause menu.
+
+1. Type or paste one command (up to 99 printable ASCII characters).
+2. Tap **Run** or press the keyboard’s action key. The keyboard hides so you can read the game’s output.
+3. Tap the command field to enter another command, or tap **Close** to exit the console.
+
+To disable the gesture, set `bAllowConsole=0` under `[Interface]` in your player data’s `Fallout.ini`, then relaunch the game.
+
 ## Player data
 
 Use **Settings -> Player data -> Open in Files** to find your profile.

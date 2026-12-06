@@ -20,6 +20,7 @@ game-profile = { path = "../game-profile" }
 [target.'cfg(target_os = "android")'.dependencies]
 # Use winit's NativeActivity backend.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "android-native-activity"] }
+jni = "0.22"
 # The drawing API on the phone: Vulkan, the one wgpu has on Android (`d3d9-wgpu` is the game's own
 # renderer and comes in with the game, not with the first window).
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan"] }

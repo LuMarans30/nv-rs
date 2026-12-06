@@ -755,14 +755,6 @@ pub fn axis(device_id: i32, axis: u32, value: f32) -> bool {
 }
 
 #[cfg(target_os = "android")]
-static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
-
-#[cfg(target_os = "android")]
-pub(crate) fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
-    let _ = ANDROID_APP.set(app);
-}
-
-#[cfg(target_os = "android")]
 fn device_lists() -> &'static DeviceLists {
     static LISTS: OnceLock<DeviceLists> = OnceLock::new();
     LISTS.get_or_init(DeviceLists::from_env)
@@ -770,10 +762,7 @@ fn device_lists() -> &'static DeviceLists {
 
 #[cfg(target_os = "android")]
 fn android_vm() -> Option<jni::JavaVM> {
-    let app = ANDROID_APP.get()?;
-    // SAFETY: the `JavaVM` is the process's own, from the activity the glue crate made it with,
-    // and lives as long as the process (`d3d9real/winit_window.rs` reads it the same way).
-    Some(unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) })
+    crate::android_activity::app().map(crate::android_activity::vm)
 }
 
 #[cfg(target_os = "android")]

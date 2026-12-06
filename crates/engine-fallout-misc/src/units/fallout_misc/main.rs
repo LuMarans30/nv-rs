@@ -2657,6 +2657,30 @@ fn refresh_interface_flags(e: &mut Engine) {
     e.set_global(CONSOLE_VISIBLE_FLAG, console);
 }
 
+/// Handle the gesture after the AI join, even in frames that skip `InterfaceManager::Idle`
+/// during threaded gameplay. The console itself makes the next frame run the interface idle.
+#[cfg(target_os = "android")]
+fn poll_android_console_visibility(e: &mut Engine) {
+    const VISIBLE: u32 = 0x0070_3d50; // Interface::IsConsoleVisible
+    const CLOSE: u32 = 0x0070_3da0; // Interface::CloseConsole
+    const OPEN: u32 = 0x0070_3e10; // Interface::OpenConsole
+
+    let Some(editor) = engine_core::units::platform::console_editor() else {
+        return;
+    };
+    if (editor.take_toggle)() {
+        if e.call(VISIBLE, &[]).bool() {
+            e.call(CLOSE, &[]);
+            (editor.set_open)(false);
+        } else {
+            e.call(OPEN, &[]);
+            (editor.set_open)(e.call(VISIBLE, &[]).bool());
+        }
+    } else if (editor.is_open)() && !e.call(VISIBLE, &[]).bool() {
+        (editor.set_open)(false);
+    }
+}
+
 /// The test the idle update repeats before the world-facing steps: no menu is up (or the fader
 /// flag is set), the console is not visible and the time is not frozen.
 fn world_steps_allowed(e: &Engine, this: Ptr) -> bool {
@@ -2943,6 +2967,8 @@ pub fn fn_0086e650(e: &mut Engine, this: Ptr) {
         e.call(0x0070_ed20, &args![0u32]);
         e.call(0x0070_3e10, &args![]);
     }
+    #[cfg(target_os = "android")]
+    poll_android_console_visibility(e);
     e.call(0x00a2_9680, &args![]);
     e.call(0x005a_e270, &args![]);
     e.call(0x005a_9d60, &args![]);

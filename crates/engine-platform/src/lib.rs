@@ -81,8 +81,12 @@ macro_rules! device_ref {
 
 #[cfg(test)]
 pub(crate) mod alloc_count;
+#[cfg(target_os = "android")]
+mod android_activity;
 pub mod bink;
 pub mod code_page;
+#[cfg(target_os = "android")]
+pub mod console_editor;
 #[cfg(test)]
 mod crt_stdio_tests;
 pub mod d3d9;
@@ -392,6 +396,8 @@ pub static LAYER: Layer = Layer {
     proc_address: library::proc_address,
     device_calls: &d3d9::DEVICE_CALLS,
     d3dx: &d3dx::DIRECT,
+    #[cfg(target_os = "android")]
+    console_editor: console_editor::BRIDGE,
 };
 
 /// This crate's registered functions, as the `engine` facade takes each engine crate's.

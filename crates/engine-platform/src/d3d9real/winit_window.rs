@@ -99,47 +99,15 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowButtons, WindowId}
 /// Win32 window thread waits for messages at most 10 ms before it looks).
 const SERVE_EVERY: Duration = Duration::from_millis(10);
 
-/// Android: the activity winit's loop must be told about. The platform has no global for it, so
-/// the program's own entry point (`android_main`, `crates/nv-android`) hands it over before the
-/// game asks for its first window, and the loop that runs on that same thread takes it.
-#[cfg(target_os = "android")]
-static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
-
-/// Android: the activity `android_main` was given (`crate::d3d9real::set_android_app`).
-#[cfg(target_os = "android")]
-pub(super) fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
-    crate::xinput::android::set_android_app(app.clone());
-    let _ = ANDROID_APP.set(app);
-}
-
-/// Android: the system's bars (the status bar over the game and the navigation bar beside it) are
-/// hidden, as the game's own full screen has them, and stay hidden until the player swipes one of
-/// their edges (`IMMERSIVE_STICKY`): the decor view's `setSystemUiVisibility` gets `LAYOUT_STABLE`,
-/// `LAYOUT_HIDE_NAVIGATION`, `LAYOUT_FULLSCREEN`, `HIDE_NAVIGATION`, `FULLSCREEN` and
-/// `IMMERSIVE_STICKY` (`View`'s flags, with their values: window content goes behind the bars and
-/// the bars go, and a swipe shows them for a moment without the game's layout changing). The
-/// deprecated call is still the one every Android version from 26 to 36 answers; the API 30+
-/// `WindowInsetsController` would need the same activity and a second spelling of this. Called
-/// from [`Layer::resumed`]: the bars come back with the activity, so they are hidden again each
-/// time it does. The call is posted to the Java main thread: a view belongs to the thread that
-/// made its hierarchy, and `android_main` runs on the activity's own native thread, not that one
-/// (`setSystemUiVisibility` there stops with "Only the original thread that created a view
-/// hierarchy can touch its views").
+/// Restore immersive mode on the Java UI thread. A swipe can still reveal the bars briefly.
 #[cfg(target_os = "android")]
 pub(super) fn hide_system_bars() {
-    // The first resume can come before `android_main` has given the activity (the game asks for its
-    // window later); the next resume hides the bars.
-    let Some(app) = ANDROID_APP.get().cloned() else {
-        return;
-    };
-    let posted = app.clone();
-    app.run_on_java_main_thread(Box::new(move || hide_system_bars_now(&posted)));
+    crate::android_activity::post(hide_system_bars_now);
 }
 
 /// Hide the bars and let the game draw into the display cutout, on the Java UI thread.
 #[cfg(target_os = "android")]
 fn hide_system_bars_now(app: &winit::platform::android::activity::AndroidApp) {
-    use jni::objects::JObject;
     use jni::sys::jint;
     use jni::{jni_sig, jni_str, JValue};
 
@@ -151,19 +119,10 @@ fn hide_system_bars_now(app: &winit::platform::android::activity::AndroidApp) {
     const FULLSCREEN: jint = 0x0000_0004;
     const IMMERSIVE_STICKY: jint = 0x0000_1000;
 
-    // SAFETY: the `JavaVM` is the process's own, taken from the activity the glue crate made it
-    // with, and lives as long as the process (android-activity reads it the same way).
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
-    // The Java main thread is attached already: attaching it is nothing here, and the local
-    // references this makes die with the frame when the callback returns.
-    let hidden = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        // SAFETY: the activity is the Java object `android_main` was given, alive for the
-        // activity's life; this runs on the Java main thread, so the local reference is the
-        // thread's own and is not used after this call.
-        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+    let hidden = crate::android_activity::call(app, |env, activity| {
         let window = env
             .call_method(
-                &activity,
+                activity,
                 jni_str!("getWindow"),
                 jni_sig!("()Landroid/view/Window;"),
                 &[],
@@ -574,21 +533,13 @@ pub(super) fn monitors() -> Monitors {
 /// stretches the game's picture once the window expands into the cutout.
 #[cfg(target_os = "android")]
 fn android_display_size() -> Option<(u32, u32)> {
-    use jni::objects::JObject;
     use jni::{jni_sig, jni_str, JValue};
 
-    let app = ANDROID_APP.get()?;
-    // SAFETY: the `JavaVM` is the process's own, from the activity the glue crate made it with, and
-    // lives as long as the process (`hide_system_bars_now` reads it the same way).
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
-    let app = app.clone();
-    vm.attach_current_thread(|env| -> jni::errors::Result<Option<(u32, u32)>> {
-        // SAFETY: the activity is the Java object `android_main` was given, alive for the
-        // activity's life; the local reference dies with this frame.
-        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+    let app = crate::android_activity::app()?;
+    crate::android_activity::call(app, |env, activity| {
         let window_manager = env
             .call_method(
-                &activity,
+                activity,
                 jni_str!("getWindowManager"),
                 jni_sig!("()Landroid/view/WindowManager;"),
                 &[],
@@ -789,7 +740,7 @@ fn run_loop(requests: Receiver<Request>) {
     // Android: the loop has to be told which activity it serves, and it must run on that
     // activity's thread, which `run_on_main_thread` made this one.
     #[cfg(target_os = "android")]
-    match ANDROID_APP.get() {
+    match crate::android_activity::app() {
         Some(app) => {
             winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(
                 &mut builder,
@@ -826,6 +777,8 @@ fn run_loop(requests: Receiver<Request>) {
         held: None,
         rest: [0.0; 3],
         touch_mouse: TouchMouse::default(),
+        #[cfg(target_os = "android")]
+        console_gesture: Default::default(),
     };
     if let Err(e) = event_loop.run_app(&mut layer) {
         no_window(&format!("the window's event loop ended ({e})"));
@@ -888,6 +841,15 @@ impl TouchMouse {
     }
 }
 
+// The window thread only requests a toggle; the game's main loop performs it.
+#[cfg(target_os = "android")]
+static CONSOLE_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+pub(crate) fn take_console_toggle() -> bool {
+    CONSOLE_TOGGLE.swap(false, Ordering::Relaxed) && !d3d9_wgpu::is_suspended()
+}
+
 /// The loop's state on the window thread.
 struct Layer {
     requests: Receiver<Request>,
@@ -895,10 +857,11 @@ struct Layer {
     tops: HashMap<WindowId, RealWindow>,
     /// Whether a window of the game's has the focus.
     focused: bool,
-    /// Only the first finger outside the pad drives the mouse.
+    /// Only the first finger outside the controls drives the mouse.
     touch_mouse: TouchMouse,
-    /// Whether the game's window lost the focus since it was made: from then on each time it gets
-    /// it, the game's window procedure gets the activation too (`input::reactivated`).
+    #[cfg(target_os = "android")]
+    console_gesture: super::console_gesture::ConsoleGesture,
+    /// Whether the next focus gain needs to restore the guest window's activation.
     deactivated: bool,
     /// Whether Alt is held.
     alt: bool,
@@ -1060,6 +1023,11 @@ impl Layer {
     /// A window can lose focus or its surface without giving us the finger's lift.
     fn release_input(&mut self) {
         self.touch_mouse.reset();
+        #[cfg(target_os = "android")]
+        {
+            self.console_gesture = Default::default();
+            CONSOLE_TOGGLE.store(false, Ordering::Relaxed);
+        }
         input::focus_lost();
     }
 
@@ -1140,7 +1108,11 @@ impl ApplicationHandler for Layer {
         self.release_input();
         d3d9_wgpu::suspend_windows();
         #[cfg(target_os = "android")]
-        crate::xinput::android::release_all();
+        {
+            crate::console_editor::request_close();
+            crate::xinput::android::release_all();
+            self.deactivated = true;
+        }
         input::deactivated();
     }
 
@@ -1169,7 +1141,7 @@ impl ApplicationHandler for Layer {
             WindowEvent::Focused(true) => {
                 self.focused = true;
                 d3d9_wgpu::window_changed();
-                if self.deactivated {
+                if std::mem::take(&mut self.deactivated) {
                     input::reactivated(1);
                 }
                 self.follow(id, input::CursorEvent::Activated);
@@ -1177,11 +1149,17 @@ impl ApplicationHandler for Layer {
             // Losing the focus lets go of everything this window held.
             WindowEvent::Focused(false) => {
                 self.focused = false;
-                self.deactivated = true;
                 self.release_input();
                 self.let_go();
                 #[cfg(target_os = "android")]
-                crate::xinput::android::release_all();
+                {
+                    crate::xinput::android::release_all();
+                    // The native editors take Android focus without leaving the game.
+                    if crate::console_editor::is_open() {
+                        return;
+                    }
+                }
+                self.deactivated = true;
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(e) = windows().get(&id) {
@@ -1191,7 +1169,10 @@ impl ApplicationHandler for Layer {
             }
             WindowEvent::Resized(size) => {
                 #[cfg(target_os = "android")]
-                crate::xinput::android::clear_touch();
+                {
+                    self.console_gesture = Default::default();
+                    crate::xinput::android::clear_touch();
+                }
                 if let Some(e) = windows().get(&id) {
                     e.shown.size.resized(size);
                 }
@@ -1299,6 +1280,22 @@ impl ApplicationHandler for Layer {
                     .get(&id)
                     .map(|e| e.shown.window.inner_size())
                     .unwrap_or_default();
+                #[cfg(target_os = "android")]
+                if crate::console_editor::gesture_enabled() {
+                    use super::console_gesture::Gesture;
+                    match self.console_gesture.event(
+                        &touch,
+                        (size.width, size.height),
+                        Instant::now(),
+                    ) {
+                        Gesture::Toggle => {
+                            CONSOLE_TOGGLE.fetch_xor(true, Ordering::Relaxed);
+                            return;
+                        }
+                        Gesture::Consume => return,
+                        Gesture::Ignore => {}
+                    }
+                }
                 #[cfg(target_os = "android")]
                 if crate::xinput::android::touch_event(&touch, (size.width, size.height)) {
                     if touch.phase == TouchPhase::Started {

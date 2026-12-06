@@ -1502,6 +1502,7 @@ dependencies = [
  "engine-platform",
  "game-profile",
  "host",
+ "jni",
  "wgpu",
  "winit",
 ]

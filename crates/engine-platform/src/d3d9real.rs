@@ -56,6 +56,8 @@ use windows::Win32::Foundation::BOOL;
 use windows::Win32::Graphics::Direct3D9::*;
 
 // The window layer: the real windows, their keyboard and mouse.
+#[cfg(any(target_os = "android", all(test, not(windows))))]
+mod console_gesture;
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
@@ -67,6 +69,8 @@ use winit_window as window_layer;
 // The keyboard and mouse of a window layer other than Win32's, into [`Input`].
 mod input;
 pub use input::touch_pointer_active;
+#[cfg(target_os = "android")]
+pub(crate) use window_layer::take_console_toggle;
 use window_layer::window_thread;
 pub use window_layer::{window_moved, window_titled};
 
@@ -272,7 +276,7 @@ pub fn monitors() -> Result<Vec<crate::machine_table::Monitor>, String> {
 /// program (`crates/nv-android`) calls this once, at its start.
 #[cfg(target_os = "android")]
 pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
-    window_layer::set_android_app(app)
+    crate::android_activity::set_app(app);
 }
 
 /// Restore immersive mode on resume, including for the no-installation diagnostic window.
