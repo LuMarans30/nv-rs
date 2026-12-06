@@ -145,7 +145,7 @@ final class PlayerData {
 
     private static void release(Context context, Uri tree) {
         if (tree == null) return;
-        try { context.getContentResolver().releasePersistableUriPermission(tree, ACCESS); }
+        try { GameFolder.releasePlayerGrant(context, tree); }
         catch (RuntimeException e) { Log.w(TAG, "Could not release the old player data grant", e); }
     }
 

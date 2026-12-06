@@ -2,17 +2,25 @@ package org.nvrs.android;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public final class MainActivity extends Page {
     private Button play;
     private TextView playHint, profileError;
-    private boolean profileReady, preparingPlay, resumed;
-    private CompletableFuture<Void> watchedImport;
+    private boolean profileReady, preparingPlay, resumed, recoveringGame;
+    private String recoveryError;
+    private boolean wasSyncing;
+    private final Handler syncUpdates = new Handler(Looper.getMainLooper());
+    private final Runnable updateSync = this::refreshLaunchState;
 
     @Override
     Tab activeTab() {
@@ -24,6 +32,7 @@ public final class MainActivity extends Page {
         super.onCreate(state);
         page("nv-rs", true);
         play = primaryButton("PLAY", this::play);
+        play.setEnabled(false);
         playHint = label("");
         playHint.setPadding(0, dp(8), 0, 0);
         playHint.setVisibility(View.GONE);
@@ -31,18 +40,19 @@ public final class MainActivity extends Page {
         profileError.setTextColor(ERROR_INK);
         profileError.setPadding(0, dp(6), 0, 0);
         profileError.setVisibility(View.GONE);
-        refreshLaunchState();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        recoveryError = null;
         refreshLaunchState();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        syncUpdates.removeCallbacks(updateSync);
         super.onPause();
     }
 
@@ -54,7 +64,7 @@ public final class MainActivity extends Page {
     }
 
     private void play() {
-        if (preparingPlay || GameImportService.activeJob() != null) return;
+        if (preparingPlay || recoveringGame || GameImportService.activeJob() != null) return;
         if (PlayerData.location(this).tree == null) {
             startActivity(new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true));
         } else {
@@ -79,36 +89,65 @@ public final class MainActivity extends Page {
     }
 
     private void launchGame() {
-        if (GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()))
+        if (!recoveringGame && GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()))
             startActivity(new Intent(this, GameActivity.class));
     }
 
+    private void recoverGame(File files) {
+        play.setEnabled(false);
+        playHint.setText("Restoring previous game files…");
+        playHint.setVisibility(View.VISIBLE);
+        profileError.setVisibility(View.GONE);
+        if (recoveringGame) return;
+
+        recoveringGame = true;
+        CompletableFuture.runAsync(() -> {
+            try {
+                GameImport.recoverInterruptedSwap(files);
+            } catch (IOException e) {
+                throw new CompletionException(e);
+            }
+        }).whenComplete((unused, failure) -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            recoveringGame = false;
+            if (failure != null) {
+                Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                recoveryError = "Could not restore the previous game files: " + cause.getMessage();
+            }
+            refreshLaunchState();
+        }));
+    }
+
     private void refreshLaunchState() {
-        CompletableFuture<Void> importing = GameImportService.activeJob();
-        if (importing != null) {
+        syncUpdates.removeCallbacks(updateSync);
+        GameImportService.Job sync = GameImportService.activeJob();
+        if (sync != null) {
+            wasSyncing = true;
             play.setEnabled(false);
-            playHint.setText("Importing game files… View progress in Settings.");
+            String status = GameImport.syncStatus(sync.progress.totalBytes);
+            if (!status.contentEquals(playHint.getText())) playHint.setText(status);
             playHint.setVisibility(View.VISIBLE);
             profileError.setVisibility(View.GONE);
-            if (watchedImport != importing) {
-                watchedImport = importing;
-                importing.whenComplete((unused, failure) -> runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        watchedImport = null;
-                        refreshLaunchState();
-                    }
-                }));
-            }
+            if (resumed) syncUpdates.postDelayed(updateSync, 200);
             return;
         }
-        watchedImport = null;
+        if (wasSyncing) {
+            wasSyncing = false;
+            recoveryError = null;
+        }
 
-        if (!GameImport.isInstalled(getFilesDir())) {
+        File files = getFilesDir();
+        if (recoveringGame || (recoveryError == null && GameImport.hasInterruptedSwap(files))) {
+            recoverGame(files);
+            return;
+        }
+        if (!GameImport.isInstalled(files)) {
             profileReady = false;
             play.setEnabled(false);
-            playHint.setText("Please select a game folder in Settings");
-            playHint.setVisibility(View.VISIBLE);
-            profileError.setVisibility(View.GONE);
+            playHint.setText("In Settings, choose a game folder and tap Sync folder.");
+            playHint.setVisibility(recoveryError == null ? View.VISIBLE : View.GONE);
+            profileError.setText(recoveryError);
+            profileError.setVisibility(recoveryError == null ? View.GONE : View.VISIBLE);
             return;
         }
 
@@ -121,7 +160,7 @@ public final class MainActivity extends Page {
             profileError.setText(error);
             profileError.setVisibility(error == null ? View.GONE : View.VISIBLE);
             profileReady = true;
-            play.setEnabled(!preparingPlay && !needsFolder
+            play.setEnabled(!preparingPlay && !needsFolder && !recoveringGame
                     && GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()));
         });
     }

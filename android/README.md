@@ -11,10 +11,20 @@ To update, download and install the newer preview APK without uninstalling nv-rs
 | Game installation | `Download/Fallout New Vegas/` | Copies the game into app-private storage. The source stays untouched. |
 | Player data | `Documents/nv-rs/` | Reads and writes saves and settings **directly here**. This folder survives uninstall. |
 
-1. Install the APK and open **nv-rs -> Settings -> Game files -> Import game folder**. In the system picker, choose the installation folder containing `FalloutNV.exe`, `Fallout_default.ini`, and `Data/`. Confirm "Use this folder". The importer copies the whole `Data/` tree, the EXE, the default INI, and `high.ini` if present.
-2. Let the import finish. You can leave Settings or switch apps and return to "Game files" to view progress. Keep enough free internal storage for the whole incoming copy, even when replacing an older import. Changes to the source won't appear in the game until you import again.
+1. Install the APK and open **nv-rs -> Settings -> Game files -> Choose folder**. In the system picker, choose the installation folder containing `FalloutNV.exe`, `Fallout_default.ini`, and `Data/`. Confirm "Use this folder", then tap **Sync folder**. The first sync copies the whole `Data/` tree, the EXE, the default INI, and `high.ini` if present.
+2. Let the import finish. You can leave Settings or switch apps and return to "Game files" to view progress. The first import needs enough free internal storage for the entire copy.
 3. In **Settings -> Player data -> Choose folder**, create or select a dedicated local folder such as `Documents/nv-rs` and grant access.
 4. You can now launch the game via **Home -> Play**. If Play is disabled, check that the import finished and that "Player data" shows a selected folder.
+
+### Updating game files
+
+After changing your installation (for example, adding or removing a mod), quit the game and tap **Settings -> Game files -> Sync folder**. nv-rs remembers the folder with read-only access. Sync copies new or changed files and drops files removed from the source. Keep the source unchanged until sync finishes.
+
+Sync skips reading files whose size and modification time still match the last sync. If the folder provider omits either value, nv-rs compares the file contents instead. If your mod tools preserve timestamps when editing files, update the affected files' modification times before syncing.
+
+New Vegas uses `.esm` and `.esp` modification times to determine plugin load order. Sync preserves those times when the folder provider reports them; otherwise, an updated plugin keeps its installed timestamp.
+
+You need free internal storage for the new and changed files while the old copy is still in place, not for a second copy of the whole installation.
 
 ## Controls and drivers
 
@@ -50,7 +60,7 @@ Use **Settings -> Player data -> Open in Files** to find your profile.
 > [!WARNING]
 > Tale of Two Wastelands support is experimental.
 
-The app doesn't have a built-in mod manager yet. Copy the installed TTW files directly into your Fallout: New Vegas `Data/` folder before importing the game into nv-rs. If you've already imported the game, reimport it after copying the files.
+The app doesn't have a built-in mod manager yet. Copy the installed TTW files directly into your Fallout: New Vegas `Data/` folder before importing the game into nv-rs. If you've already imported the game, sync the game folder after copying the files.
 
 In your Player data folder, put TTW's `FalloutCustom.ini` inside `nv-rs mod files/`. Here's a minimal `FalloutCustom.ini`:
 

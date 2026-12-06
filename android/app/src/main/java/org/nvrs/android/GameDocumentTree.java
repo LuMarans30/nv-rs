@@ -9,13 +9,14 @@ import android.provider.DocumentsContract.Document;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Reads only the tree granted by Android's folder picker. Document IDs are opaque. */
 final class GameDocumentTree implements GameImport.Source {
     private static final String[] COLUMNS = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE };
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED };
     private final ContentResolver resolver;
     private final Uri tree;
     final String rootId;
@@ -29,7 +30,8 @@ final class GameDocumentTree implements GameImport.Source {
         rootId = DocumentsContract.getTreeDocumentId(tree);
     }
 
-    String displayPath() {
+    /** A quick label for filesystem-backed trees, without querying the provider. */
+    String pathHint() {
         if (rootId != null) {
             int colon = rootId.indexOf(':');
             if (colon >= 0) {
@@ -46,6 +48,12 @@ final class GameDocumentTree implements GameImport.Source {
                 }
             }
         }
+        return null;
+    }
+
+    String displayPath() {
+        String hint = pathHint();
+        if (hint != null) return hint;
         Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, rootId);
         try (Cursor cursor = resolver.query(doc, new String[] { Document.COLUMN_DISPLAY_NAME }, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
@@ -57,6 +65,10 @@ final class GameDocumentTree implements GameImport.Source {
         } catch (RuntimeException ignored) {
         }
         return rootId == null || rootId.isEmpty() ? "Selected folder" : rootId;
+    }
+
+    @Override public String identity() {
+        return tree.toString();
     }
 
     @Override public List<GameImport.Entry> children(String id) throws IOException {
@@ -73,11 +85,14 @@ final class GameDocumentTree implements GameImport.Source {
             int name = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
             int mime = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
             int size = cursor.getColumnIndex(Document.COLUMN_SIZE);
+            int modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED);
             List<GameImport.Entry> result = new ArrayList<>();
             while (cursor.moveToNext()) {
+                long millis = modified < 0 || cursor.isNull(modified) ? 0 : cursor.getLong(modified);
                 result.add(new GameImport.Entry(cursor.getString(docId), cursor.getString(name),
                         Document.MIME_TYPE_DIR.equals(cursor.getString(mime)),
-                        size < 0 || cursor.isNull(size) ? -1 : cursor.getLong(size)));
+                        size < 0 || cursor.isNull(size) ? -1 : cursor.getLong(size),
+                        millis <= 0 ? null : FileTime.fromMillis(millis)));
             }
             return result;
         }

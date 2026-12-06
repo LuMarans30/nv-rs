@@ -17,15 +17,20 @@ import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
-/** Keeps the import and its read-only tree grant alive independently of Settings. */
+/** Syncs from the app's persisted read-only tree grant independently of Settings. */
 public final class GameImportService extends Service {
     private static final String CHANNEL = "game-import";
     private static final int NOTIFICATION_ID = 1;
     private static final long WAKE_LOCK_TIMEOUT_MS = 60 * 60 * 1000L;
 
     static final class Job {
+        final Uri tree;
         final GameImport.Progress progress = new GameImport.Progress();
         final CompletableFuture<Void> future = new CompletableFuture<>();
+
+        Job(Uri tree) {
+            this.tree = tree;
+        }
     }
 
     // Accessed only from the main thread. Retain the last result for a reopened Settings page.
@@ -37,22 +42,19 @@ public final class GameImportService extends Service {
         return lastJob;
     }
 
-    static CompletableFuture<Void> activeJob() {
-        return lastJob == null || lastJob.future.isDone() ? null : lastJob.future;
+    static Job activeJob() {
+        return lastJob == null || lastJob.future.isDone() ? null : lastJob;
     }
 
     static void start(Context context, Uri tree) {
         if (activeJob() != null) return;
-        Job job = new Job();
+        Job job = new Job(tree);
         lastJob = job;
-        // Unlike the picker's grant to Settings, this grant lasts until the service stops.
-        Intent request = new Intent(context, GameImportService.class).setData(tree)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        Intent request = new Intent(context, GameImportService.class).setData(tree);
         try {
             context.startForegroundService(request);
         } catch (RuntimeException e) {
-            job.future.completeExceptionally(new IOException("Could not start the background import. "
-                    + "Open Settings and select the folder again.", e));
+            job.future.completeExceptionally(new IOException("Could not start the background sync. Try Sync folder again.", e));
         }
     }
 
@@ -93,11 +95,13 @@ public final class GameImportService extends Service {
         wakeLock.setReferenceCounted(false);
         wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
         try {
+            GameImport.recoverInterruptedSwap(getFilesDir());
             GameDocumentTree source = new GameDocumentTree(getContentResolver(), tree);
             GameImport.install(getFilesDir(), source, source.rootId, source.displayPath(), progress);
+            GameFolder.markSynced(this, tree);
         } catch (SecurityException e) {
             throw new CompletionException(new IOException("Cannot read the selected folder. "
-                    + "Select it again using the Android file picker.", e));
+                    + "Use Choose folder to grant access again.", e));
         } catch (IOException e) {
             throw new CompletionException(e);
         } finally {
@@ -114,7 +118,7 @@ public final class GameImportService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 0, settings, PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Importing game files")
+                .setContentTitle("Syncing game files")
                 .setContentText("Open nv-rs Settings to see progress.")
                 .setContentIntent(open)
                 .setOngoing(true)
