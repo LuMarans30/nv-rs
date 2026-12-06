@@ -45,6 +45,23 @@ Use **Settings -> Player data -> Open in Files** to find your profile.
   - **`FalloutPrefs.ini`:** display and user preferences
   - **`nv-rs mod files/`:** files written by mods during play, such as settings. Not a mod installation folder.
 
+## Tale of Two Wastelands (TTW)
+
+> [!WARNING]
+> Tale of Two Wastelands support is experimental.
+
+The app doesn't have a built-in mod manager yet. Copy the installed TTW files directly into your Fallout: New Vegas `Data/` folder before importing the game into nv-rs. If you've already imported the game, reimport it after copying the files.
+
+In your Player data folder, put TTW's `FalloutCustom.ini` inside `nv-rs mod files/`. Here's a minimal `FalloutCustom.ini`:
+
+```ini
+[General]
+; Use TTW’s starting quest for New Game
+SCharGenQuest=001FFFF8
+; Skip the default New Vegas intro
+SIntroMovie=
+```
+
 ## Reporting a problem
 
 Include the preview tag or commit from the release page, device model/GPU, Android version, stock or custom driver (with version), and the steps that reproduce it. For stutter, note whether it happens the first time through a scene or again on a second visit. If you have `adb`, start this before tapping "Play" and include the relevant lines:
