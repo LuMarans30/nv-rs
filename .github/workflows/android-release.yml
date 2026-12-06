@@ -12,8 +12,31 @@ defaults:
     shell: bash
 
 jobs:
+  tag:
+    if: github.repository == 'LuMarans30/nv-rs'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the commit before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Tag the pushed commit before a later push can change its workflow files.
+          ref="refs/tags/android-build-$GITHUB_RUN_ID"
+          if ! tagged_sha=$(gh api "repos/$GH_REPO/git/ref/${ref#refs/}" -q '.object.sha' 2>/dev/null); then
+            tagged_sha=$(gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="$ref" -f sha="$GITHUB_SHA" -q '.object.sha')
+          fi
+          if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::$ref points to $tagged_sha, expected $GITHUB_SHA. Not moving the tag."
+            exit 1
+          fi
+
   build:
     if: github.repository == 'LuMarans30/nv-rs'
+    needs: tag
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -104,10 +127,24 @@ jobs:
       - name: Publish the APK to the fork
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: LuMarans30/nv-rs
+          GH_REPO: ${{ github.repository }}
         run: |
-          # One tag per push run, even if several pushes build in parallel.
           tag="android-build-$GITHUB_RUN_ID"
+          draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [[ "$draft" == false ]]; then
+            echo "Release $tag is already published."
+            exit 0
+          fi
+
+          # Builds can finish out of order. Compare against the closest earlier
+          # run that has already published an Android release.
+          previous_tag=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+            jq -r --argjson run "$GITHUB_RUN_ID" '
+              [.[][] | select(.draft == false and .published_at != null)
+                | .tag_name | select(test("^android-build-[0-9]+$"))
+                | {tag: ., run: (split("-")[-1] | tonumber)} | select(.run < $run)]
+              | max_by(.run).tag // empty
+            ')
           apk=release/nv-rs-android-arm64-v8a.apk
           notices=release/nv-rs-android-notices.zip
           notes="$RUNNER_TEMP/android-release-notes.md"
@@ -116,19 +153,16 @@ jobs:
             echo 'No game files or GPU drivers are included.'
             echo
             echo 'To update, install this APK without uninstalling nv-rs.'
+            if [[ -n "$previous_tag" ]]; then
+              echo
+              echo "**Full Changelog**: $GITHUB_SERVER_URL/$GH_REPO/compare/$previous_tag...$tag"
+            fi
           } > "$notes"
-          draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
-          case "$draft" in
-            false)
-              echo "Release $tag is already published."
-              ;;
-            true)
-              # Resume a previous attempt that stopped while uploading assets.
-              gh release upload "$tag" "$apk" "$notices" --clobber
-              gh release edit "$tag" --draft=false --latest=false --notes-file "$notes"
-              ;;
-            *)
-              gh release create "$tag" "$apk" "$notices" --target "$GITHUB_SHA" \
-                --prerelease --latest=false --title "Android preview (${GITHUB_SHA:0:12})" --notes-file "$notes"
-              ;;
-          esac
+          if [[ "$draft" == true ]]; then
+            # Resume a previous attempt that stopped while uploading assets.
+            gh release upload "$tag" "$apk" "$notices" --clobber
+            gh release edit "$tag" --draft=false --latest=false --notes-file "$notes"
+          else
+            gh release create "$tag" "$apk" "$notices" --verify-tag \
+              --prerelease --latest=false --title "Android preview (${GITHUB_SHA:0:12})" --notes-file "$notes"
+          fi

@@ -1,6 +1,6 @@
 # Publishing Android previews
 
-The [release workflow](../.github/workflows/android-release.yml) publishes a prerelease on pushes to `feat/android-port` on `LuMarans30/nv-rs`. The APK and licence notices are also available as Actions artifacts for 14 days.
+The [release workflow](../.github/workflows/android-release.yml) publishes a prerelease on pushes to `feat/android-port` on `LuMarans30/nv-rs`. It tags the pushed commit before starting the build so a later workflow edit can't block tag creation at publish time. A failed or canceled run can leave a tag without a release. The APK and licence notices are also available as Actions artifacts for 14 days.
 
 Create a dedicated signing key **once**, in a private directory outside the checkout:
 
