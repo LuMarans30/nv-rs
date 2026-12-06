@@ -1,5 +1,6 @@
 package org.nvrs.android;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
@@ -28,12 +29,14 @@ import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.LinearInterpolator;
 import android.widget.*;
 
 import java.util.Locale;
@@ -124,9 +127,8 @@ abstract class Page extends Activity {
         shell.setBackground(new PipBoyBezelDrawable(
                 density, bezelSide, bezelTop, screenBottom, cornerRadius, activeTab != null));
 
-        FrameLayout screen = new FrameLayout(activity);
-        screen.setBackground(crtBackground(activity));
-        screen.setForeground(crtOverlay(activity));
+        CrtBackgroundDrawable crtBg = new CrtBackgroundDrawable(density, false);
+        FrameLayout screen = new CrtScreenLayout(activity, crtBg);
         if (Build.VERSION.SDK_INT >= 21) {
             screen.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
@@ -147,6 +149,91 @@ abstract class Page extends Activity {
                     new LinearLayout.LayoutParams(-1, dp(activity, 66)));
         }
         return shell;
+    }
+
+    private static final class CrtScreenLayout extends FrameLayout {
+        // Home and Settings are separate Activities; keep one sweep phase across both screens.
+        private static final ValueAnimator SCAN_ANIMATOR = createScanAnimator();
+        private static int scanningScreens;
+
+        private final CrtBackgroundDrawable crtBg;
+        private final ValueAnimator.AnimatorUpdateListener scanListener;
+        private boolean scanning;
+
+        CrtScreenLayout(Activity activity, CrtBackgroundDrawable crtBg) {
+            super(activity);
+            this.crtBg = crtBg;
+            scanListener = animator -> crtBg.setSweepProgress((float) animator.getAnimatedValue());
+            setBackground(crtBg);
+            setForeground(crtOverlay(activity));
+        }
+
+        private static ValueAnimator createScanAnimator() {
+            ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(9000L);
+            animator.setRepeatCount(ValueAnimator.INFINITE);
+            animator.setRepeatMode(ValueAnimator.RESTART);
+            animator.setInterpolator(new LinearInterpolator());
+            return animator;
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            updateScanAnimation();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopScanAnimation();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            updateScanAnimation();
+        }
+
+        @Override
+        protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            if (crtBg != null) updateScanAnimation();
+        }
+
+        private boolean shouldAnimate() {
+            if (!isAttachedToWindow() || getWindowVisibility() != VISIBLE || !isShown()) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                return ValueAnimator.areAnimatorsEnabled();
+            }
+            return Settings.Global.getFloat(getContext().getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f;
+        }
+
+        private void updateScanAnimation() {
+            if (!shouldAnimate()) {
+                stopScanAnimation();
+                return;
+            }
+            if (scanning) return;
+
+            scanning = true;
+            scanningScreens++;
+            SCAN_ANIMATOR.addUpdateListener(scanListener);
+            if (!SCAN_ANIMATOR.isStarted()) SCAN_ANIMATOR.start();
+            else if (SCAN_ANIMATOR.isPaused()) SCAN_ANIMATOR.resume();
+            scanListener.onAnimationUpdate(SCAN_ANIMATOR);
+        }
+
+        private void stopScanAnimation() {
+            if (!scanning) return;
+            scanning = false;
+            SCAN_ANIMATOR.removeUpdateListener(scanListener);
+            if (--scanningScreens == 0) SCAN_ANIMATOR.pause();
+            crtBg.setSweepProgress(-1f);
+        }
     }
 
     private static View createTabBar(Activity activity, float density, Tab activeTab) {
@@ -640,20 +727,13 @@ abstract class Page extends Activity {
                 dialogBuilder(activity, title).setAdapter(adapter, onPick).setNegativeButton("Cancel", null));
     }
 
-    private static BitmapShader createScanlineShader(float density, int brightColor, int darkColor, int grilleColor) {
+    private static BitmapShader createScanlineShader(float density) {
         int pitch = Math.max(3, Math.round(density * 1.6f));
-        int width = 4;
-        Bitmap tile = Bitmap.createBitmap(width, pitch, Bitmap.Config.ARGB_8888);
-        int darkStart = Math.max(1, pitch / 2);
+        Bitmap tile = Bitmap.createBitmap(1, pitch, Bitmap.Config.ARGB_8888);
+        int bright = Color.argb(5, 255, 195, 80);
+        int dark = Color.argb(12, 0, 0, 0);
         for (int y = 0; y < pitch; y++) {
-            int base = y < darkStart ? brightColor : darkColor;
-            for (int x = 0; x < width; x++) {
-                int c = base;
-                if (x == 0 && grilleColor != 0 && y < darkStart) {
-                    c = grilleColor;
-                }
-                tile.setPixel(x, y, c);
-            }
+            tile.setPixel(0, y, y < pitch / 2 ? bright : dark);
         }
         return new BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
     }
@@ -662,22 +742,29 @@ abstract class Page extends Activity {
     private static final class CrtBackgroundDrawable extends Drawable {
         private final float density;
         private final boolean dialogFrame;
-        private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // The narrow dark ramp otherwise quantizes into visible rings on 8-bit surfaces.
+        private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final Paint scanPaint = new Paint();
+        private final Paint sweepPaint = new Paint(Paint.DITHER_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
+        private float bandHeight;
+        private float sweepProgress = -1f;
 
         CrtBackgroundDrawable(float density, boolean dialogFrame) {
             this.density = density;
             this.dialogFrame = dialogFrame;
-            scanPaint.setShader(createScanlineShader(
-                    density,
-                    Color.argb(12, 255, 195, 80),
-                    Color.argb(30, 0, 0, 0),
-                    0));
+            scanPaint.setShader(createScanlineShader(density));
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(Math.max(1f, density));
             borderPaint.setColor(AMBER);
+        }
+
+        void setSweepProgress(float progress) {
+            if (this.sweepProgress != progress) {
+                this.sweepProgress = progress;
+                invalidateSelf();
+            }
         }
 
         @Override
@@ -694,6 +781,21 @@ abstract class Page extends Activity {
                     new int[] { CRT_CENTER, CRT_MID, CRT_EDGE },
                     new float[] { 0f, 0.58f, 1f },
                     Shader.TileMode.CLAMP));
+            if (!dialogFrame) {
+                bandHeight = Math.max(96f * density, bounds.height() * 0.22f);
+                sweepPaint.setShader(new LinearGradient(
+                        0f, 0f, 0f, bandHeight,
+                        new int[] {
+                                Color.TRANSPARENT,
+                                Color.argb(5, 255, 182, 66),
+                                Color.argb(12, 255, 186, 70),
+                                Color.argb(18, 255, 194, 78),
+                                Color.argb(20, 255, 198, 82),
+                                Color.TRANSPARENT
+                        },
+                        new float[] { 0f, 0.55f, 0.82f, 0.92f, 0.97f, 1f },
+                        Shader.TileMode.CLAMP));
+            }
         }
 
         @Override
@@ -710,6 +812,15 @@ abstract class Page extends Activity {
                 canvas.drawRoundRect(strokeRect, r, r, borderPaint);
             } else {
                 canvas.drawRect(rect, glowPaint);
+                if (sweepProgress >= 0f && bandHeight > 0f) {
+                    float travel = rect.height() + bandHeight;
+                    float y = rect.top - bandHeight + sweepProgress * travel;
+                    canvas.save();
+                    canvas.clipRect(rect);
+                    canvas.translate(0f, y);
+                    canvas.drawRect(rect.left, 0f, rect.right, bandHeight, sweepPaint);
+                    canvas.restore();
+                }
                 canvas.drawRect(rect, scanPaint);
             }
         }
@@ -717,11 +828,13 @@ abstract class Page extends Activity {
         @Override public void setAlpha(int alpha) {
             glowPaint.setAlpha(alpha);
             scanPaint.setAlpha(alpha);
+            sweepPaint.setAlpha(alpha);
         }
 
         @Override public void setColorFilter(ColorFilter colorFilter) {
             glowPaint.setColorFilter(colorFilter);
             scanPaint.setColorFilter(colorFilter);
+            sweepPaint.setColorFilter(colorFilter);
         }
 
         @Override public int getOpacity() {
@@ -729,12 +842,11 @@ abstract class Page extends Activity {
         }
     }
 
-    /** Full-screen CRT foreground: scanlines, aperture grille, vignette, and curved glass sheen. */
+    /** Full-screen CRT foreground: vignette and curved glass sheen. Scanlines stay behind the UI. */
     private static final class CrtOverlayDrawable extends Drawable {
         private final float density;
-        private final Paint scanPaint = new Paint();
-        private final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final Paint innerRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint specularEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
@@ -742,11 +854,6 @@ abstract class Page extends Activity {
 
         CrtOverlayDrawable(float density) {
             this.density = density;
-            scanPaint.setShader(createScanlineShader(
-                    density,
-                    Color.argb(10, 255, 200, 90),
-                    Color.argb(46, 0, 0, 0),
-                    Color.argb(10, 0, 0, 0)));
             innerRimPaint.setStyle(Paint.Style.STROKE);
             innerRimPaint.setStrokeWidth(3f * density);
             innerRimPaint.setColor(Color.argb(135, 0, 0, 0));
@@ -795,7 +902,6 @@ abstract class Page extends Activity {
         public void draw(Canvas canvas) {
             if (rect.width() <= 0 || rect.height() <= 0)
                 return;
-            canvas.drawRect(rect, scanPaint);
             canvas.drawRect(rect, vignettePaint);
             canvas.drawRect(rect, sheenPaint);
             float r = 10f * density;
