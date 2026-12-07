@@ -3002,14 +3002,14 @@ fn repo_root() -> PathBuf {
 #[test]
 fn shipped_data_names_no_folder_of_this_pc() {
     assert!(shipped_data(
-        "crates/engine-platform/src/cp1252_measured.tsv"
+        "crates/game-code-page/src/cp1252_measured.tsv"
     ));
     assert!(shipped_data("crates/engine-core/data/overridable.tsv"));
     assert!(shipped_data("crates/d3d9-wgpu/src/shaders/clear.frag"));
     assert!(shipped_data("viewer/src/x.txt"));
     assert!(shipped_data("distribution/linux/READ ME.txt"));
     assert!(shipped_data("vendor/wgpu-hal/LICENSE.MIT"));
-    assert!(!shipped_data("crates/engine-platform/src/code_page.rs"));
+    assert!(!shipped_data("crates/game-code-page/src/lib.rs"));
     assert!(!shipped_data("crates/engine-platform/README.md"));
     assert!(!shipped_data("crates/nvinspect/tests/x.tsv"));
     assert!(!shipped_data("docs/MAINTAINING.md"));
@@ -3028,7 +3028,7 @@ fn shipped_data_names_no_folder_of_this_pc() {
     // The render thread's name is not the folder.
     assert!(shipped_data_words("nv-render; nv-rs").is_empty());
     let found = check_text(
-        "crates/engine-platform/src/cp1252_measured.tsv",
+        "crates/game-code-page/src/cp1252_measured.tsv",
         line.as_bytes(),
     );
     assert_eq!(found.len(), 1, "{found:?}");

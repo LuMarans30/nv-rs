@@ -863,6 +863,7 @@ dependencies = [
  "d3dx-tex",
  "ds-mix",
  "engine-core",
+ "game-code-page",
  "jni",
  "libc",
  "mp3",
@@ -1007,6 +1008,10 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
+
+[[package]]
+name = "game-code-page"
+version = "0.1.0"
 
 [[package]]
 name = "game-folders"

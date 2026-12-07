@@ -84,7 +84,7 @@ pub(crate) mod alloc_count;
 #[cfg(target_os = "android")]
 mod android_activity;
 pub mod bink;
-pub mod code_page;
+pub use game_code_page as code_page;
 #[cfg(target_os = "android")]
 pub mod console_editor;
 #[cfg(test)]

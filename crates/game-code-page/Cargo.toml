@@ -1,0 +1,9 @@
+[package]
+name = "game-code-page"
+version = "0.1.0"
+description = "The game's Windows code pages, shared by the engine and Android launcher"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

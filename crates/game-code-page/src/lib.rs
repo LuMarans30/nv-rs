@@ -1,9 +1,9 @@
 //! The game's code page away from Windows: the single-byte pages of the game's official languages
 //! as Windows converts them, and Windows' lower and upper case, from tables measured on Windows.
 //!
-//! On Windows every conversion is Windows' own (`super::nls`, `super::files`): the page is the
-//! PC's language setting's. Linux and macOS have no ANSI code page (a program's text there is
-//! UTF-8 whatever the language), so the page is the game's: 1252, Windows' Western page, for the
+//! On Windows the engine uses the system's own conversions and code page. Linux, macOS and
+//! Android have no ANSI code page (a program's text there is UTF-8 whatever the language),
+//! so the page is the game's: 1252, Windows' Western page, for the
 //! English, French, German, Italian and Spanish games, unless `NV_CODE_PAGE` names another
 //! ([`chosen`]): 1250 (Central European: the Polish and Czech games) or 1251 (Cyrillic: the
 //! Russian game). The system's locale plays no part (Wine's default for a C or English locale is
@@ -20,9 +20,6 @@
 //! Each page pairs with the OEM page Windows of that language has ([`oem_of`]: 437, 852, 866), and
 //! the machine table answers both and their `IsValidCodePage` and `GetCPInfo` (single-byte pages,
 //! default character `?`, measured with the others) for the chosen page.
-// Only Linux and macOS use the conversions in a run; on Windows the tests hold them against
-// Windows' own.
-#![cfg_attr(windows, allow(dead_code))]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
