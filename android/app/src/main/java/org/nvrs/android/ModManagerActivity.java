@@ -384,7 +384,7 @@ public final class ModManagerActivity extends Page {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(2), dp(3), dp(2), dp(3));
         ImageButton handle = borderlessIcon(R.drawable.ic_drag_handle, "Reorder " + key);
-        row.addView(handle, new LinearLayout.LayoutParams(dp(40), dp(48)));
+        row.addView(handle, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView priority = new TextView(this);
         priority.setText("#" + (folderMods.size() + 1));
         priority.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -415,7 +415,7 @@ public final class ModManagerActivity extends Page {
         toggle.setChecked(enabled);
         row.addView(toggle);
         ImageButton remove = borderlessIcon(R.drawable.ic_delete_mod, "Delete " + key);
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(40), dp(48));
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         removeParams.setMarginStart(dp(2));
         row.addView(remove, removeParams);
         Mod mod = new Mod(key, enabled, row, priority, title, toggle, handle, remove);
