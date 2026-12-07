@@ -27,6 +27,7 @@ final class DriverStore {
     private static final String TRIAL = "starting";
     private static final Pattern ID = Pattern.compile("[0-9a-f]{32}");
     private static final Pattern DEBUG = Pattern.compile("[A-Za-z0-9_,+-]{0,256}");
+    static final LauncherWork.Results<String> CHANGES = new LauncherWork.Results<>();
     private final Context context;
     private final File root;
 
@@ -102,7 +103,43 @@ final class DriverStore {
         }
     }
 
-    Package install(Uri uri) throws IOException {
+    LauncherWork.Operation<String> installAsync(Uri uri) {
+        return change("Checking driver package…", op -> {
+            if (uri == null) throw new IOException("The picker did not return a driver ZIP.");
+            try {
+                return "Imported " + install(uri).title() + ". Use Choose driver to enable it.";
+            } catch (IOException | RuntimeException e) {
+                throw new IOException("Import failed: " + LauncherWork.message(e), e);
+            }
+        });
+    }
+
+    LauncherWork.Operation<String> selectAsync(Package driver) {
+        return change("Saving driver selection…", op -> {
+            select(driver);
+            return "Driver selection saved.";
+        });
+    }
+
+    LauncherWork.Operation<String> debugAsync(Package driver, String flags) {
+        return change("Saving driver flags…", op -> {
+            debug(driver, flags);
+            return "Turnip flags saved for the next launch.";
+        });
+    }
+
+    LauncherWork.Operation<String> removeAsync(Package driver) {
+        return change("Removing driver package…", op -> {
+            remove(driver);
+            return "Driver package removed.";
+        });
+    }
+
+    private static LauncherWork.Operation<String> change(String status, LauncherWork.Task<String> task) {
+        return CHANGES.keep(LauncherWork.start(LauncherWork.Kind.DRIVER, status, task));
+    }
+
+    private Package install(Uri uri) throws IOException {
         ensureRoot();
         File stage = Files.createTempDirectory(root.toPath(), ".import-").toFile();
         try {
@@ -190,8 +227,10 @@ final class DriverStore {
         return value;
     }
 
-    void debug(Package driver, String value) throws IOException {
-        if (!DEBUG.matcher(value).matches())
+    static boolean validDebug(String value) { return DEBUG.matcher(value).matches(); }
+
+    private void debug(Package driver, String value) throws IOException {
+        if (!validDebug(value))
             throw new IOException("Use comma-separated TU_DEBUG flags (or leave it blank)");
         replace(new File(driver.dir, "tu-debug"), value);
     }

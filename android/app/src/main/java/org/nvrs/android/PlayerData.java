@@ -1,11 +1,8 @@
 package org.nvrs.android;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.util.Log;
 
@@ -16,19 +13,17 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /** A persisted grant to the selected Player data tree. */
 final class PlayerData {
     private static final String CONFIG = "player-data.properties";
     private static final int ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private static final String TAG = "nv-rs";
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final LauncherWork.Results<Void> CHOICES = new LauncherWork.Results<>();
+    private static volatile String checkError;
 
-    interface Result { void done(String error); }
-    private interface Operation { void run(Context context) throws IOException; }
+    static String checkError() { return checkError; }
+    static void clearCheckError() { checkError = null; }
 
     static Intent picker(Uri tree) {
         Uri initial = tree == null ? DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
@@ -56,48 +51,58 @@ final class PlayerData {
         return tree == null ? null : new PlayerDataTree(context.getContentResolver(), tree);
     }
 
-    static void choose(Activity activity, Uri tree, int flags, Result result) {
-        if ((flags & ACCESS) != ACCESS) {
-            result.done("The picker did not grant read and write access. Choose a writable folder.");
-            return;
-        }
-        try {
-            activity.getContentResolver().takePersistableUriPermission(tree, ACCESS);
-        } catch (RuntimeException e) {
-            result.done("Android could not keep access to this folder. Choose another writable folder.");
-            return;
-        }
-        request(activity, app -> {
+    static LauncherWork.Operation<Void> choose(Context context, Uri tree, int flags) {
+        Context app = context.getApplicationContext();
+        return CHOICES.keep(LauncherWork.start(LauncherWork.Kind.PLAYER_CHOOSE, "Checking the selected folder…", op -> {
+            if (tree == null) throw new IOException("The picker did not return a folder.");
+            if ((flags & ACCESS) != ACCESS) {
+                throw new IOException("The picker did not grant read and write access. Choose a writable folder.");
+            }
             try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
                 Uri old = load(app).tree;
-                PlayerDataTree shared = new PlayerDataTree(app.getContentResolver(), tree);
-                shared.checkWritable();
-                shared.ensureProfileDirectories();
-                save(app, new Location(tree, shared.label()));
-                if (!tree.equals(old)) release(app, old);
-            } finally {
-                if (!tree.equals(location(app).tree)) release(app, tree);
+                try {
+                    app.getContentResolver().takePersistableUriPermission(tree, ACCESS);
+                } catch (RuntimeException e) {
+                    throw new IOException("Android could not keep access to this folder. Choose another writable folder.", e);
+                }
+                try {
+                    PlayerDataTree shared = new PlayerDataTree(app.getContentResolver(), tree);
+                    shared.checkWritable();
+                    shared.ensureProfileDirectories();
+                    save(app, new Location(tree, shared.label()));
+                    if (!tree.equals(old)) release(app, old);
+                } catch (SecurityException e) {
+                    throw new IOException("Android lost access to the folder. Select it again.", e);
+                } finally {
+                    if (!tree.equals(location(app).tree)) release(app, tree);
+                }
             }
-        }, result);
+            clearCheckError();
+            Profile.clearCache();
+            return null;
+        }));
     }
 
     /** Check the saved tree on launcher startup independently of game preparation. */
-    static void ensureSelectedDirectories(Activity activity, Result result) {
-        request(activity, app -> {
-            PlayerDataTree shared = open(app);
-            if (shared == null) return;
-            try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
-                shared.ensureProfileDirectories();
+    static LauncherWork.Operation<Void> ensureSelectedDirectories(Context context) {
+        Context app = context.getApplicationContext();
+        return LauncherWork.start(LauncherWork.Kind.PLAYER_CHECK, "Checking Player data folders…", op -> {
+            clearCheckError();
+            try {
+                PlayerDataTree shared = open(app);
+                if (shared != null) {
+                    try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
+                        shared.ensureProfileDirectories();
+                    }
+                }
+                return null;
+            } catch (IOException | RuntimeException e) {
+                checkError = e instanceof SecurityException ? "Android lost access to the folder. Select it again."
+                        : LauncherWork.message(e);
+                Log.w(TAG, "Player data check failed", e);
+                throw e;
             }
-        }, result);
-    }
-
-    static void prepare(Activity activity, Result result) {
-        request(activity, app -> {
-            try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
-                prepareLocked(app);
-            }
-        }, result);
+        });
     }
 
     static PlayerDataTree prepareLocked(Context app) throws IOException {
@@ -106,23 +111,6 @@ final class PlayerData {
         shared.checkWritable();
         shared.ensureProfileDirectories();
         return shared;
-    }
-
-    private static void request(Activity activity, Operation operation, Result result) {
-        Context app = activity.getApplicationContext();
-        IO.execute(() -> {
-            String error = null;
-            try { operation.run(app); }
-            catch (IOException | RuntimeException e) {
-                error = e instanceof SecurityException ? "Android lost access to the folder. Select it again."
-                        : e.getMessage() == null ? "The selected folder is unavailable." : e.getMessage();
-                Log.w(TAG, "Player data operation failed", e);
-            }
-            String answer = error;
-            MAIN.post(() -> {
-                if (!activity.isFinishing() && !activity.isDestroyed()) result.done(answer);
-            });
-        });
     }
 
     private static void release(Context context, Uri tree) {

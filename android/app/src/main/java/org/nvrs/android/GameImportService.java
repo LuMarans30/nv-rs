@@ -34,8 +34,8 @@ public final class GameImportService extends Service {
         }
     }
 
-    // Accessed only from the main thread. Retain the last result for a reopened Settings page.
-    private static Job lastJob;
+    // Written by the launcher worker, read by the service and launcher pages.
+    private static volatile Job lastJob;
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean running;
 
@@ -43,17 +43,13 @@ public final class GameImportService extends Service {
         return lastJob;
     }
 
-    static Job activeJob() {
-        return lastJob == null || lastJob.future.isDone() ? null : lastJob;
-    }
-
     static Job start(Context context, Uri tree) {
-        if (activeJob() != null) return null;
+        Job previous = lastJob;
+        if (previous != null && !previous.future.isDone()) return null;
         Job job = new Job(tree);
         lastJob = job;
-        Intent request = new Intent(context, GameImportService.class).setData(tree);
         try {
-            context.startForegroundService(request);
+            context.startForegroundService(new Intent(context, GameImportService.class).setData(tree));
         } catch (RuntimeException e) {
             job.future.completeExceptionally(new IOException("Could not start the background sync. Try Play again.", e));
         }
@@ -64,30 +60,39 @@ public final class GameImportService extends Service {
         if (running) return START_NOT_STICKY;
         Job job = lastJob;
         Uri tree = intent == null ? null : intent.getData();
-        if (activeJob() == null || tree == null) {
-            stopSelf(startId);
+        if (job == null || job.future.isDone() || !job.tree.equals(tree)) {
             if (job != null && !job.future.isDone())
                 job.future.completeExceptionally(new IOException("No folder was selected for import."));
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
         try {
             startForeground(NOTIFICATION_ID, notification());
         } catch (RuntimeException e) {
-            stopSelf(startId);
             job.future.completeExceptionally(new IOException("Could not start the background import.", e));
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
         running = true;
-        CompletableFuture.supplyAsync(() -> copy(tree, job.progress))
-                .whenComplete((synced, failure) -> main.post(() -> {
-                    running = false;
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                    stopSelf();
-                    if (failure == null) job.future.complete(synced);
-                    else job.future.completeExceptionally(failure);
-                }));
+        try {
+            CompletableFuture.supplyAsync(() -> copy(tree, job.progress))
+                    .whenComplete((synced, failure) -> main.post(() -> finish(job, synced, failure)));
+        } catch (RuntimeException e) {
+            finish(job, null, e);
+        }
         return START_NOT_STICKY;
+    }
+
+    private void finish(Job job, Boolean synced, Throwable failure) {
+        running = false;
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        } finally {
+            if (failure == null) job.future.complete(synced);
+            else job.future.completeExceptionally(failure);
+        }
     }
 
     private boolean copy(Uri tree, GameImport.Progress progress) {

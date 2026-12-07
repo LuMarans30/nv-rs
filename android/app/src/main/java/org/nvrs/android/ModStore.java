@@ -15,33 +15,11 @@ import java.util.Collections;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** SAF supplies bytes, not filesystem paths. Names are display metadata only. */
 final class ModStore {
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    private static final AtomicReference<Operation> ACTIVE = new AtomicReference<>();
     private static volatile Listing lastListing;
     private static native String request(String files, String action, String argument, long room) throws IOException;
-
-    static final class Operation {
-        final String action;
-        final CompletableFuture<String> future = new CompletableFuture<>();
-        volatile String status;
-
-        private Operation(String action) {
-            this.action = action;
-            switch (action) {
-                case "install": status = "Copying mod archive…"; break;
-                case "prepare": status = "Syncing mods…"; break;
-                case "delete": status = "Deleting mod…"; break;
-                case "reorder": status = "Saving mod order…"; break;
-                default: status = "Saving mod settings…";
-            }
-        }
-    }
 
     static final class Listing {
         final Uri tree;
@@ -52,8 +30,6 @@ final class ModStore {
             this.rows = rows;
         }
     }
-
-    static Operation activeOperation() { return ACTIVE.get(); }
 
     /** Read-only placeholder while the serialized worker is busy. Never use for editing. */
     static Listing cachedList(Uri tree) {
@@ -75,71 +51,70 @@ final class ModStore {
             } catch (IOException e) {
                 throw new CompletionException(e);
             }
-        }, IO);
+        }, LauncherWork.reader());
     }
 
-    static CompletableFuture<Uri> modsFolder(Context context, Uri tree) {
+    static LauncherWork.Operation<Uri> modsFolder(Context context, Uri tree) {
         Context app = context.getApplicationContext();
-        return CompletableFuture.supplyAsync(() -> {
+        return LauncherWork.start(LauncherWork.Kind.MOD_FOLDER, "Opening mods folder…", op -> {
             // modsFolder can recreate the directory if it was removed in Files.
             try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
                 return new PlayerDataTree(app.getContentResolver(), tree).modsFolder();
             } catch (SecurityException e) {
                 throw lostAccess(e);
-            } catch (IOException e) {
-                throw new CompletionException(e);
             }
-        }, IO);
+        });
     }
 
-    /** Start one mutation, or return null if another screen already has one in flight. */
-    static Operation start(Context context, String action, String key, Uri archive) {
+    /** Called under Play's launcher slot and the profile lock, not as a second operation. */
+    static String prepareForPlay(File files, PlayerDataTree tree, LauncherWork.Operation<String> op)
+            throws IOException {
+        GameImport.deleteTree(files.toPath().resolve(".mod-upload"));
+        tree.syncMods(files);
+        op.phase("Preparing game files…", null);
+        System.loadLibrary("nv_android_settings");
+        return request(files.toString(), "prepare", "", 0);
+    }
+
+    static LauncherWork.Operation<Void> start(Context context, String action, String key, Uri archive) {
         Context app = context.getApplicationContext();
-        Operation op = new Operation(action);
-        if (!ACTIVE.compareAndSet(null, op)) return null;
-        CompletableFuture.supplyAsync(() -> {
+        String status;
+        switch (action) {
+            case "install": status = "Copying mod archive…"; break;
+            case "delete": status = "Deleting mod…"; break;
+            case "reorder": status = "Saving mod order…"; break;
+            default: status = "Saving mod settings…";
+        }
+        return LauncherWork.start(LauncherWork.Kind.MOD_CHANGE, status, op -> {
             File files = app.getFilesDir();
-            try {
-                try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                    return mutate(app, files, op, key, archive);
-                }
+            try (ProfileSession ignored = ProfileSession.open(files, false)) {
+                mutate(app, files, op, action, key, archive);
             } catch (SecurityException e) {
                 throw lostAccess(e);
-            } catch (IOException e) {
-                throw new CompletionException(e);
             }
-        }, IO).whenComplete((result, failure) -> {
-            // Neither UI may start a follow-up until the profile lock has been released.
-            ACTIVE.compareAndSet(op, null);
-            if (failure == null) op.future.complete(result);
-            else op.future.completeExceptionally(failure);
+            return null;
         });
-        return op;
     }
 
-    private static String mutate(Context app, File files, Operation op, String key, Uri archive) throws IOException {
-        switch (op.action) {
+    private static void mutate(Context app, File files, LauncherWork.Operation<Void> op,
+            String action, String key, Uri archive) throws IOException {
+        switch (action) {
             case "install":
+                if (archive == null) throw new IOException("The picker did not return an archive.");
                 System.loadLibrary("nv_android_settings");
                 install(app, files, archive, playerTree(app), op);
-                return "";
+                break;
             case "enable":
             case "disable":
-                playerTree(app).setFolderModEnabled(key, op.action.equals("enable"));
-                return "";
+                playerTree(app).setFolderModEnabled(key, action.equals("enable"));
+                break;
             case "reorder":
                 playerTree(app).reorderFolderMods(key.isEmpty()
                         ? Collections.emptyList() : Arrays.asList(key.split("\n", -1)));
-                return "";
+                break;
             case "delete":
                 playerTree(app).deleteFolderMod(key);
-                return "";
-            case "prepare":
-                GameImport.deleteTree(files.toPath().resolve(".mod-upload"));
-                playerTree(app).syncMods(files);
-                op.status = "Preparing game files…";
-                System.loadLibrary("nv_android_settings");
-                return request(files.toString(), op.action, "", 0);
+                break;
             default:
                 throw new IOException("Unknown mod action.");
         }
@@ -155,7 +130,8 @@ final class ModStore {
         return tree;
     }
 
-    private static void install(Context app, File files, Uri uri, PlayerDataTree tree, Operation op) throws IOException {
+    private static void install(Context app, File files, Uri uri, PlayerDataTree tree,
+            LauncherWork.Operation<Void> op) throws IOException {
         Uri mods = tree.prepareModsFolder(); // Verify the destination and reclaim abandoned uploads first.
         String name = "Mod";
         try (Cursor cursor = app.getContentResolver().query(uri,
@@ -177,10 +153,10 @@ final class ModStore {
                     out.write(buffer, 0, n);
                 }
             }
-            op.status = "Extracting mod archive…";
+            op.phase("Extracting mod archive…", null);
             String displayName = request(stage.toString(), "install", name, room(files));
             Files.delete(temp.toPath()); // Free the archive's space before the SAF copy.
-            op.status = "Saving mod to Player data…";
+            op.phase("Saving mod to Player data…", null);
             tree.publishMod(mods, stage.toPath().resolve("extracted"), displayName);
         } finally { GameImport.deleteTree(stage.toPath()); }
     }

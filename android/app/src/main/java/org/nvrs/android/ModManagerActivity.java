@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.concurrent.CompletionException;
 
 public final class ModManagerActivity extends Page {
     private static final int PICK_ARCHIVE = 1;
@@ -33,7 +32,7 @@ public final class ModManagerActivity extends Page {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     // Main-thread only. The operation has no Activity owner; only a resumed page receives UI updates.
     private static ModManagerActivity active;
-    private static ModStore.Operation observed;
+    private static LauncherWork.Operation<Void> observed;
     private static Outcome outcome;
 
     private static final class Outcome {
@@ -82,6 +81,7 @@ public final class ModManagerActivity extends Page {
     private Object openingMods;
     private Uri selectedTree;
     private ModStore.Listing displayed;
+    private LauncherWork.Operation<?> watchedWork;
     private int refreshId;
     private Object viewToken = new Object();
 
@@ -92,6 +92,7 @@ public final class ModManagerActivity extends Page {
     private final int[] rowsLocation = new int[2], scrollLocation = new int[2];
     private final Runnable autoScroll = this::scrollDrag;
     private final Runnable pollOperation = this::showOperationPhase;
+    private final Runnable workListener = this::onWorkChanged;
 
     @Override Tab activeTab() { return Tab.MODS; }
 
@@ -112,8 +113,10 @@ public final class ModManagerActivity extends Page {
         add.setContentDescription("Add mod (ZIP or 7z)");
         openMods = rowButton(tools, "Open in Files", this::openModsFolder);
         openMods.setContentDescription("Open mods folder in Files");
-        choosePlayerData = button("Choose Player data folder", () -> startActivity(
-                new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true)));
+        choosePlayerData = button("Choose Player data folder", () -> {
+            if (LauncherWork.active() == null) startActivity(new Intent(this, SettingsActivity.class)
+                    .putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true));
+        });
         choosePlayerData.setVisibility(View.GONE);
         status = statusLabel();
         status.setMinLines(1);
@@ -130,14 +133,17 @@ public final class ModManagerActivity extends Page {
     @Override protected void onResume() {
         super.onResume();
         active = this;
-        ModStore.Operation op = ModStore.activeOperation();
-        if (op == null) op = observed;
-        if (op == null) refresh();
-        else watchBusy(op);
+        LauncherWork.addListener(workListener);
+        LauncherWork.Operation<?> work = LauncherWork.active();
+        if (work != null) watchWork(work);
+        else if (observed != null) { ready = false; updateControls(); }
+        else refresh();
     }
 
     @Override protected void onPause() {
         if (active == this) active = null;
+        LauncherWork.removeListener(workListener);
+        watchedWork = null;
         openingMods = null;
         MAIN.removeCallbacks(pollOperation);
         refreshId++;
@@ -148,8 +154,8 @@ public final class ModManagerActivity extends Page {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK_ARCHIVE && result == RESULT_OK && data != null && data.getData() != null) {
-            change("install", "", data.getData(), false);
+        if (request == PICK_ARCHIVE && result == RESULT_OK) {
+            change("install", "", data == null ? null : data.getData(), false);
         }
     }
 
@@ -193,7 +199,7 @@ public final class ModManagerActivity extends Page {
     }
 
     private void updateControls() {
-        boolean busy = observed != null || ModStore.activeOperation() != null;
+        boolean busy = observed != null || LauncherWork.active() != null;
         boolean editable = ready && !busy;
         add.setEnabled(editable && selectedTree != null);
         openMods.setEnabled(!busy && openingMods == null && selectedTree != null);
@@ -207,24 +213,30 @@ public final class ModManagerActivity extends Page {
     }
 
     private boolean canEdit() {
-        return active == this && ready && observed == null && ModStore.activeOperation() == null && dragged == null;
+        return active == this && ready && observed == null && LauncherWork.active() == null && dragged == null;
     }
 
     private void openModsFolder() {
         Uri tree = selectedTree;
         if (active != this || !openMods.isEnabled() || tree == null) return;
         // Browsing is useful even if the listing failed (e.g. a bad mod order file).
+        LauncherWork.Operation<Uri> op = ModStore.modsFolder(this, tree);
+        if (op == null) {
+            onWorkChanged();
+            return;
+        }
         Object request = openingMods = new Object();
-        updateControls();
-        ModStore.modsFolder(this, tree).whenComplete((folder, failure) -> MAIN.post(() -> {
+        watchWork(op);
+        op.future.whenComplete((folder, failure) -> {
+            if (failure != null) outcome = new Outcome(LauncherWork.message(failure), true);
             if (active != this || isFinishing() || isDestroyed() || openingMods != request) return;
             openingMods = null;
             updateControls();
-            if (!tree.equals(selectedTree)) return;
-            if (failure != null) showMessage(message(failure), true);
-            else if (!FolderPicker.openInFiles(this, folder, BROWSE_MODS))
-                showMessage("Open this location with your file manager.", true);
-        }));
+            if (failure == null && tree.equals(selectedTree)
+                    && !FolderPicker.openInFiles(this, folder, BROWSE_MODS)) {
+                outcome = new Outcome("Open this location with your file manager.", true);
+            }
+        });
     }
 
     private static String successMessage(String action) {
@@ -237,57 +249,67 @@ public final class ModManagerActivity extends Page {
     }
 
     private void change(String action, String key, Uri archive, boolean optimistic) {
-        ModStore.Operation op = ModStore.start(this, action, key, archive);
+        LauncherWork.Operation<Void> op = ModStore.start(this, action, key, archive);
         if (op == null) {
-            // A picker can return while another screen's operation is starting.
-            if ("install".equals(action)) outcome = new Outcome("Mods are busy. Choose the archive again when they finish.", true);
-            op = ModStore.activeOperation();
-            if (op == null) refresh();
-            else watchBusy(op);
-            return;
+            // Picker results can arrive after another screen acquired the launcher slot.
+            if ("install".equals(action)) outcome = new Outcome(
+                    "Another operation is in progress. Choose the archive again when it finishes.", true);
+        } else {
+            outcome = null;
+            observe(op, action, optimistic ? viewToken : null);
         }
-        outcome = null;
-        observe(op, optimistic ? viewToken : null);
-        watchBusy(op);
+        onWorkChanged();
     }
 
-    private void watchBusy(ModStore.Operation op) {
-        refreshId++; // Ignore a list result from before the operation.
-        ready = false;
-        readPlayerDataLocation();
-        if (displayed == null || !Objects.equals(displayed.tree, selectedTree)) {
-            // Show cached rows while the worker is busy.
-            renderMods(ModStore.cachedList(selectedTree));
+    private void onWorkChanged() {
+        if (active != this || isFinishing() || isDestroyed()) return;
+        LauncherWork.Operation<?> work = LauncherWork.active();
+        if (work != null) watchWork(work);
+        else if (watchedWork != null && observed == null) refresh();
+        else updateControls();
+    }
+
+    private void watchWork(LauncherWork.Operation<?> work) {
+        if (watchedWork != work) {
+            watchedWork = work;
+            refreshId++; // Ignore a list result from before the operation.
+            ready = false;
+            finishDrag(false);
+            readPlayerDataLocation();
+            if (displayed == null || !Objects.equals(displayed.tree, selectedTree)) {
+                renderMods(ModStore.cachedList(selectedTree));
+            }
+            updateControls();
         }
-        observe(op, null);
-        updateControls();
-        if (active == this) showOperationPhase();
+        showOperationPhase();
     }
 
     private void showOperationPhase() {
         MAIN.removeCallbacks(pollOperation);
-        if (active != this || observed == null) return;
-        showMessage(observed.status, false);
-        if (ModStore.activeOperation() != null) MAIN.postDelayed(pollOperation, 200);
+        LauncherWork.Operation<?> work = LauncherWork.active();
+        if (active != this || work == null) return;
+        GameImport.Progress progress = work.progress;
+        showMessage(progress == null ? work.status : GameImport.syncStatus(progress.totalBytes), false);
+        if (progress != null) MAIN.postDelayed(pollOperation, 200);
     }
 
-    private static void observe(ModStore.Operation op, Object origin) {
-        if (observed == op) return;
+    private static void observe(LauncherWork.Operation<Void> op, String action, Object origin) {
         observed = op;
-        op.future.whenComplete((unused, failure) -> MAIN.post(() -> {
+        op.future.whenComplete((unused, failure) -> {
             if (observed != op) return;
             observed = null;
-            String success = successMessage(op.action);
-            if (failure != null) outcome = new Outcome(message(failure), true);
-            else if (outcome == null && !"prepare".equals(op.action)) outcome = new Outcome(success, false);
+            String success = successMessage(action);
+            if (failure != null) outcome = new Outcome(LauncherWork.message(failure), true);
+            else if (outcome == null) outcome = new Outcome(success, false);
             ModManagerActivity page = active;
             if (page == null || page.isFinishing() || page.isDestroyed()) return;
             MAIN.removeCallbacks(page.pollOperation);
-            ModStore.Operation next = ModStore.activeOperation();
+            LauncherWork.Operation<?> next = LauncherWork.active();
             if (next != null) {
-                page.watchBusy(next);
-            } else if (failure == null && origin == page.viewToken) {
+                page.watchWork(next);
+            } else if (failure == null && origin == page.viewToken && !outcome.error) {
                 // Keep the optimistic rows and their current focus/scroll position.
+                page.watchedWork = null;
                 page.ready = true;
                 page.updateControls();
                 page.showMessage(success, false);
@@ -295,7 +317,7 @@ public final class ModManagerActivity extends Page {
             } else {
                 page.refresh();
             }
-        }));
+        });
     }
 
     private void readPlayerDataLocation() {
@@ -309,6 +331,7 @@ public final class ModManagerActivity extends Page {
     }
 
     private void refresh() {
+        watchedWork = null;
         ready = false;
         viewToken = new Object();
         int id = ++refreshId;
@@ -319,11 +342,12 @@ public final class ModManagerActivity extends Page {
         else showMessage("Reading installed mods…", false);
         ModStore.list(this).whenComplete((list, error) -> MAIN.post(() -> {
             if (active != this || isDestroyed() || isFinishing() || id != refreshId) return;
-            ModStore.Operation op = ModStore.activeOperation();
-            if (op != null) {
-                watchBusy(op);
+            LauncherWork.Operation<?> work = LauncherWork.active();
+            if (work != null) {
+                watchWork(work);
                 return;
             }
+            if (observed != null) return;
             readPlayerDataLocation();
             if (list != null && !Objects.equals(list.tree, selectedTree)) {
                 refresh();
@@ -332,7 +356,7 @@ public final class ModManagerActivity extends Page {
             renderMods(list);
             ready = true;
             updateControls();
-            if (error != null) showMessage(message(error), true);
+            if (error != null) showMessage(LauncherWork.message(error), true);
             else if (outcome != null) showMessage(outcome.text, outcome.error);
             else if (selectedTree == null) showMessage("Choose a Player data folder to add mods.", false);
             else showMessage(folderMods.isEmpty() ? "No mods yet." : "", false);
@@ -572,10 +596,5 @@ public final class ModManagerActivity extends Page {
         mod.row.setTranslationZ(0);
         mod.updateAppearance();
         if (commit) moveMod(mod, to);
-    }
-
-    static String message(Throwable error) {
-        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
-        return error.getLocalizedMessage() == null ? error.toString() : error.getLocalizedMessage();
     }
 }

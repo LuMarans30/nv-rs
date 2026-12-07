@@ -14,6 +14,7 @@ import java.io.IOException;
 final class GameFolder {
     private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     private static final int WRITE = Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    static final LauncherWork.Results<Void> CHOICES = new LauncherWork.Results<>();
 
     private static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("game-folder", Context.MODE_PRIVATE);
@@ -56,7 +57,16 @@ final class GameFolder {
         return grant != null && grant.isReadPermission();
     }
 
-    static synchronized void choose(Context context, Uri tree, int flags) throws IOException {
+    static LauncherWork.Operation<Void> chooseAsync(Context context, Uri tree, int flags) {
+        Context app = context.getApplicationContext();
+        return CHOICES.keep(LauncherWork.start(LauncherWork.Kind.GAME_CHOOSE, "Saving game folder…", op -> {
+            if (tree == null) throw new IOException("The picker did not return a folder.");
+            choose(app, tree, flags);
+            return null;
+        }));
+    }
+
+    private static synchronized void choose(Context context, Uri tree, int flags) throws IOException {
         if ((flags & READ) == 0) throw new IOException("The picker did not grant read access to that folder.");
         ContentResolver resolver = context.getContentResolver();
         String hint = new GameDocumentTree(resolver, tree).pathHint();

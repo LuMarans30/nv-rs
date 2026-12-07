@@ -20,7 +20,7 @@ import android.widget.*;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.Objects;
 import java.util.concurrent.CompletionException;
 
 public final class SettingsActivity extends Page {
@@ -32,10 +32,11 @@ public final class SettingsActivity extends Page {
     private Switch fps;
     private EditText limit;
     private Button save;
-    private TextView status;
+    private TextView status, workStatus;
     private Profile.Values loaded;
+    private Uri displayTree;
     private boolean fpsEdited, limitEdited, syncingDisplay;
-    private boolean refreshingDisplay, savingDisplay;
+    private boolean resumed, refreshingDisplay, displayNeedsReload = true;
     private int displayRead;
     private static final int PICK_DRIVER = 8;
     private static final int PICK_GAME = 10;
@@ -43,9 +44,9 @@ public final class SettingsActivity extends Page {
     private static final int BROWSE_PLAYER_DATA = 12;
     private static final int BROWSE_GAME = 13;
     static final String CHOOSE_PLAYER_DATA = "choosePlayerData";
-    private static CompletableFuture<DriverStore.Package> importing;
     private final Handler importUpdates = new Handler(Looper.getMainLooper());
     private final Runnable updateImport = this::updateGameImport;
+    private final Runnable workListener = this::refreshUi;
     private GameImportService.Job shownImportResult;
     private DriverStore drivers;
     private TextView currentGameFolder, gameFolderHint, importStatus, driverSummary, driverStatus;
@@ -53,12 +54,13 @@ public final class SettingsActivity extends Page {
     private Button chooseGame, openGame, importDriver, selectDriver, debugDriver, removeDriver;
     private TextView playerLocation, playerStatus;
     private Button choosePlayer, openPlayer;
-    private boolean playerBusy;
+    private boolean rejectedGamePicker;
 
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
         page("Settings");
+        workStatus = statusLabel();
         gameSection();
         playerDataSection();
         displaySection(state);
@@ -81,7 +83,6 @@ public final class SettingsActivity extends Page {
         importStatus = statusLabel();
         importStatus.setPadding(0, dp(8), 0, 0);
         importProgress = new ImportProgress();
-        refreshGameImport();
     }
 
     private void playerDataSection() {
@@ -97,15 +98,13 @@ public final class SettingsActivity extends Page {
         openPlayer.setContentDescription("Open player data folder");
         playerStatus = statusLabel();
         playerStatus.setPadding(0, dp(8), 0, 0);
-        refreshPlayerData();
     }
 
-    private void refreshPlayerData() {
-        PlayerData.Location location = PlayerData.location(this);
+    private void refreshPlayerData(PlayerData.Location location, boolean busy) {
         playerLocation.setText("Current location: " + location.label);
-        choosePlayer.setEnabled(!playerBusy);
+        choosePlayer.setEnabled(!busy);
         openPlayer.setVisibility(location.tree == null ? View.GONE : View.VISIBLE);
-        openPlayer.setEnabled(!playerBusy);
+        openPlayer.setEnabled(!busy);
     }
 
     private void playerMessage(String message, boolean error) {
@@ -118,12 +117,10 @@ public final class SettingsActivity extends Page {
         showStatus(driverStatus, message);
     }
 
-    private static String errorMessage(Throwable error) {
-        String message = error.getMessage();
-        return message == null || message.isEmpty() ? error.toString() : message;
-    }
+    private static final String BUSY = "Another operation is in progress. Try again when it finishes.";
 
     private void pickPlayerData() {
+        if (LauncherWork.active() != null) return;
         try {
             startActivityForResult(PlayerData.picker(PlayerData.location(this).tree), PICK_PLAYER_DATA);
         } catch (ActivityNotFoundException e) {
@@ -132,24 +129,10 @@ public final class SettingsActivity extends Page {
     }
 
     private void openPlayerData() {
+        if (LauncherWork.active() != null) return;
         Uri tree = PlayerData.location(this).tree;
         if (tree != null && !FolderPicker.openInFiles(this, FolderPicker.rootDocument(tree), BROWSE_PLAYER_DATA))
             playerMessage("Open this location with your file manager.", true);
-    }
-
-    private void playerOperation(String message) {
-        playerBusy = true;
-        refreshPlayerData();
-        updateDisplayControls();
-        playerMessage(message, false);
-    }
-
-    private void playerFinished(String success, String error) {
-        playerBusy = false;
-        refreshPlayerData();
-        playerMessage(error == null ? success : error, error != null);
-        if (error == null) loaded = null;
-        loadDisplay();
     }
 
     private void displaySection(Bundle state) {
@@ -222,14 +205,15 @@ public final class SettingsActivity extends Page {
             }
         });
 
-        loaded = Profile.cached(PlayerData.location(this).tree);
+        displayTree = PlayerData.location(this).tree;
+        loaded = Profile.cached(displayTree);
         fpsEdited = state != null && state.containsKey("fps");
         limitEdited = state != null && state.containsKey("limit");
         boolean initialFps = loaded != null && loaded.fps;
         String initialLimit = loaded == null ? "" : Long.toString(loaded.limit);
         syncDisplay(fpsEdited ? state.getBoolean("fps") : initialFps,
                 limitEdited ? state.getString("limit", "") : initialLimit);
-        loadDisplay();
+        updateDisplayControls();
     }
 
     private static void onTextChanged(EditText input, Runnable changed) {
@@ -241,6 +225,7 @@ public final class SettingsActivity extends Page {
     }
 
     private void pickGame() {
+        if (LauncherWork.active() != null) return;
         try {
             startActivityForResult(GameFolder.picker(this), PICK_GAME);
         } catch (ActivityNotFoundException e) {
@@ -249,6 +234,7 @@ public final class SettingsActivity extends Page {
     }
 
     private void openGameFolder() {
+        if (LauncherWork.active() != null) return;
         Uri tree = GameFolder.selected(this);
         if (!GameFolder.canRead(this, tree)) {
             refreshGameImport();
@@ -264,7 +250,7 @@ public final class SettingsActivity extends Page {
         boolean synced = installed != null && selected != null && GameFolder.wasSynced(this, selected);
         String folder = selected == null || synced ? installed : GameFolder.label(this);
         currentGameFolder.setText("Current game folder: " + (folder == null ? "None" : folder));
-        boolean idle = GameImportService.activeJob() == null;
+        boolean idle = LauncherWork.active() == null;
         chooseGame.setEnabled(idle);
         openGame.setVisibility(readable ? View.VISIBLE : View.GONE);
         openGame.setEnabled(idle && readable);
@@ -290,12 +276,10 @@ public final class SettingsActivity extends Page {
     private void updateGameImport() {
         importUpdates.removeCallbacks(updateImport);
         GameImportService.Job job = GameImportService.lastJob();
-        if (job == null || shownImportResult == job)
-            return;
+        if (job == null || shownImportResult == job || job.future.isDone()) importProgress.show(null);
+        if (job == null || shownImportResult == job) return;
         if (job.future.isDone()) {
             shownImportResult = job;
-            importProgress.show(null);
-            refreshGameImport();
             if (!job.tree.equals(GameFolder.selected(this))) return;
             try {
                 setGameStatus(job.future.join() ? "Game files are up to date."
@@ -321,9 +305,14 @@ public final class SettingsActivity extends Page {
         refreshingDisplay = true;
         updateDisplayControls();
         displayError(null);
-        Profile.request(this, -1, -1, (values, error) -> {
-            if (read != displayRead || playerBusy) return;
+        Profile.load(this, (values, error) -> {
+            if (!resumed || read != displayRead) return;
             refreshingDisplay = false;
+            if (LauncherWork.active() != null || (values != null && !Objects.equals(values.tree, displayTree))) {
+                displayNeedsReload = true;
+                refreshUi();
+                return;
+            }
             if (error == null) {
                 show(values);
             } else {
@@ -348,6 +337,7 @@ public final class SettingsActivity extends Page {
         LinearLayout driverPrimary = buttonRow();
         selectDriver = rowButton(driverPrimary, "Choose driver", this::chooseDriver);
         importDriver = rowButton(driverPrimary, "Import ZIP", () -> {
+            if (LauncherWork.active() != null) return;
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
                             new String[] { "application/zip", "application/x-zip-compressed",
@@ -366,122 +356,129 @@ public final class SettingsActivity extends Page {
         removeDriver.setContentDescription("Remove selected driver package");
         driverStatus = statusLabel();
         driverStatus.setPadding(0, dp(8), 0, 0);
-        refreshDrivers();
-        if (importing != null)
-            watchImport(importing);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refreshPlayerData();
-        refreshGameImport();
-        updateGameImport();
-        if (driverSummary != null)
-            refreshDrivers();
+        resumed = true;
+        displayNeedsReload = true;
+        LauncherWork.addListener(workListener);
+        refreshUi();
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
+        LauncherWork.removeListener(workListener);
         importUpdates.removeCallbacks(updateImport);
+        displayRead++;
+        displayNeedsReload |= refreshingDisplay;
+        refreshingDisplay = false;
         super.onPause();
     }
 
-    private void refreshDrivers() {
-        driverSummary.setText(drivers.summary());
-        boolean idle = importing == null;
+    private void refreshUi() {
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        LauncherWork.Operation<?> active = LauncherWork.active();
+        boolean busy = active != null;
+        showStatus(workStatus, busy ? active.status : "");
+        PlayerData.Location location = PlayerData.location(this);
+        refreshPlayerData(location, busy);
+        refreshGameImport();
+        updateGameImport();
+
+        LauncherWork.Operation<Void> player = PlayerData.CHOICES.take();
+        if (player != null) player.future.whenComplete((unused, failure) -> {
+            playerMessage(failure == null ? "Player data folder is ready." : LauncherWork.message(failure), failure != null);
+            if (failure == null) displayNeedsReload = true;
+        });
+        LauncherWork.Operation<Void> game = GameFolder.CHOICES.take();
+        if (game != null) game.future.whenComplete((unused, failure) ->
+                setGameStatus(failure == null ? "" : LauncherWork.message(failure), failure != null));
+        if (!busy && rejectedGamePicker) {
+            rejectedGamePicker = false;
+            setGameStatus(BUSY, true);
+        }
+
+        if (!Objects.equals(displayTree, location.tree)) {
+            displayTree = location.tree;
+            loaded = null;
+            displayNeedsReload = true;
+        }
+        LauncherWork.Operation<Profile.Values> saved = Profile.SAVES.take();
+        if (saved != null) saved.future.whenComplete((values, failure) -> {
+            if (failure != null) displayError(LauncherWork.message(failure));
+            else if (Objects.equals(displayTree, values.tree)) {
+                fpsEdited = limitEdited = false;
+                show(values);
+                displayNeedsReload = false;
+                Toast.makeText(this, "Display settings saved", Toast.LENGTH_SHORT).show();
+            }
+        });
+        if (!busy && displayNeedsReload && !refreshingDisplay) {
+            displayNeedsReload = false;
+            loadDisplay();
+        }
+        updateDisplayControls();
+
+        if (driverSummary != null) {
+            refreshDrivers(busy);
+            LauncherWork.Operation<String> driver = DriverStore.CHANGES.take();
+            if (driver != null) driver.future.whenComplete((message, failure) ->
+                    driverMessage(failure == null ? message : LauncherWork.message(failure), failure != null));
+        }
+    }
+
+    private void refreshDrivers(boolean busy) {
         boolean hasSelection = false;
-        try {
-            hasSelection = drivers.selected() != null;
-        } catch (IOException ignored) {
-            /* Choose Stock to replace an unreadable selection. */ }
-        importDriver.setEnabled(idle);
-        selectDriver.setEnabled(idle);
-        debugDriver.setEnabled(idle && hasSelection);
-        removeDriver.setEnabled(idle && hasSelection);
+        if (!busy) {
+            driverSummary.setText(drivers.summary());
+            try {
+                hasSelection = drivers.selected() != null;
+            } catch (IOException ignored) {
+                // Choose Stock to replace an unreadable selection.
+            }
+        }
+        importDriver.setEnabled(!busy);
+        selectDriver.setEnabled(!busy);
+        debugDriver.setEnabled(!busy && hasSelection);
+        removeDriver.setEnabled(!busy && hasSelection);
     }
 
     private void chooseDriver() {
+        if (LauncherWork.active() != null) return;
         List<DriverStore.Package> packages = drivers.installed();
         String[] names = new String[packages.size() + 1];
         names[0] = "Stock (system Vulkan)";
         for (int i = 0; i < packages.size(); i++)
             names[i + 1] = packages.get(i).title();
         showChoices(this, "GPU driver for the next launch", names, (dialog, index) -> {
-            try {
-                drivers.select(index == 0 ? null : packages.get(index - 1));
-                driverMessage("Driver selection saved.", false);
-            } catch (IOException e) {
-                driverMessage(errorMessage(e), true);
-            }
-            refreshDrivers();
+            if (drivers.selectAsync(index == 0 ? null : packages.get(index - 1)) == null) driverMessage(BUSY, true);
+            refreshUi();
         });
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (result != RESULT_OK) return;
+        Uri uri = data == null ? null : data.getData();
+        int flags = data == null ? 0 : data.getFlags();
         if (request == PICK_PLAYER_DATA) {
-            if (result == RESULT_OK && data != null && data.getData() != null) {
-                playerOperation("Checking the selected folder…");
-                PlayerData.choose(this, data.getData(), data.getFlags(),
-                        error -> playerFinished("Player data folder is ready.", error));
-            }
+            if (PlayerData.choose(this, uri, flags) == null) playerMessage(BUSY, true);
+        } else if (request == PICK_GAME) {
+            rejectedGamePicker = GameFolder.chooseAsync(this, uri, flags) == null;
+        } else if (request == PICK_DRIVER && driverSummary != null) {
+            if (drivers.installAsync(uri) == null) driverMessage(BUSY, true);
+        } else {
             return;
         }
-        if (request == PICK_GAME) {
-            if (result != RESULT_OK || GameImportService.activeJob() != null)
-                return;
-            Uri uri = data == null ? null : data.getData();
-            if (uri == null) {
-                setGameStatus("The picker did not return a folder.", true);
-                return;
-            }
-            try {
-                GameFolder.choose(this, uri, data.getFlags());
-                setGameStatus("", false);
-            } catch (IOException e) {
-                setGameStatus(errorMessage(e), true);
-            }
-            refreshGameImport();
-            return;
-        }
-        if (request != PICK_DRIVER || result != RESULT_OK || data == null || data.getData() == null
-                || driverSummary == null || importing != null)
-            return;
-        Uri uri = data.getData();
-        DriverStore store = drivers;
-        importing = CompletableFuture.supplyAsync(() -> {
-            try {
-                return store.install(uri);
-            } catch (IOException e) {
-                throw new CompletionException(e);
-            }
-        });
-        watchImport(importing);
-    }
-
-    private void watchImport(CompletableFuture<DriverStore.Package> job) {
-        driverMessage("Checking driver package...", false);
-        refreshDrivers();
-        job.whenComplete((driver, error) -> runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed())
-                return;
-            if (importing == job)
-                importing = null;
-            if (importing != null)
-                return;
-            if (error == null) {
-                driverMessage("Imported " + driver.title() + ". Use Choose driver to enable it.", false);
-            } else {
-                Throwable cause = error.getCause() == null ? error : error.getCause();
-                driverMessage("Import failed: " + errorMessage(cause), true);
-            }
-            refreshDrivers();
-        }));
+        refreshUi();
     }
 
     private void editDebug() {
+        if (LauncherWork.active() != null) return;
         try {
             DriverStore.Package driver = drivers.selected();
             if (driver == null)
@@ -507,20 +504,23 @@ public final class SettingsActivity extends Page {
                     .setMessage("Comma-separated Turnip flags for this driver (blank = default).")
                     .setView(wrap).setNegativeButton("Cancel", null).setPositiveButton("Save", null));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                try {
-                    drivers.debug(driver, flags.getText().toString().trim());
-                    driverMessage("Turnip flags saved for the next launch.", false);
+                String value = flags.getText().toString().trim();
+                if (!DriverStore.validDebug(value)) {
+                    showStatus(dialogError, "Use comma-separated TU_DEBUG flags (or leave it blank)");
+                } else if (drivers.debugAsync(driver, value) == null) {
+                    showStatus(dialogError, BUSY);
+                } else {
                     dialog.dismiss();
-                } catch (IOException e) {
-                    showStatus(dialogError, errorMessage(e));
+                    refreshUi();
                 }
             });
         } catch (IOException e) {
-            driverMessage(errorMessage(e), true);
+            driverMessage(LauncherWork.message(e), true);
         }
     }
 
     private void removeDriver() {
+        if (LauncherWork.active() != null) return;
         try {
             DriverStore.Package driver = drivers.selected();
             if (driver == null)
@@ -528,21 +528,16 @@ public final class SettingsActivity extends Page {
             showDialog(this, dialogBuilder(this, "Remove " + driver.name + "?")
                     .setMessage("The next launch uses stock Vulkan.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove", (dialog, which) -> {
-                        try {
-                            drivers.remove(driver);
-                            driverMessage("Driver package removed.", false);
-                        } catch (IOException e) {
-                            driverMessage(errorMessage(e), true);
-                        }
-                        refreshDrivers();
+                        if (drivers.removeAsync(driver) == null) driverMessage(BUSY, true);
+                        refreshUi();
                     }));
         } catch (IOException e) {
-            driverMessage(errorMessage(e), true);
+            driverMessage(LauncherWork.message(e), true);
         }
     }
 
     private void save() {
-        if (!save.isEnabled() || loaded == null) return;
+        if (!save.isEnabled() || loaded == null || LauncherWork.active() != null) return;
         long n;
         try {
             n = Long.parseLong(limit.getText().toString().trim());
@@ -555,20 +550,9 @@ public final class SettingsActivity extends Page {
             return;
         }
         int changeFps = fps.isChecked() == loaded.fps ? -1 : (fps.isChecked() ? 1 : 0);
-        savingDisplay = true;
-        updateDisplayControls();
         displayError(null);
-        Profile.request(this, changeFps, n == loaded.limit ? -1 : n, (values, error) -> {
-            savingDisplay = false;
-            if (error != null) {
-                displayError(error);
-            } else {
-                fpsEdited = limitEdited = false;
-                show(values);
-                Toast.makeText(this, "Display settings saved", Toast.LENGTH_SHORT).show();
-            }
-            updateDisplayControls();
-        });
+        if (Profile.save(this, loaded.tree, changeFps, n == loaded.limit ? -1 : n) == null) displayError(BUSY);
+        refreshUi();
     }
 
     private void displayError(String error) {
@@ -592,7 +576,7 @@ public final class SettingsActivity extends Page {
     }
 
     private void updateDisplayControls() {
-        boolean editable = loaded != null && !playerBusy && !savingDisplay;
+        boolean editable = loaded != null && loaded.tree != null && LauncherWork.active() == null;
         fps.setEnabled(editable);
         limit.setEnabled(editable);
         // Cached settings are safe to show immediately, but don't save against a stale baseline.

@@ -1,32 +1,29 @@
 package org.nvrs.android;
 
 import android.app.Activity;
+import android.content.Context;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.IOException;
 import java.util.Objects;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /** Read or edit the actual game profile on a single IO thread, never SharedPreferences. */
 final class Profile {
-    private static final ExecutorService io = Executors.newSingleThreadExecutor();
-    // Main-thread snapshot for the first frame; Fallout.ini is still the source of truth.
-    private static Values cached;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final LauncherWork.Results<Values> SAVES = new LauncherWork.Results<>();
+    // Snapshot for the first frame; Fallout.ini is still the source of truth.
+    private static volatile Values cached;
 
     static Values cached(Uri tree) {
-        return cached != null && Objects.equals(cached.tree, tree) ? cached : null;
+        Values values = cached;
+        return values != null && Objects.equals(values.tree, tree) ? values : null;
     }
+
+    static void clearCache() { cached = null; }
 
     private static native String update(String files, PlayerDataTree tree, int showFps, long limit) throws IOException;
-
-    private static Values update(Activity activity, int fps, long limit) throws IOException {
-        String path = activity.getFilesDir().getAbsolutePath();
-        if (fps == -1 && limit == -1) return updateValues(path, PlayerData.open(activity), fps, limit);
-        try (ProfileSession ignored = ProfileSession.open(activity.getFilesDir(), false)) {
-            return updateValues(path, PlayerData.prepareLocked(activity), fps, limit);
-        }
-    }
 
     private static Values updateValues(String path, PlayerDataTree tree, int fps, long limit) throws IOException {
         return new Values(tree == null ? null : tree.treeUri(), update(path, tree, fps, limit));
@@ -45,23 +42,45 @@ final class Profile {
         }
     }
 
-    // -1 means leave that key alone. With both -1, the profile is read-only.
-    static void request(Activity activity, int fps, long limit, Result result) {
-        io.execute(() -> {
+    static void load(Activity activity, Result result) {
+        Context app = activity.getApplicationContext();
+        LauncherWork.reader().execute(() -> {
             Values values = null;
             String error = null;
             try {
                 System.loadLibrary("nv_android_settings");
-                values = update(activity, fps, limit);
+                values = updateValues(app.getFilesDir().getAbsolutePath(), PlayerData.open(app), -1, -1);
+                cached = values;
             } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
-                error = e.toString();
+                error = LauncherWork.message(e);
             }
-            final Values answer = values;
-            final String message = error;
-            activity.runOnUiThread(() -> {
-                if (answer != null) cached = answer;
+            Values answer = values;
+            String message = error;
+            MAIN.post(() -> {
                 if (!activity.isFinishing() && !activity.isDestroyed()) result.done(answer, message);
             });
         });
+    }
+
+    // -1 leaves a key alone. Check the baseline's tree again under the profile lock.
+    static LauncherWork.Operation<Values> save(Context context, Uri expectedTree, int fps, long limit) {
+        Context app = context.getApplicationContext();
+        return SAVES.keep(LauncherWork.start(LauncherWork.Kind.DISPLAY_SAVE, "Saving display settings…", op -> {
+            System.loadLibrary("nv_android_settings");
+            Values values;
+            try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
+                PlayerDataTree tree = PlayerData.open(app);
+                if (tree == null || !tree.treeUri().equals(expectedTree)) {
+                    throw new IOException("The Player data folder changed. Reload the display settings and try again.");
+                }
+                if (fps != -1 || limit != -1) {
+                    tree.checkWritable();
+                    tree.ensureProfileDirectories();
+                }
+                values = updateValues(app.getFilesDir().getAbsolutePath(), tree, fps, limit);
+            }
+            cached = values;
+            return values;
+        }));
     }
 }
