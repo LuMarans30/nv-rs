@@ -80,6 +80,10 @@ In your Player data folder, put TTW's `FalloutCustom.ini` inside `nv-rs mod file
 SCharGenQuest=001FFFF8
 ; Skip the default New Vegas intro
 SIntroMovie=
+
+[BackgroundLoad]
+; Enable background loading of lip-sync files, as TTW expects
+bBackgroundLoadLipFiles=1
 ```
 
 ## Reporting a problem
