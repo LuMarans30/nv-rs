@@ -9,7 +9,7 @@ To update, download and install the newer preview APK without uninstalling nv-rs
 | Folder | Example | How nv-rs uses it |
 | --- | --- | --- |
 | Game installation | `Download/Fallout New Vegas/` | Copies the game into app-private storage. The source stays untouched. |
-| Player data | `Documents/nv-rs/` | Reads and writes saves and settings **directly here**. This folder survives uninstall. |
+| Player data | `Documents/nv-rs/` | Stores saves and settings directly, plus the source folders for mods. This folder survives uninstall. |
 
 1. Install the APK and open **nv-rs -> Settings -> Game files -> Choose folder**. In the system picker, choose the installation folder containing `FalloutNV.exe`, `Fallout_default.ini`, and `Data/`. Confirm "Use this folder", then tap **Sync folder**. The first sync copies the whole `Data/` tree, the EXE, the default INI, and `high.ini` if present.
 2. Let the import finish. You can leave Settings or switch apps and return to "Game files" to view progress. The first import needs enough free internal storage for the entire copy.
@@ -25,6 +25,16 @@ Sync skips reading files whose size and modification time still match the last s
 New Vegas uses `.esm` and `.esp` modification times to determine plugin load order. Sync preserves those times when the folder provider reports them; otherwise, an updated plugin keeps its installed timestamp.
 
 You need free internal storage for the new and changed files while the old copy is still in place, not for a second copy of the whole installation.
+
+## Local mods
+
+Use **Settings -> Player data -> Open in Files** and put one folder per mod in `mods/`. This folder is created when you choose your Player data folder. For example, `mods/My Mod/MyMod.esp` and `mods/My Mod/Data/MyMod.esp` are both supported. If there's a `Data/` folder inside a mod, only its contents are used. You can also tap **Add mod** in **Mod Manager** to unpack a local ZIP or 7z into `mods/`. Archives that need an installer with choices or scripts aren't supported.
+
+Tap **Sync mods** to sync enabled mods into app-private storage, or let **Play** sync automatically. Finish copying files in Files first. Sync leaves the source mods and the base game untouched and cleans up abandoned staging files.
+
+Drag a mod's handle (or tap its name for move actions) to set file priority. Lower enabled mods override matching files above them. This order is saved in `mods/.nv-rs-order`; new folders appear at the end in alphabetical order.
+
+Plugin load order uses file modification times, not the order in Mod Manager. **Add mod** doesn't preserve archive timestamps. If a mod needs specific plugin timestamps, extract it with a tool that preserves them and put the extracted folder in `mods/`.
 
 ## Controls and drivers
 
@@ -47,12 +57,13 @@ To disable the gesture, set `bAllowConsole=0` under `[Interface]` in your player
 
 ## Player data
 
-Use **Settings -> Player data -> Open in Files** to find your profile.
+Use **Settings -> Player data -> Open in Files** to find your profile. Choosing a Player data folder creates `Saves/`, `mods/`, and `nv-rs mod files/` if they don't already exist. The launcher also creates any missing folders in the saved location when you open the app.
 
 - **`Documents/nv-rs/`** (or the player data folder you chose)
   - **`Saves/`:** `.fos` saves and matching `.nvse` companion files
   - **`Fallout.ini`:** main game configuration
   - **`FalloutPrefs.ini`:** display and user preferences
+  - **`mods/`:** contains mod folders
   - **`nv-rs mod files/`:** files written by mods during play, such as settings. Not a mod installation folder.
 
 ## Tale of Two Wastelands (TTW)
@@ -60,7 +71,7 @@ Use **Settings -> Player data -> Open in Files** to find your profile.
 > [!WARNING]
 > Tale of Two Wastelands support is experimental.
 
-The app doesn't have a built-in mod manager yet. Copy the installed TTW files directly into your Fallout: New Vegas `Data/` folder before importing the game into nv-rs. If you've already imported the game, sync the game folder after copying the files.
+The Mod Manager doesn't run the TTW installer. Copy the installed TTW mod folder into the `mods/` folder.
 
 In your Player data folder, put TTW's `FalloutCustom.ini` inside `nv-rs mod files/`. Here's a minimal `FalloutCustom.ini`:
 
@@ -101,4 +112,4 @@ cargo test --locked -p nv-android -p nv-android-settings
 cargo check --locked --target aarch64-linux-android --workspace
 ```
 
-The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for game import, player data migration, profile locking, and driver archives.
+The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for game import, Player data paths, profile locking, and driver archives.
