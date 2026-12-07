@@ -37,7 +37,7 @@ pub enum Op<'a> {
     MakeDirAll(&'a Path),
     /// A hard link `to` naming the file `from`.
     HardLink { from: &'a Path, to: &'a Path },
-    /// A symbolic link `to` leading to `from` (Linux and macOS).
+    /// A symbolic link `to` leading to `from` (Unix).
     Symlink { from: &'a Path, to: &'a Path },
     /// A copy of `from` as the new name `to` (its time of change kept: the game orders plugins by
     /// it).
@@ -296,7 +296,7 @@ pub fn act(guard: &Guard, op: Op) -> std::io::Result<()> {
             guard.allows(to).map_err(refused)?;
             #[cfg(unix)]
             {
-                std::os::unix::fs::symlink(from, to)
+                std::os::unix::fs::symlink(std::path::absolute(from)?, to)
             }
             #[cfg(not(unix))]
             {

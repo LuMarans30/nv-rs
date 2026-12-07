@@ -17,7 +17,8 @@
 //!   texture mod costs no room and no time. A game file a hard link cannot reach is, on Linux and
 //!   macOS, a symbolic link to it instead (another file system, a drive without hard links,
 //!   Linux's protected hard links: [`falls_back_to_symlink`]); Windows needs the same NTFS drive,
-//!   and says so. A mod's file a hard link cannot reach is copied.
+//!   and says so. A mod's file a hard link cannot reach is copied. On Android, the app cannot
+//!   make hard links, so it uses symbolic links for both the game's files and the mods' files.
 //! - Nothing is ever written through a link. The port's game never writes into its Data (every
 //!   file the game makes stays in the run's memory, `engine_platform::files`; mods' own files go to
 //!   the port's folder beside the saves, refused inside the game folder, `host::mod_files`). Making
@@ -578,12 +579,10 @@ fn state_temporary(target: &Path) -> PathBuf {
     target.with_file_name(name)
 }
 
-const STATE_FIRST_LINE: &str = "nv-rs modgame 2";
-
 /// The record's text: a line a name, then `end` and the count. Every name in it is a valid one
 /// ([`Wanted::put`] takes no other), so no name can make another line.
-fn state_text(files: &BTreeMap<String, (String, Source)>) -> String {
-    let mut out = String::from(STATE_FIRST_LINE);
+fn state_text(first_line: &str, files: &BTreeMap<String, (String, Source)>) -> String {
+    let mut out = String::from(first_line);
     out.push('\n');
     for (spelled, s) in files.values() {
         out.push_str(&format!(
@@ -609,9 +608,9 @@ fn trusted_name(spelled: &str) -> bool {
 
 /// The record read back: (spelled name, source) by key; `None` when it is not a whole, valid
 /// record (its first line, a valid name on every line, an `end` line with the right count last).
-fn parse_state(text: &str) -> Option<BTreeMap<String, (String, Source)>> {
+fn parse_state(first_line: &str, text: &str) -> Option<BTreeMap<String, (String, Source)>> {
     let mut lines = text.lines();
-    if lines.next()? != STATE_FIRST_LINE {
+    if lines.next()? != first_line {
         return None;
     }
     let mut out = BTreeMap::new();
@@ -727,6 +726,66 @@ pub fn build_with(
     caps: Caps,
     linker: &dyn Linker,
 ) -> Result<Built, ModError> {
+    build_using(
+        game,
+        layers,
+        target,
+        plugins_txt,
+        Vec::new(),
+        caps,
+        Links::Hard(linker),
+    )
+}
+
+/// Keep the base profile's active plugins and use symlinks on Android app storage.
+pub fn build_for_android(
+    game: &Path,
+    layers: &[PathBuf],
+    target: &Path,
+    base_plugins_txt: &Path,
+    plugins_txt: &Path,
+) -> Result<Built, ModError> {
+    let base_plugins = match std::fs::read(base_plugins_txt) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(describe("reading", base_plugins_txt, e)),
+    };
+    #[cfg(unix)]
+    let links = Links::Symbolic;
+    #[cfg(not(unix))] // Host tests on Windows.
+    let links = Links::Hard(&System);
+    build_using(
+        game,
+        layers,
+        target,
+        plugins_txt,
+        base_plugins,
+        Caps::default(),
+        links,
+    )
+}
+
+enum Links<'a> {
+    Hard(&'a dyn Linker),
+    #[cfg(unix)]
+    Symbolic,
+}
+
+fn build_using(
+    game: &Path,
+    layers: &[PathBuf],
+    target: &Path,
+    plugins_txt: &Path,
+    base_plugins: Vec<u8>,
+    caps: Caps,
+    links: Links<'_>,
+) -> Result<Built, ModError> {
+    // Rebuild if the existing overlay was made with a different linking strategy.
+    let first_line = match links {
+        Links::Hard(_) => "nv-rs modgame 2",
+        #[cfg(unix)]
+        Links::Symbolic => "nv-rs modgame 2 symbolic",
+    };
     let state = state_path(target);
     let state_part = state_temporary(target);
     let mut forbidden = vec![game.to_path_buf()];
@@ -807,6 +866,11 @@ pub fn build_with(
             }
         }
     }
+    let own_list = layers
+        .last()
+        .and_then(|layer| std::fs::read(layer.join("plugins.txt")).ok());
+    let plugin_list = collect_plugins(&present, &layer_plugins, caps, own_list, &mut built)?;
+    let plugin_list = merge_base_plugins(base_plugins, plugin_list);
     // What it holds now: the record, when the folder is a plain folder (never a link at its
     // place) and the record is whole and valid.
     let plain_target =
@@ -814,7 +878,7 @@ pub fn build_with(
     let previous = if plain_target {
         std::fs::read_to_string(&state)
             .ok()
-            .and_then(|t| parse_state(&t))
+            .and_then(|t| parse_state(first_line, &t))
     } else {
         None
     };
@@ -843,17 +907,7 @@ pub fn build_with(
     }
     if gone.is_empty() && redo.is_empty() && !from_nothing {
         // Unchanged: the folder and its record are left as they are.
-        write_plugins(
-            &guard,
-            &present,
-            plugins_txt,
-            &layer_plugins,
-            caps,
-            layers
-                .last()
-                .and_then(|l| std::fs::read(l.join("plugins.txt")).ok()),
-            &mut built,
-        )?;
+        write_plugins(&guard, plugins_txt, &plugin_list)?;
         return Ok(built);
     }
     // The record goes first: a build stopped part-way is made again from nothing next time.
@@ -890,24 +944,41 @@ pub fn build_with(
             .ok_or_else(|| describe("making", target, other("a folder vanished".into())))?;
         // The name goes first: making it again never writes into what was there.
         act(&guard, Op::RemoveName(&to)).map_err(|e| describe("replacing", &to, e))?;
-        if s.game {
-            link_game_file(&guard, linker, &s.path, &to)
-                .map_err(|e| describe("linking", &s.path, e))?;
-            built.linked += 1;
-        } else if linker.hard_link(&guard, &s.path, &to).is_err() {
-            act(
-                &guard,
-                Op::Copy {
-                    from: &s.path,
-                    to: &to,
-                },
-            )
-            .map_err(|e| describe("copying", &s.path, e))?;
-            built.copied += 1;
+        match links {
+            #[cfg(unix)]
+            Links::Symbolic => {
+                act(
+                    &guard,
+                    Op::Symlink {
+                        from: &s.path,
+                        to: &to,
+                    },
+                )
+                .map_err(|e| describe("symlinking", &s.path, e))?;
+                built.linked += u64::from(s.game);
+            }
+            Links::Hard(linker) if s.game => {
+                link_game_file(&guard, linker, &s.path, &to)
+                    .map_err(|e| describe("linking", &s.path, e))?;
+                built.linked += 1;
+            }
+            Links::Hard(linker) => {
+                if linker.hard_link(&guard, &s.path, &to).is_err() {
+                    act(
+                        &guard,
+                        Op::Copy {
+                            from: &s.path,
+                            to: &to,
+                        },
+                    )
+                    .map_err(|e| describe("copying", &s.path, e))?;
+                    built.copied += 1;
+                }
+            }
         }
         built.made += 1;
     }
-    let text = state_text(&wanted.files);
+    let text = state_text(first_line, &wanted.files);
     act(
         &guard,
         Op::WriteWhole {
@@ -917,17 +988,7 @@ pub fn build_with(
         },
     )
     .map_err(|e| describe("writing", &state, e))?;
-    write_plugins(
-        &guard,
-        &present,
-        plugins_txt,
-        &layer_plugins,
-        caps,
-        layers
-            .last()
-            .and_then(|l| std::fs::read(l.join("plugins.txt")).ok()),
-        &mut built,
-    )?;
+    write_plugins(&guard, plugins_txt, &plugin_list)?;
     Ok(built)
 }
 
@@ -936,16 +997,13 @@ fn guard_for_state(state: &Path) -> Result<Guard, String> {
     Guard::new(state.parent().unwrap_or(state), &[], &[])
 }
 
-/// The plugin list (see the module's text), written whole.
-fn write_plugins(
-    guard: &Guard,
+fn collect_plugins(
     present: &BTreeSet<String>,
-    plugins_txt: &Path,
     layer_plugins: &[Vec<(String, PathBuf)>],
     caps: Caps,
     own_list: Option<Vec<u8>>,
     built: &mut Built,
-) -> Result<(), ModError> {
+) -> Result<Vec<u8>, ModError> {
     let headers = |plugins: &[(String, PathBuf)]| -> Result<Vec<(String, Vec<u8>)>, ModError> {
         plugins
             .iter()
@@ -964,7 +1022,7 @@ fn write_plugins(
         }
         all.into_values().collect()
     };
-    let list = match own_list {
+    Ok(match own_list {
         Some(mut own) => {
             let named: BTreeSet<String> = String::from_utf8_lossy(&own)
                 .lines()
@@ -992,7 +1050,33 @@ fn write_plugins(
             own
         }
         None => plugin_list(present, &headers(&by_name(layer_plugins))?).into_bytes(),
-    };
+    })
+}
+
+fn merge_base_plugins(mut base: Vec<u8>, extra: Vec<u8>) -> Vec<u8> {
+    if base.is_empty() {
+        return extra;
+    }
+    fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+        bytes
+            .split(|&b| b == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+    }
+    // Keep the original bytes: the base list may use the game's code page rather than UTF-8.
+    let mut named: BTreeSet<Vec<u8>> = lines(&base).map(<[u8]>::to_ascii_lowercase).collect();
+    for line in lines(&extra).filter(|line| !line.is_empty()) {
+        if named.insert(line.to_ascii_lowercase()) {
+            if !base.ends_with(b"\n") {
+                base.extend_from_slice(b"\r\n");
+            }
+            base.extend_from_slice(line);
+            base.extend_from_slice(b"\r\n");
+        }
+    }
+    base
+}
+
+fn write_plugins(guard: &Guard, plugins_txt: &Path, list: &[u8]) -> Result<(), ModError> {
     let mut temporary = plugins_txt.as_os_str().to_os_string();
     temporary.push(".part");
     if let Some(parent) = plugins_txt.parent() {
@@ -1003,7 +1087,7 @@ fn write_plugins(
         Op::WriteWhole {
             to: plugins_txt,
             temporary: Path::new(&temporary),
-            bytes: &list,
+            bytes: list,
         },
     )
     .map_err(|e| describe("writing", plugins_txt, e))
