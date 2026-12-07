@@ -87,7 +87,7 @@ pub fn fgets(e: &mut Engine, buffer: Ptr, count: i32, stream: Ptr) -> Ptr {
     if count == 0 {
         return Ptr::new(0);
     }
-    lock_file(e, Ptr::new(stream));
+    e.call(LOCK_FILE, &args![stream]);
     if e.mem.u8(stream + 0xc) & 0x40 == 0 {
         let handle = e.call(FILENO, &args![stream]).u32();
         let refused = e.mem.u8(stream_ioinfo(e, handle) + 0x24) & 0x7f != 0
@@ -132,7 +132,7 @@ pub fn fgets(e: &mut Engine, buffer: Ptr, count: i32, stream: Ptr) -> Ptr {
             e.mem.set_u8(at, 0);
         }
     }
-    unlock_file(e, Ptr::new(stream));
+    e.call(UNLOCK_FILE, &args![stream]);
     Ptr::new(result)
 }
 
@@ -219,7 +219,7 @@ pub fn read(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 {
         invalid_parameter_zeros(e);
         return -1;
     }
-    lock_fhandle(e, handle);
+    e.call(0x00ee_2ebc, &args![handle]);
     let result = if e.mem.u8(ioinfo(e, handle) + 4) & 1 != 0 {
         e.call(READ_NOLOCK, &args![handle, buffer, count]).i32()
     } else {
@@ -227,7 +227,7 @@ pub fn read(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 {
         set_doserrno(e, 0);
         -1
     };
-    unlock_fhandle(e, handle);
+    e.call(0x00ee_2f5c, &args![handle]);
     result
 }
 
@@ -349,7 +349,7 @@ pub fn read_nolock(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 
                 set_doserrno(e, 8);
                 return -1;
             }
-            let position = lseeki64_nolock(e, handle, 0, 0, 1);
+            let position = e.call(0x00ee_1fa7, &args![handle, 0u32, 0u32, 1u32]).u64();
             let entry = ioinfo(e, handle);
             e.mem.set_u32(entry + 0x28, position as u32);
             e.mem.set_u32(entry + 0x2c, (position >> 32) as u32);
@@ -440,7 +440,7 @@ fn read_into(
         if error == 0x6d {
             return (total, 0);
         }
-        dosmaperr(e, error);
+        e.call(DOSMAPERR, &args![error]);
         return (total, -1);
     }
     total = total.wrapping_add(got);
@@ -520,7 +520,10 @@ fn read_into(
             e.mem.set_u8(to, 0xa);
             to = to.wrapping_add(1);
         } else {
-            lseeki64_nolock(e, handle, 0xffff_ffff, 0xffff_ffff, 1);
+            e.call(
+                0x00ee_1fa7,
+                &args![handle, 0xffff_ffffu32, 0xffff_ffffu32, 1u32],
+            );
             if peek != 0xa {
                 e.mem.set_u8(to, 0xd);
                 to = to.wrapping_add(1);
@@ -575,7 +578,10 @@ fn read_into(
         } else {
             // NEG EAX; CDQ: the distance back as a signed 64-bit value.
             let back = (length as u32).wrapping_neg();
-            lseeki64_nolock(e, handle, back, ((back as i32) >> 31) as u32, 1);
+            e.call(
+                0x00ee_1fa7,
+                &args![handle, back, ((back as i32) >> 31) as u32, 1u32],
+            );
             last
         }
     };
@@ -588,7 +594,7 @@ fn read_into(
         .u32();
     if characters == 0 {
         let error = e.call(IMPORT_GET_LAST_ERROR, &args![]).u32();
-        dosmaperr(e, error);
+        e.call(DOSMAPERR, &args![error]);
         return (kept, -1);
     }
     let entry = ioinfo(e, handle);
@@ -662,7 +668,10 @@ fn read_text_utf16(
             e.mem.set_u16(to, 0xa);
             to = to.wrapping_add(2);
         } else {
-            lseeki64_nolock(e, handle, 0xffff_fffe, 0xffff_ffff, 1);
+            e.call(
+                0x00ee_1fa7,
+                &args![handle, 0xffff_fffeu32, 0xffff_ffffu32, 1u32],
+            );
             if peek != 0xa {
                 e.mem.set_u16(to, 0xd);
                 to = to.wrapping_add(2);
@@ -737,7 +746,7 @@ pub fn lseek(e: &mut Engine, handle: u32, offset: u32, origin: u32) -> u32 {
         invalid_parameter_zeros(e);
         return 0xffff_ffff;
     }
-    lock_fhandle(e, handle);
+    e.call(0x00ee_2ebc, &args![handle]);
     let result = if e.mem.u8(ioinfo(e, handle) + 4) & 1 != 0 {
         e.call(LSEEK_NOLOCK, &args![handle, offset, origin]).u32()
     } else {
@@ -745,7 +754,7 @@ pub fn lseek(e: &mut Engine, handle: u32, offset: u32, origin: u32) -> u32 {
         set_doserrno(e, 0);
         0xffff_ffff
     };
-    unlock_fhandle(e, handle);
+    e.call(0x00ee_2f5c, &args![handle]);
     result
 }
 
@@ -855,9 +864,9 @@ pub fn ftell(e: &mut Engine, stream: Ptr) -> u32 {
         invalid_parameter_zeros(e);
         return 0xffff_ffff;
     }
-    lock_file(e, stream);
+    e.call(LOCK_FILE, &args![stream]);
     let result = ftell_nolock(e, stream);
-    unlock_file(e, stream);
+    e.call(UNLOCK_FILE, &args![stream]);
     result
 }
 
@@ -906,9 +915,9 @@ pub fn fseek(e: &mut Engine, stream: Ptr, offset: u32, origin: u32) -> u32 {
         invalid_parameter_zeros(e);
         return 0xffff_ffff;
     }
-    lock_file(e, stream);
+    e.call(LOCK_FILE, &args![stream]);
     let result = fseek_nolock(e, stream, offset, origin);
-    unlock_file(e, stream);
+    e.call(UNLOCK_FILE, &args![stream]);
     result
 }
 
@@ -1072,14 +1081,14 @@ pub fn fread_s(
         invalid_parameter_zeros(e);
         return 0;
     }
-    lock_file(e, stream);
+    e.call(LOCK_FILE, &args![stream]);
     let result = e
         .call(
             FREAD_NOLOCK_S,
             &args![destination, size, element, count, stream],
         )
         .u32();
-    unlock_file(e, stream);
+    e.call(UNLOCK_FILE, &args![stream]);
     result
 }
 
@@ -1105,7 +1114,7 @@ pub fn printf(e: &mut Engine, format: Ptr, args: &[u32]) -> i32 {
         return -1;
     }
     let stdout = e.call(IOB_FUNC, &args![]).u32().wrapping_add(0x20);
-    lock_file2(e, 1, Ptr::new(stdout));
+    e.call(LOCK_FILE2, &args![1u32, stdout]);
     let stream = e.call(IOB_FUNC, &args![]).u32().wrapping_add(0x20);
     let flag = e.call(STBUF, &args![stream]).u32();
     let size = 4 * (args.len() as u32).max(1);
@@ -1119,7 +1128,7 @@ pub fn printf(e: &mut Engine, format: Ptr, args: &[u32]) -> i32 {
     let stream = e.call(IOB_FUNC, &args![]).u32().wrapping_add(0x20);
     e.call(FTBUF, &args![flag, stream]);
     let stream = e.call(IOB_FUNC, &args![]).u32().wrapping_add(0x20);
-    unlock_file2(e, 1, Ptr::new(stream));
+    e.call(UNLOCK_FILE2, &args![1u32, stream]);
     result
 }
 

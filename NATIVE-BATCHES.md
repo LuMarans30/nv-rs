@@ -34,28 +34,28 @@ when a folder ends with fewer than 30; a crate's last few can be fewer than 30).
   the batch and the file: change that batch's files here to where its functions are now, then run
   it again.
 
-At the last refresh: 47,770 translated functions, 5,212 of them native, 42,558 left, in 628 batches (2 done).
+At the last refresh: 47,770 translated functions, 7,513 of them native, 40,257 left, in 628 batches (26 done).
 
 | Crate | Translated | Native | Left | Batches | Done |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [`engine-bs`](#engine-bs) | 4,274 | 499 | 3,775 | 55 | 0 |
-| [`engine-core`](#engine-core) | 840 | 62 | 778 | 13 | 0 |
+| [`engine-core`](#engine-core) | 840 | 308 | 532 | 13 | 2 |
 | [`engine-fallout-ai`](#engine-fallout-ai) | 4,856 | 504 | 4,352 | 67 | 0 |
 | [`engine-fallout-cell`](#engine-fallout-cell) | 4,173 | 1,099 | 3,074 | 50 | 0 |
 | [`engine-fallout-env`](#engine-fallout-env) | 1,134 | 36 | 1,098 | 17 | 0 |
 | [`engine-fallout-facegen`](#engine-fallout-facegen) | 949 | 38 | 911 | 15 | 0 |
 | [`engine-fallout-forms`](#engine-fallout-forms) | 4,811 | 678 | 4,133 | 61 | 0 |
 | [`engine-fallout-interface`](#engine-fallout-interface) | 2,718 | 744 | 1,974 | 34 | 0 |
-| [`engine-fallout-magic`](#engine-fallout-magic) | 1,153 | 18 | 1,135 | 17 | 0 |
+| [`engine-fallout-magic`](#engine-fallout-magic) | 1,153 | 117 | 1,036 | 17 | 1 |
 | [`engine-fallout-misc`](#engine-fallout-misc) | 1,275 | 81 | 1,194 | 18 | 0 |
-| [`engine-fallout-pathfinding`](#engine-fallout-pathfinding) | 1,792 | 418 | 1,374 | 23 | 0 |
+| [`engine-fallout-pathfinding`](#engine-fallout-pathfinding) | 1,792 | 1,595 | 197 | 23 | 13 |
 | [`engine-fallout-script`](#engine-fallout-script) | 1,553 | 77 | 1,476 | 24 | 0 |
-| [`engine-fallout-unplaced-a`](#engine-fallout-unplaced-a) | 1,070 | 71 | 999 | 12 | 0 |
+| [`engine-fallout-unplaced-a`](#engine-fallout-unplaced-a) | 1,070 | 166 | 904 | 12 | 1 |
 | [`engine-fallout-unplaced-b`](#engine-fallout-unplaced-b) | 2,269 | 56 | 2,213 | 34 | 0 |
 | [`engine-gamebryo`](#engine-gamebryo) | 5,149 | 356 | 4,793 | 64 | 0 |
-| [`engine-havok`](#engine-havok) | 9,022 | 122 | 8,900 | 116 | 0 |
-| [`engine-speedtree`](#engine-speedtree) | 732 | 353 | 379 | 8 | 2 |
-| All | 47,770 | 5,212 | 42,558 | 628 | 2 |
+| [`engine-havok`](#engine-havok) | 9,022 | 427 | 8,595 | 116 | 1 |
+| [`engine-speedtree`](#engine-speedtree) | 732 | 732 | 0 | 8 | 8 |
+| All | 47,770 | 7,513 | 40,257 | 628 | 26 |
 
 ## Start here
 
@@ -70,17 +70,14 @@ Calls a frame:
 - **[B]** street, profiling build of 2026-11-16 with every native family on: calls to and from the
   function that would become plain Rust calls if it were native, main and AI threads together.
 
-None of these functions had a native version on main `ceda8be8c` (2026-12-04).
+None of these functions had a native version on main `70b71e220` (2026-12-06, after #1432). Six
+batches this list named on 2026-12-04 are native now and are left out: pathfinding-003, -004, -006
+and -013, unplaced-a-010 and magic-013.
 
 | Batch | Functions | File | Calls a frame | Runs on |
 | --- | --- | --- | ---: | --- |
-| pathfinding-006 | `006c3640` | `navmeshobstaclemanager.rs` | 20,849 [B] | AI threads |
-| unplaced-a-010 | `006c62d0` | `unplaced/run_006c62d0.rs` | 10,031 [B] | main and AI threads |
-| magic-013 | `00408860` | `effectsetting.rs` | 3,865 [B], 448 [A] | main and AI threads |
 | env-004 | `006fa860`, `006fa6d0`, `006fa820` | `run_006fa6a0.rs` (distant terrain) | 1,522, 1,233, 653 [B] | main |
 | cell-024 | `00455490` (overridable) | `tes.rs` | 1,996 [B], 1,004 [A] | main |
-| pathfinding-013 | `006d9480` | `pathfind.rs` | 1,389 [B] | AI threads |
-| pathfinding-003 | `00697810` | `navmesh_util.rs` | 1,155 [B] | main and AI threads |
 | unplaced-a-002 | `00406d90` | `unplaced/run_00406cc0.rs` | 861 [A] | main |
 | cell-041 | `0056d5b0` | `tesobjectrefr_p3.rs` | 649 [B] | main and AI threads |
 | misc-017 | `0087b990` | `taskqueueinterface.rs` | 639 [B] | main |
@@ -89,7 +86,6 @@ None of these functions had a native version on main `ceda8be8c` (2026-12-04).
 | forms-019 | `0047ebf0` | `run_0047ea30.rs` | 528 [B] | main and AI threads |
 | env-003 | `006fea70` | `bgsterrainnode.rs` | 524 [B] | main |
 | cell-043 | `005723b0` | `tesobjectrefr_p4.rs` | 522 [B] | main and AI threads |
-| pathfinding-004 | `006b7f20` | `navmeshinfomap.rs` | 496 [B] | main and AI threads |
 | ai-054 | `00967350` | `playercharacter_p3.rs` | 493 [B] | AI threads |
 | env-001 | `006f5840` | `bgsdistantobjectblock.rs` | 493 [B] | main |
 | cell-033 | `0054da20` | `tesobjectcell_p2.rs` | 485 [B] | main and AI threads |
@@ -97,7 +93,7 @@ None of these functions had a native version on main `ceda8be8c` (2026-12-04).
 | env-017 | `006694e0` | `bstreemodel.rs` | 413 [A] | main |
 
 Loading the street also called the C runtime's string and locale helpers several hundred times a
-frame [A] (core-001, core-002, core-012, core-013), and the archive, file and model readers
+frame [A] (core-012, core-013), and the archive, file and model readers
 (bs-050, bs-052, cell-018, gamebryo-021, gamebryo-049).
 
 Where a crowded street frame went (measured 2026-11-20 on a play build of that day; shares only):
@@ -174,11 +170,11 @@ Files are under `crates/engine-core/src/`.
 
 | Batch | Files | Left / at creation | Overridable | Earlier claim |
 | --- | --- | --- | ---: | --- |
-| core-001 | `units/crt.rs` 00401000-00ed1153 | 58 / 58 | 2 |  |
-| core-002 | `units/crt.rs` 00ed115c-00ee3908, `platform.rs` | 70 / 70 | 0 |  |
-| core-003 | `units/crt/fdiv.rs` | 64 / 64 | 0 |  |
-| core-004 | `units/crt/glue.rs` | 34 / 34 | 1 |  |
-| core-005 | `units/crt/math.rs` | 93 / 93 | 0 |  |
+| core-001 | `units/crt.rs` 00401000-00ed1153 | 2 / 58 | 2 |  |
+| core-002 | `units/crt.rs` 00ed115c-00ee3908, `platform.rs` | done (0 / 70) | 0 |  |
+| core-003 | `units/crt/fdiv.rs` | done (0 / 64) | 0 |  |
+| core-004 | `units/crt/glue.rs` | 1 / 34 | 1 |  |
+| core-005 | `units/crt/math.rs` | 70 / 93 | 0 |  |
 | core-006 | `units/crt/misc2.rs` | 42 / 42 | 0 |  |
 | core-007 | `units/crt/misc4.rs` | 30 / 30 | 0 |  |
 | core-008 | `units/crt/misc5.rs` | 31 / 31 | 1 |  |
@@ -492,7 +488,7 @@ Files are under `crates/engine-fallout-magic/src/`.
 | magic-010 | `units/fallout_magic/run_00825a10.rs`, `run_008260b0.rs`, `run_00826260.rs`, `run_0082ba60.rs`, `scripteffect.rs`, `shieldeffect.rs`, `summoncreatureeffect.rs`, `sundamageeffect.rs`, `telekinesiseffect.rs`, `turnundeadeffect.rs` | 99 / 100 | 0 |  |
 | magic-011 | `units/fallout_magic/valueandconditionseffect.rs`, `valuemodifiereffect.rs`, `vampirismeffect.rs` | 30 / 30 | 0 |  |
 | magic-012 | `units/fallout_shared_magic/effectitem.rs`, `run_0040dee0.rs`, `spellitem.rs` | 91 / 91 | 0 |  |
-| magic-013 | `units/fallout_shared_magic/alchemyitem.rs`, `effectarchetype.rs`, `effectitemlist.rs`, `effectsetting.rs`, `effectsettingcollection.rs`, `enchantmentitem.rs`, `ingredientitem.rs` | 99 / 99 | 0 |  |
+| magic-013 | `units/fallout_shared_magic/alchemyitem.rs`, `effectarchetype.rs`, `effectitemlist.rs`, `effectsetting.rs`, `effectsettingcollection.rs`, `enchantmentitem.rs`, `ingredientitem.rs` | done (0 / 99) | 0 |  |
 | magic-014 | `units/fallout_shared_magic/magicformulas.rs`, `magicitem.rs`, `magicitemobject.rs`, `magicsystem.rs`, `run_00402bc0.rs`, `run_00402d00.rs`, `run_00403720.rs`, `run_00403b30.rs`, `run_00406f60.rs`, `run_00408b20.rs`, `run_00409060.rs`, `run_004098d0.rs`, `run_00409da0.rs`, `run_0040c0e0.rs`, `run_0040ca10.rs` | 97 / 97 | 0 |  |
 | magic-015 | `units/fallout_shared_tempeffects/bstempeffectgeometrydecal.rs` | 32 / 32 | 0 |  |
 | magic-016 | `units/fallout_shared_tempeffects/bstempeffectsimpledecal.rs` | 31 / 31 | 0 |  |
@@ -529,29 +525,29 @@ Files are under `crates/engine-fallout-pathfinding/src/`.
 
 | Batch | Files | Left / at creation | Overridable | Earlier claim |
 | --- | --- | --- | ---: | --- |
-| pathfinding-001 | `units/fallout_shared_pathfinding/navmesh.rs` | 70 / 70 | 1 |  |
-| pathfinding-002 | `units/fallout_shared_pathfinding/navmesh_loadsave.rs` | 40 / 40 | 0 |  |
-| pathfinding-003 | `units/fallout_shared_pathfinding/navmesh_util.rs` | 83 / 83 | 0 |  |
-| pathfinding-004 | `units/fallout_shared_pathfinding/navmeshinfomap.rs` | 40 / 40 | 0 |  |
-| pathfinding-005 | `units/fallout_shared_pathfinding/navmeshobstaclecutter.rs` | 42 / 42 | 0 |  |
-| pathfinding-006 | `units/fallout_shared_pathfinding/navmeshobstaclemanager.rs` 00559120-006c5b20 | 53 / 53 | 0 |  |
-| pathfinding-007 | `units/fallout_shared_pathfinding/navmeshobstaclemanager.rs` 006c5c50-006c77a0 | 53 / 53 | 0 |  |
-| pathfinding-008 | `units/fallout_shared_pathfinding/navmeshpovsearch.rs` | 66 / 66 | 0 |  |
+| pathfinding-001 | `units/fallout_shared_pathfinding/navmesh.rs` | done (0 / 70) | 0 |  |
+| pathfinding-002 | `units/fallout_shared_pathfinding/navmesh_loadsave.rs` | done (0 / 40) | 0 |  |
+| pathfinding-003 | `units/fallout_shared_pathfinding/navmesh_util.rs` | done (0 / 83) | 0 |  |
+| pathfinding-004 | `units/fallout_shared_pathfinding/navmeshinfomap.rs` | done (0 / 40) | 0 |  |
+| pathfinding-005 | `units/fallout_shared_pathfinding/navmeshobstaclecutter.rs` | done (0 / 42) | 0 |  |
+| pathfinding-006 | `units/fallout_shared_pathfinding/navmeshobstaclemanager.rs` 00559120-006c5b20 | done (0 / 53) | 0 |  |
+| pathfinding-007 | `units/fallout_shared_pathfinding/navmeshobstaclemanager.rs` 006c5c50-006c77a0 | done (0 / 53) | 0 |  |
+| pathfinding-008 | `units/fallout_shared_pathfinding/navmeshpovsearch.rs` | done (0 / 66) | 0 |  |
 | pathfinding-009 | `units/fallout_shared_pathfinding/navmeshrender.rs` | 35 / 35 | 0 |  |
 | pathfinding-010 | `units/fallout_shared_pathfinding/navmeshsearch.rs` | 38 / 38 | 0 |  |
-| pathfinding-011 | `units/fallout_shared_pathfinding/pathbuilder.rs` | 73 / 73 | 0 |  |
-| pathfinding-012 | `units/fallout_shared_pathfinding/pathfind.rs` 0049f210-006d74c0 | 64 / 64 | 0 |  |
-| pathfinding-013 | `units/fallout_shared_pathfinding/pathfind.rs` 006d7a20-006dc070 | 64 / 64 | 0 |  |
-| pathfinding-014 | `units/fallout_shared_pathfinding/navmeshbounds.rs`, `navmeshgrid.rs`, `navmeshinfo.rs`, `navmeshinfosearch.rs`, `navmeshmath.rs`, `navmeshobstacletask.rs`, `navmeshportal.rs`, `navmeshsearchclosepoint.rs`, `navmeshsearchflee.rs`, `navmeshsearchhide.rs`, `navmeshsearchlos.rs`, `navmeshsearchmaxcost.rs`, `navmeshsearchmultiplegoals.rs`, `navmeshsearchslpoint.rs`, `pathingdebuggeometry.rs` | 84 / 84 | 0 | #1161, #1142, #1154 |
-| pathfinding-015 | `units/fallout_shared_pathfinding/pathinglosgridmap.rs` | 37 / 37 | 0 | #1158 |
-| pathfinding-016 | `units/fallout_shared_pathfinding/pathingrequest.rs` | 34 / 34 | 0 |  |
-| pathfinding-017 | `units/fallout_shared_pathfinding/pathinglocation.rs`, `pathinglosmap.rs`, `pathingrequestclosepoint.rs`, `pathingrequestcover.rs`, `pathingrequestcoveredmove.rs`, `pathingrequestflee.rs`, `pathingrequesthide.rs`, `pathingrequestoptimallocation.rs` | 89 / 89 | 0 | #1156, #1152 |
-| pathfinding-018 | `units/fallout_shared_pathfinding/pathingsolution.rs` | 52 / 52 | 0 |  |
-| pathfinding-019 | `units/fallout_shared_pathfinding/pathmanager.rs` | 40 / 40 | 0 | #1229 |
-| pathfinding-020 | `units/fallout_shared_pathfinding/pathsmootherpov.rs` | 63 / 63 | 0 |  |
-| pathfinding-021 | `units/fallout_shared_pathfinding/pathingsearchraycast.rs`, `pathsmoother.rs`, `run_00692290.rs`, `run_006927d0.rs`, `run_0069d0f0.rs`, `run_0069dd50.rs`, `run_0069e090.rs`, `run_006a68b0.rs`, `run_006a8a30.rs`, `run_006ac010.rs`, `run_006ad180.rs`, `run_006b4850.rs`, `run_006b5560.rs`, `run_006b5cd0.rs`, `run_006b9790.rs` | 96 / 96 | 0 |  |
-| pathfinding-022 | `units/fallout_shared_pathfinding/run_006bab00.rs`, `run_006bc870.rs`, `run_006bfd40.rs`, `run_006c00d0.rs`, `run_006c75c0.rs`, `run_006c7850.rs`, `run_006c8a90.rs`, `run_006c8d00.rs`, `run_006cfe30.rs`, `run_006d03a0.rs`, `run_006dbde0.rs`, `run_006dc100.rs`, `run_006dc890.rs`, `run_006dc9f0.rs`, `run_006df200.rs`, `run_006e1280.rs`, `run_006e2210.rs`, `run_006e3c90.rs`, `run_006e3e70.rs` | 100 / 100 | 0 |  |
-| pathfinding-023 | `units/fallout_shared_pathfinding/run_006e6da0.rs`, `run_006e6f90.rs`, `run_006e7620.rs`, `run_006f31f0.rs`, `teleportdoorsearch.rs`, `teleportpath.rs`, `virtualpathingnode.rs`, `units/unplaced/run_006f50b0.rs` | 58 / 58 | 0 |  |
+| pathfinding-011 | `units/fallout_shared_pathfinding/pathbuilder.rs` | 10 / 73 | 0 |  |
+| pathfinding-012 | `units/fallout_shared_pathfinding/pathfind.rs` 0049f210-006d74c0 | 3 / 64 | 0 |  |
+| pathfinding-013 | `units/fallout_shared_pathfinding/pathfind.rs` 006d7a20-006dc070 | done (0 / 64) | 0 |  |
+| pathfinding-014 | `units/fallout_shared_pathfinding/navmeshbounds.rs`, `navmeshgrid.rs`, `navmeshinfo.rs`, `navmeshinfosearch.rs`, `navmeshmath.rs`, `navmeshobstacletask.rs`, `navmeshportal.rs`, `navmeshsearchclosepoint.rs`, `navmeshsearchflee.rs`, `navmeshsearchhide.rs`, `navmeshsearchlos.rs`, `navmeshsearchmaxcost.rs`, `navmeshsearchmultiplegoals.rs`, `navmeshsearchslpoint.rs`, `pathingdebuggeometry.rs` | 29 / 84 | 0 | #1161, #1142, #1154 |
+| pathfinding-015 | `units/fallout_shared_pathfinding/pathinglosgridmap.rs` | done (0 / 37) | 0 | #1158 |
+| pathfinding-016 | `units/fallout_shared_pathfinding/pathingrequest.rs` | done (0 / 34) | 0 |  |
+| pathfinding-017 | `units/fallout_shared_pathfinding/pathinglocation.rs`, `pathinglosmap.rs`, `pathingrequestclosepoint.rs`, `pathingrequestcover.rs`, `pathingrequestcoveredmove.rs`, `pathingrequestflee.rs`, `pathingrequesthide.rs`, `pathingrequestoptimallocation.rs` | 26 / 89 | 0 | #1156, #1152 |
+| pathfinding-018 | `units/fallout_shared_pathfinding/pathingsolution.rs` | done (0 / 52) | 0 |  |
+| pathfinding-019 | `units/fallout_shared_pathfinding/pathmanager.rs` | 35 / 40 | 0 | #1229 |
+| pathfinding-020 | `units/fallout_shared_pathfinding/pathsmootherpov.rs` | done (0 / 63) | 0 |  |
+| pathfinding-021 | `units/fallout_shared_pathfinding/pathingsearchraycast.rs`, `pathsmoother.rs`, `run_00692290.rs`, `run_006927d0.rs`, `run_0069d0f0.rs`, `run_0069dd50.rs`, `run_0069e090.rs`, `run_006a68b0.rs`, `run_006a8a30.rs`, `run_006ac010.rs`, `run_006ad180.rs`, `run_006b4850.rs`, `run_006b5560.rs`, `run_006b5cd0.rs`, `run_006b9790.rs` | 14 / 96 | 0 |  |
+| pathfinding-022 | `units/fallout_shared_pathfinding/run_006bab00.rs`, `run_006bc870.rs`, `run_006bfd40.rs`, `run_006c00d0.rs`, `run_006c75c0.rs`, `run_006c7850.rs`, `run_006c8a90.rs`, `run_006c8d00.rs`, `run_006cfe30.rs`, `run_006d03a0.rs`, `run_006dbde0.rs`, `run_006dc100.rs`, `run_006dc890.rs`, `run_006dc9f0.rs`, `run_006df200.rs`, `run_006e1280.rs`, `run_006e2210.rs`, `run_006e3c90.rs`, `run_006e3e70.rs` | 6 / 100 | 0 |  |
+| pathfinding-023 | `units/fallout_shared_pathfinding/run_006e6da0.rs`, `run_006e6f90.rs`, `run_006e7620.rs`, `run_006f31f0.rs`, `teleportdoorsearch.rs`, `teleportpath.rs`, `virtualpathingnode.rs`, `units/unplaced/run_006f50b0.rs` | 1 / 58 | 0 |  |
 
 ## engine-fallout-script
 
@@ -599,7 +595,7 @@ Files are under `crates/engine-fallout-unplaced-a/src/`.
 | unplaced-a-007 | `units/unplaced/run_0065cfb0.rs` 0065cfb0-0065e170 | 63 / 63 | 0 |  |
 | unplaced-a-008 | `units/unplaced/run_0065cfb0.rs` 0065e1a0-0065f0c0 | 63 / 63 | 0 |  |
 | unplaced-a-009 | `units/unplaced/run_006426a0.rs`, `run_00642860.rs`, `run_00645380.rs`, `run_00645c60.rs`, `run_00649530.rs`, `run_006502f0.rs`, `run_006505d0.rs`, `run_00650780.rs`, `run_00650910.rs`, `run_00653e50.rs`, `run_006546e0.rs`, `run_006586c0.rs`, `run_00658aa0.rs`, `run_0065bee0.rs`, `run_0065c2c0.rs`, `run_0065cc30.rs`, `run_00665cb0.rs` | 100 / 100 | 0 |  |
-| unplaced-a-010 | `units/unplaced/run_00666020.rs`, `run_00666080.rs`, `run_0066d9e0.rs`, `run_0066dab0.rs`, `run_006730a0.rs`, `run_00673420.rs`, `run_00682320.rs`, `run_0069b920.rs`, `run_0069d050.rs`, `run_006abdc0.rs`, `run_006be0c0.rs`, `run_006be630.rs`, `run_006bebd0.rs`, `run_006bec40.rs`, `run_006bf2d0.rs`, `run_006bf3c0.rs`, `run_006bf730.rs`, `run_006bf870.rs`, `run_006bfab0.rs`, `run_006bfb30.rs`, `run_006c61b0.rs`, `run_006c62d0.rs`, `run_006c63b0.rs`, `run_006cf340.rs`, `run_006cf4c0.rs`, `run_006cf610.rs`, `run_006cf700.rs`, `run_006cf820.rs`, `run_006cf8a0.rs`, `run_006cfaa0.rs`, `run_006db330.rs`, `run_006db680.rs`, `run_006db840.rs`, `run_006db930.rs`, `run_006dba30.rs`, `run_006ebf30.rs`, `run_006ec1c0.rs`, `run_006ec410.rs` | 95 / 96 | 0 |  |
+| unplaced-a-010 | `units/unplaced/run_00666020.rs`, `run_00666080.rs`, `run_0066d9e0.rs`, `run_0066dab0.rs`, `run_006730a0.rs`, `run_00673420.rs`, `run_00682320.rs`, `run_0069b920.rs`, `run_0069d050.rs`, `run_006abdc0.rs`, `run_006be0c0.rs`, `run_006be630.rs`, `run_006bebd0.rs`, `run_006bec40.rs`, `run_006bf2d0.rs`, `run_006bf3c0.rs`, `run_006bf730.rs`, `run_006bf870.rs`, `run_006bfab0.rs`, `run_006bfb30.rs`, `run_006c61b0.rs`, `run_006c62d0.rs`, `run_006c63b0.rs`, `run_006cf340.rs`, `run_006cf4c0.rs`, `run_006cf610.rs`, `run_006cf700.rs`, `run_006cf820.rs`, `run_006cf8a0.rs`, `run_006cfaa0.rs`, `run_006db330.rs`, `run_006db680.rs`, `run_006db840.rs`, `run_006db930.rs`, `run_006dba30.rs`, `run_006ebf30.rs`, `run_006ec1c0.rs`, `run_006ec410.rs` | done (0 / 96) | 0 |  |
 | unplaced-a-011 | `units/unplaced/run_006ed510.rs`, `run_0076b6a0.rs`, `run_0076baa0.rs`, `run_007acb30.rs`, `run_007b52a0.rs`, `run_007b5370.rs`, `run_007cb330.rs`, `run_007d6e60.rs`, `run_007d6e90.rs` | 60 / 60 | 0 |  |
 | unplaced-a-012 | `units/unplaced/run_006ecd60.rs`, `run_006f28a0.rs`, `run_006f7540.rs`, `run_006ff380.rs`, `run_006ff4c0.rs`, `run_006ffe10.rs`, `run_0070b790.rs`, `run_0070ec00.rs`, `run_0070ec70.rs`, `run_0070ecb0.rs`, `run_0070ecf0.rs`, `run_0070ed80.rs`, `run_0070ede0.rs`, `run_00711d60.rs`, `run_007123a0.rs`, `run_00717e30.rs`, `run_0071dd50.rs`, `run_00759330.rs` | 96 / 96 | 0 |  |
 
@@ -749,9 +745,9 @@ Files are under `crates/engine-havok/src/`.
 | havok-026 | `units/havok_sdk/hkbasesystem.rs`, `hkbasetypes.rs`, `hkbinarypackfilewriter.rs`, `hkbinarytagfilereader.rs`, `hkbinarytagfilewriter.rs`, `hkbsdsocket.rs` | 88 / 88 | 0 |  |
 | havok-027 | `units/havok_sdk/hkclass.rs` | 33 / 33 | 0 |  |
 | havok-028 | `units/havok_sdk/hkbufferedstreamreader.rs`, `hkbufferedstreamwriter.rs`, `hkbuiltintyperegistry.rs`, `hkclassenum.rs`, `hkclassmember.rs`, `hkclassmemberaccessor.rs`, `hkclassupdate.rs` | 99 / 99 | 0 |  |
-| havok-029 | `units/havok_sdk/hkdataobject.rs` | 67 / 67 | 0 |  |
-| havok-030 | `units/havok_sdk/hkdataobjectdict.rs` 00dc6fc0-00dc9d70 | 99 / 99 | 0 |  |
-| havok-031 | `units/havok_sdk/hkdataobjectdict.rs` 00dc9db0-00dcc100 | 98 / 98 | 0 |  |
+| havok-029 | `units/havok_sdk/hkdataobject.rs` | done (0 / 67) | 0 |  |
+| havok-030 | `units/havok_sdk/hkdataobjectdict.rs` 00dc6fc0-00dc9d70 | 31 / 99 | 0 |  |
+| havok-031 | `units/havok_sdk/hkdataobjectdict.rs` 00dc9db0-00dcc100 | 33 / 98 | 0 |  |
 | havok-032 | `units/havok_sdk/hkdataobjectnative.rs` | 57 / 57 | 0 |  |
 | havok-033 | `units/havok_sdk/hkdataobjectutil.rs` | 37 / 37 | 0 |  |
 | havok-034 | `units/havok_sdk/hkdebugdisplay.rs` | 35 / 35 | 0 |  |
@@ -799,8 +795,8 @@ Files are under `crates/engine-havok/src/`.
 | havok-076 | `units/havok_sdk/hkptransformagent.rs`, `hkptransformcollapseutil.rs`, `hkptransformshape.rs`, `hkptriangleshape.rs`, `hkptriangleutil.rs`, `hkptrisampledheightfieldbvtreeshape.rs`, `hkptrisampledheightfieldcollection.rs`, `hkptypedbroadphasedispatcher.rs`, `hkptyremarksinfo.rs`, `hkptyremarksinfoclass.rs`, `hkpunaryaction.rs`, `hkpvehiclecastbatchingmanager.rs`, `hkpvehicledata.rs`, `hkpvehicledataclass.rs`, `hkpvehicledefaultaerodynamics.rs` | 96 / 96 | 0 |  |
 | havok-077 | `units/havok_sdk/hkpvehicleinstance.rs` | 39 / 39 | 0 |  |
 | havok-078 | `units/havok_sdk/hkpvehicledefaultanalogdriverinput.rs`, `hkpvehicledefaultbrake.rs`, `hkpvehicledefaultbrakeclass.rs`, `hkpvehicledefaultengine.rs`, `hkpvehicledefaultsteering.rs`, `hkpvehicledefaultsteeringclass.rs`, `hkpvehicledefaultsuspension.rs`, `hkpvehicledefaultsuspensionclass.rs`, `hkpvehicledefaulttransmission.rs`, `hkpvehicledefaulttransmissionclass.rs`, `hkpvehicledefaultvelocitydamper.rs`, `hkpvehiclefrictionsolver.rs`, `hkpvehicleinstanceclass.rs`, `hkpvehiclelinearcastbatchingmanager.rs`, `hkpvehiclelinearcastwheelcollide.rs`, `hkpvehiclelinearcastwheelcollideclass.rs`, `hkpvehiclemanager.rs`, `hkpvehicleraycastbatchingmanager.rs`, `hkpvehicleraycastbatchingmanagerclass.rs`, `hkpvehicleraycastwheelcollide.rs`, `hkpvehicleraycastwheelcollideclass.rs`, `hkpvehicleviewer.rs`, `hkpvelocityconstraintmotor.rs`, `hkpweldingviewer.rs` | 94 / 94 | 0 |  |
-| havok-079 | `units/havok_sdk/hkpworld.rs` 00c90e40-00c92950 | 58 / 58 | 0 |  |
-| havok-080 | `units/havok_sdk/hkpworld.rs` 00c929e0-00c983b0 | 58 / 58 | 0 |  |
+| havok-079 | `units/havok_sdk/hkpworld.rs` 00c90e40-00c92950 | 5 / 58 | 0 |  |
+| havok-080 | `units/havok_sdk/hkpworld.rs` 00c929e0-00c983b0 | 6 / 58 | 0 |  |
 | havok-081 | `units/havok_sdk/hkpworldcallbackutil.rs` | 33 / 33 | 0 |  |
 | havok-082 | `units/havok_sdk/hkpworldoperationutil.rs` | 39 / 39 | 0 |  |
 | havok-083 | `units/havok_sdk/hkresourcehandle.rs` | 33 / 33 | 0 |  |
@@ -844,11 +840,11 @@ Files are under `crates/engine-speedtree/src/`.
 
 | Batch | Files | Left / at creation | Overridable | Earlier claim |
 | --- | --- | --- | ---: | --- |
-| speedtree-001 | `units/speedtree/frondengine.rs` | 55 / 55 | 0 | #1330 |
-| speedtree-002 | `units/speedtree/billboardleaf.rs`, `branchinfo.rs`, `camera.rs`, `fileaccess.rs`, `leafinfo.rs`, `leaflod.rs`, `lightingengine.rs`, `projectedshadow.rs`, `run_00b0d5d0.rs`, `run_00b0d7a0.rs`, `run_00b0dae0.rs`, `run_00b0dce0.rs`, `run_00b0e1a0.rs`, `run_00b156b0.rs`, `run_00b169c0.rs`, `run_00b1e3e0.rs`, `run_00b1e750.rs`, `run_00b1e970.rs`, `run_00b1eb00.rs`, `run_00b1f590.rs` | 96 / 96 | 0 | #1333, #1334, #1331 |
-| speedtree-003 | `units/speedtree/run_00b1ff50.rs` | 30 / 30 | 0 | #1331 |
-| speedtree-004 | `units/speedtree/run_00b23f10.rs` | 65 / 65 | 0 | #1329 |
-| speedtree-005 | `units/speedtree/run_00b1fab0.rs`, `run_00b2ab50.rs`, `run_00b2daf0.rs`, `run_00b2df90.rs`, `run_00b2e250.rs`, `run_00b30c80.rs`, `run_00b31070.rs`, `run_00b37590.rs`, `run_00b3c3b0.rs`, `run_00b3c5a0.rs`, `run_00b3c910.rs`, `run_00b3d800.rs`, `run_00b3db50.rs`, `run_00b3efe0.rs`, `run_00b3f0a0.rs`, `run_00b40070.rs`, `run_00b40850.rs`, `run_00b40a60.rs` | 92 / 92 | 0 | #1334, #1333, #1332 |
+| speedtree-001 | `units/speedtree/frondengine.rs` | done (0 / 55) | 0 | #1330 |
+| speedtree-002 | `units/speedtree/billboardleaf.rs`, `branchinfo.rs`, `camera.rs`, `fileaccess.rs`, `leafinfo.rs`, `leaflod.rs`, `lightingengine.rs`, `projectedshadow.rs`, `run_00b0d5d0.rs`, `run_00b0d7a0.rs`, `run_00b0dae0.rs`, `run_00b0dce0.rs`, `run_00b0e1a0.rs`, `run_00b156b0.rs`, `run_00b169c0.rs`, `run_00b1e3e0.rs`, `run_00b1e750.rs`, `run_00b1e970.rs`, `run_00b1eb00.rs`, `run_00b1f590.rs` | done (0 / 96) | 0 | #1333, #1334, #1331 |
+| speedtree-003 | `units/speedtree/run_00b1ff50.rs` | done (0 / 30) | 0 | #1331 |
+| speedtree-004 | `units/speedtree/run_00b23f10.rs` | done (0 / 65) | 0 | #1329 |
+| speedtree-005 | `units/speedtree/run_00b1fab0.rs`, `run_00b2ab50.rs`, `run_00b2daf0.rs`, `run_00b2df90.rs`, `run_00b2e250.rs`, `run_00b30c80.rs`, `run_00b31070.rs`, `run_00b37590.rs`, `run_00b3c3b0.rs`, `run_00b3c5a0.rs`, `run_00b3c910.rs`, `run_00b3d800.rs`, `run_00b3db50.rs`, `run_00b3efe0.rs`, `run_00b3f0a0.rs`, `run_00b40070.rs`, `run_00b40850.rs`, `run_00b40a60.rs` | done (0 / 92) | 0 | #1334, #1333, #1332 |
 | speedtree-006 | `units/speedtree/speedtreert.rs` 00b036d0-00b09270 | done (0 / 53) | 0 | #1328 |
 | speedtree-007 | `units/speedtree/speedtreert.rs` 00b092a0-00b0ec20 | done (0 / 53) | 0 | #1328 |
-| speedtree-008 | `units/speedtree/run_00b42a60.rs`, `treeengine.rs`, `windengine.rs`, `windinfo.rs` | 41 / 41 | 0 | #1332, #1334 |
+| speedtree-008 | `units/speedtree/run_00b42a60.rs`, `treeengine.rs`, `windengine.rs`, `windinfo.rs` | done (0 / 41) | 0 | #1332, #1334 |

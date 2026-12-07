@@ -14,6 +14,22 @@ use engine_core::typed::leaf;
 use engine_typed::{crt, dispatch};
 use std::time::Instant;
 
+/// `__getptd_noexit` (`00ed1165`, in the crt family) finding `block` in the FLS slot: the getter in
+/// the TLS slot (`TlsGetValue`, which `___set_flsgetvalue`, the crt family's, reads) hands it back,
+/// and `GetLastError` and `SetLastError` keep the last error. Without a block, `__calloc_crt`
+/// (`00ed0d24`) has no memory for a new one, so the thread has no data (0).
+fn thread_data(e: &mut Engine, block: u32) {
+    const FLS_GETTER: u32 = 0x0e7f_0000;
+    e.map(0x011c_1000, 0x1000);
+    e.register(0x00fd_f094, |_, _| ret(0));
+    e.register(0x00fd_f1dc, |_, _| ret(0));
+    e.register(0x00fd_f044, |_, _| ret(FLS_GETTER));
+    e.register_double(FLS_GETTER, move |_, _| ret(block));
+    if block == 0 {
+        e.register(0x00ed_0d24, |_, _| ret(0));
+    }
+}
+
 fn ret(eax: u32) -> Ret {
     Ret {
         eax,
@@ -23,17 +39,19 @@ fn ret(eax: u32) -> Ret {
 
 /// The tiles' globals page (critical section `011f3330`, the search keys `011f3374`/`011f338c` and
 /// their guards, the reaction map `011f3358`), the memory manager's page and the C runtime's locale
-/// word (`0126fdf4`: 0, the C locale). The critical section's import thunks, `atexit` and the
-/// manager's allocate and free are stand-ins.
+/// word (`0126fdf4`: 0, the C locale). The critical section's import thunks, `__onexit` (under
+/// the C runtime's `atexit`: it stores the function and answers it) and the manager's allocate and
+/// free are stand-ins.
 fn world(e: &mut Engine) {
     for page in [0x011f_3000, 0x011f_6000, 0x0126_f000, 0x0101_2000] {
         e.map(page, 0x1000);
     }
     // The double 0.0 in `.rdata` (`01012060`) the getters and sums compare with.
     e.mem.set_f64(0x0101_2060, 0.0);
-    for stub in [0x00fd_f05c, 0x00fd_f100, 0x00ec_658f, 0x00aa_4060] {
+    for stub in [0x00fd_f05c, 0x00fd_f100, 0x00aa_4060] {
         e.register(stub, |_, _| Ret::default());
     }
+    e.register(0x00ec_6553, |_, a| ret(a[0]));
     e.register(0x00aa_3e40, |e, a| ret(e.mem.alloc(a[1].max(4))));
 }
 
@@ -197,11 +215,17 @@ fn bsearch_diff() {
     ])
     .setup(|e, case| {
         world(e);
-        // The invalid arguments' report (`00ec7c30`) returns; `errno` is the static slot (no thread
-        // data: `__getptd_noexit` answers 0), compared with the rest of memory.
+        // The invalid arguments' report (`00ec7c30`) runs as the family's and returns: it decodes the
+        // stored handler (no thread block: the FLS getter answers 0; no `DecodePointer`:
+        // `GetProcAddress` answers 0, so the word comes back as it is) and calls it, a stand-in
+        // that returns. `errno` is the static slot (no thread data: `__getptd_noexit`, the family's,
+        // finds no block and `__calloc_crt` gives none), compared with the rest of memory.
         e.map(0x011c_1000, 0x1000);
-        e.register(0x00ec_7c30, |_, _| Ret::default());
-        e.register(0x00ed_1165, |_, _| ret(0));
+        e.mem.set_u32(0x0126_fd9c, 0x00fd_0220);
+        e.register(0x00fd_0220, |_, _| Ret::default());
+        e.register(0x00fd_f198, |_, _| ret(0x7000_0000));
+        e.register(0x00fd_f0ac, |_, _| ret(0));
+        thread_data(e, 0);
         let code = case.word(0);
         let tile = shaped_tile(e, code, code.max(1));
         let (buffer, size) = (e.mem.u32(tile + 0x14), e.mem.u32(tile + 0x18));
@@ -1692,7 +1716,7 @@ fn calc_scene(
     // `floor` and `ceil` of a NaN report it through `errno`: the static slot (no thread data:
     // `__getptd_noexit` answers 0, as in the lookup tests above), compared with the rest of memory.
     e.map(0x011c_1000, 0x1000);
-    e.register(0x00ed_1165, |_, _| ret(0));
+    thread_data(e, 0);
     reaction_map(e, 37, &[]);
     int_map(e, 0x011f_3308, 37, 0, false);
     e.call(0x00a0_c6c0, &args![0x011f_3308u32, 10_010u32, u32::MAX]);

@@ -6465,6 +6465,7 @@ fn no_slot_answer_or_in_place_callee_is_wrapped_or_patched() {
 #[test]
 fn no_family_past_its_gate_holds_an_overridable_address() {
     const ONLY_WHILE_A_PLUGIN_RUNS: &[(&str, u32)] = &[
+        ("pathing", 0x0068_f320),
         ("dispatch", 0x00a0_9330),
         ("dispatch", 0x00a0_9410),
         ("animation", 0x004f_0380),
@@ -6647,6 +6648,7 @@ fn no_member_of_a_family_on_by_default_holds_a_seam() {
     // Each checked in its typed body (2026-11-25): the `e.site` call at the seam, behind the
     // same extender test as the translation's.
     const KEPT: &[(u32, &str)] = &[
+        (0x006b_10a3, "pathing"),
         (0x0040_f9d7, "cell_refs"),
         (0x0045_234e, "cell_refs"),
         (0x00c6_5b5b, "collision"),
@@ -6678,6 +6680,9 @@ fn no_member_of_a_family_on_by_default_holds_a_seam() {
         (0x0077_951e, "hud"),
         (0x0077_955d, "hud"),
         (0x007e_0c1f, "interface"),
+        (0x0040_6720, "magic"),
+        (0x0040_686d, "magic"),
+        (0x0040_69d4, "magic"),
         (0x00b5_cd2a, "scene_node"),
         (0x0059_3fbc, "scripts"),
         (0x0059_49d4, "scripts"),

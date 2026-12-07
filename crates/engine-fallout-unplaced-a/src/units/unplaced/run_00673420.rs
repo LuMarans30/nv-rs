@@ -38,7 +38,7 @@ pub fn fn_006737a0(e: &mut Engine, this: Ptr, actor: Ptr) -> bool {
     match e.call(PACKAGE_TYPE, &args![this]).u32() {
         6 | 0xd => location_type_6_check(e, this, actor),
         0xc => {
-            if !fn_00673890(e, this) {
+            if !e.call(0x0067_3890, &args![this]).bool() {
                 if e.call(PACKAGE_LOCATION, &args![this]).u32() == 0 {
                     return true;
                 }
@@ -336,6 +336,9 @@ pub fn fn_00673a40(e: &mut Engine, this: Ptr, file: Ptr) -> bool {
             }
             CHUNK_CNAM => {
                 let value = e.with_stack(4, |e, local| {
+                    // Zeroed first, as the executable does (006747ce): a read that fails
+                    // leaves it 0.
+                    e.mem.set_u32(local.addr(), 0);
                     e.call(GET_CHUNK_WORD, &args![file, local]);
                     e.mem.u32(local.addr())
                 });

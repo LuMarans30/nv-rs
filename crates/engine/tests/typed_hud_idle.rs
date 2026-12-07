@@ -124,15 +124,11 @@ fn world(e: &mut Engine) {
     // SSE2 present: the typed `_ftol2_sse` truncates.
     e.mem.set_u32(0x0127_0a6c, 1);
     // ... and `GetLastError` (`00fdf094`), which the C runtime's `fabs` reaches on a NaN.
-    for stub in [
-        0x00fd_f05c,
-        0x00fd_f100,
-        0x00ec_658f,
-        0x00aa_4060,
-        0x00fd_f094,
-    ] {
+    for stub in [0x00fd_f05c, 0x00fd_f100, 0x00aa_4060, 0x00fd_f094] {
         e.register_double(stub, |_, _| Ret::default());
     }
+    // `__onexit` (`00ec6553`) takes the function, so the C runtime's `atexit` answers 0.
+    e.register_double(0x00ec_6553, |_, a| ret(a[0]));
     e.register_double(0x00aa_3e40, |e, a| ret(e.mem.alloc(a[1].max(4))));
     e.register_double(0x00fd_0104, |e, a| ret(e.mem.alloc(a[1].max(1) * 4)));
     e.register_double(0x00fd_0108, |_, _| Ret::default());
@@ -172,7 +168,7 @@ impl Families for Diff {
             // The typed update reads the reminder delay's integer itself: the translation's getter
             // (`0043d4d0`) is left out.
             .ignore_calls(&[0x0043_d4d0])
-            .translation_calls_plainly(&[0x00a0_0f30, 0x00a0_1000, 0x00a0_cd50, 0x0040_8860])
+            .translation_calls_plainly(&[0x00a0_0f30, 0x00a0_1000, 0x00a0_cd50])
             // The main thread's word (the `hud` family's threads).
             .control_words(&[0x007f])
             .float_ulps(ULPS)

@@ -1,4 +1,4 @@
-//! The square roots, the x87 error machinery they end in, `floor`, the float-to-integer
+//! The square roots, the x87 error machinery they end in, `floor`, `fabs`, the float-to-integer
 //! conversions and the 64-bit integer helpers.
 //!
 //! The square root's path on the main thread (24-bit precision, the precision exception masked):
@@ -14,7 +14,9 @@
 //! ([`root_in_place`]): the same root and the same word, with none of the ten calls. Only the domain
 //! errors and the NaNs take the body and the machinery.
 
-use super::{low_byte, low_half, low_word, signed, unsigned, words, FAMILY, SSE2_AVAILABLE};
+use super::{
+    low_byte, low_half, low_word, signed, threads, unsigned, words, FAMILY, SSE2_AVAILABLE,
+};
 use engine_core::abi::{Ret, RetVal};
 use engine_core::typed::leaf;
 use engine_core::units::crt::{set_x87_control_word, x87_control_word};
@@ -62,14 +64,20 @@ const ERANGE: u32 = 0x22;
 /// The sign bit of a double.
 const SIGN: u64 = 1 << 63;
 
-/// Callees outside the family: `__raise_exc_ex`, `__getptd_noexit`, `_getptd`, `__cintrindisp2`,
-/// `floor`'s x87 body and `___libm_error_support`.
+/// Callees outside the family: `__raise_exc_ex`, `__cintrindisp2`, `floor`'s x87 body and
+/// `___libm_error_support`.
 const RAISE_EXC_EX: u32 = 0x00ed_5255;
-const GETPTD_NOEXIT: u32 = 0x00ed_1165;
-const GETPTD: u32 = 0x00ed_11de;
 const CINTRINDISP2: u32 = 0x00ed_6070;
 const FLOOR_X87: u32 = 0x00ed_4563;
 const LIBM_ERROR_SUPPORT: u32 = 0x00ed_429f;
+/// `fabs`'s callees: `__sptype`, `__handle_qnan1` and `__except1`; the word it loads with every
+/// exception masked, its operation code (`_FpCodeFabs`) and the double 1.0 (`01012070`).
+const SPTYPE: u32 = 0x00ed_5981;
+const HANDLE_QNAN1: u32 = 0x00ed_5837;
+const EXCEPT1: u32 = 0x00ed_588c;
+const FABS_CONTROL_WORD: u32 = 0x133f;
+const FABS_OPERATION: u32 = 0x15;
+const FABS_ONE: u32 = 0x0101_2070;
 
 /// `EAX` and `ST0`, the two registers a helper answers in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -650,7 +658,7 @@ pub fn set_exp(_e: &mut Engine, x: f64, exponent: i32) -> f64 {
 /// `_errno`, cdecl: the address of the thread's `errno` (`+8` of its data block from
 /// `__getptd_noexit`), or the static slot `011c18c0` without a block.
 pub fn errno(e: &mut Engine) -> Ptr {
-    let block = e.call(GETPTD_NOEXIT, &args![]).u32();
+    let block = typed_call!(FAMILY, 0x00ed_1165, threads::getptd_noexit(e));
     if block == 0 {
         Ptr::new(ERRNO_FALLBACK)
     } else {
@@ -785,6 +793,49 @@ fn floor_out_of_range(e: &mut Engine, x: f64) -> f64 {
     })
 }
 
+// Typed from 00ec6cde
+/// `fabs`, cdecl, the double on the stack, `ST0` out: every x87 exception masked
+/// (`_ctrlfp(0x133f, 0xffff)`, the old word kept); a value whose exponent is not all ones loses its
+/// sign bit and the old word is loaded back. An infinity or NaN, loaded (a signalling NaN quieted),
+/// goes by `__sptype`: +infinity as it is and -infinity negated, each after the word is loaded back;
+/// a quiet NaN to `__handle_qnan1(0x15, x, word)`; any other type to
+/// `__except1(8, 0x15, x, x + 1.0, word)` (1.0 the double at `01012070`).
+pub fn fabs(e: &mut Engine, x: f64) -> f64 {
+    let saved = typed_call!(
+        leaf::FAMILY,
+        0x00ed_5abb,
+        leaf::ctrlfp(e, FABS_CONTROL_WORD, 0xffffu32)
+    );
+    let saved = unsigned(saved);
+    let bits = x.to_bits();
+    if low_word(bits >> 48) & 0x7ff0 != 0x7ff0 {
+        typed_call!(leaf::FAMILY, 0x00ed_5abb, leaf::ctrlfp(e, saved, 0xffffu32));
+        return x87_load64(bits & !SIGN);
+    }
+    let loaded = x87_load64(bits);
+    match e.call(SPTYPE, &args![loaded]).i32() {
+        1 => {
+            typed_call!(leaf::FAMILY, 0x00ed_5abb, leaf::ctrlfp(e, saved, 0xffffu32));
+            loaded
+        }
+        2 => {
+            typed_call!(leaf::FAMILY, 0x00ed_5abb, leaf::ctrlfp(e, saved, 0xffffu32));
+            -loaded
+        }
+        3 => e
+            .call(HANDLE_QNAN1, &args![FABS_OPERATION, loaded, saved])
+            .f64(),
+        _ => {
+            let plus_one = x87_add(loaded, e.global::<f64>(FABS_ONE));
+            e.call(
+                EXCEPT1,
+                &args![8u32, FABS_OPERATION, loaded, plus_one, saved],
+            )
+            .f64()
+        }
+    }
+}
+
 // Typed from 00ec75b1
 /// `_isnan`, cdecl, a double as two words: an exponent of all ones with the quiet bit clear is a NaN
 /// when any other fraction bit is set; with it set (`0x7ff8`) always.
@@ -866,7 +917,7 @@ pub fn aulldiv(
 /// `rand`: the thread's state (`_getptd` +0x14) becomes `state * 0x343fd + 0x269ec3`, and its bits
 /// 16 to 30 are answered.
 pub fn rand(e: &mut Engine) -> i32 {
-    let ptd = e.call(GETPTD, &args![]).u32();
+    let ptd = typed_call!(FAMILY, 0x00ed_11de, threads::getptd(e));
     let at = ptd.wrapping_add(0x14);
     let state = e.mem.u32(at).wrapping_mul(0x343fd).wrapping_add(0x26_9ec3);
     e.mem.set_u32(at, state);
@@ -876,6 +927,6 @@ pub fn rand(e: &mut Engine) -> i32 {
 // Typed from 00ecada6
 /// `srand`, cdecl: the seed stored as the thread's state (`_getptd` +0x14).
 pub fn srand(e: &mut Engine, seed: u32) {
-    let ptd = e.call(GETPTD, &args![]).u32();
+    let ptd = typed_call!(FAMILY, 0x00ed_11de, threads::getptd(e));
     e.mem.set_u32(ptd.wrapping_add(0x14), seed);
 }

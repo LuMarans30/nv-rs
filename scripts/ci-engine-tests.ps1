@@ -4,10 +4,10 @@ jobs (.github/workflows/ci.yml): together they took more than the 6 hours GitHub
 cancelled from 2026-11-27 on). ci.yml's plan job works the split out once (-Plan) and hands each job its list:
 the "engine tests" jobs take shards 1 and up, and the workspace job shard 0, a smaller share after its own work.
 Nothing is left out: the suites come from cargo's own list of the engine's test targets, each one goes to
-exactly one shard, and a suite the table below doesn't name (a new one) is given to a shard too. A shard runs
-its suites as the single job did: the same `test` profile (debug assertions and overflow checks on) and
-`--workspace`, so the dependencies' features are the whole workspace's (xNVSE's and JIP's `test-support`, which
-other crates' tests turn on, among them).
+exactly one shard, and a suite the table below doesn't name (a new one) is given to a shard too, with a warning.
+A shard runs its suites as the single job did: the same `test` profile (debug assertions and overflow checks on)
+and `--workspace`, so the dependencies' features are the whole workspace's (xNVSE's and JIP's `test-support`,
+which other crates' tests turn on, among them).
 
   ./scripts/ci-engine-tests.ps1 -Plan -Shards 4                # the split (and, on CI, the plan job's outputs)
   ./scripts/ci-engine-tests.ps1 -Suites 'typed_fade par_tasks'  # runs those suites as a shard does
@@ -42,30 +42,34 @@ if (-not $Plan -or $Shards -lt 1) {
     throw "-Plan -Shards <engine tests jobs, 1 or more>, or -Suites '<names>'"
 }
 
-# Seconds each suite took in its shard on CI (run 46432453855, 2026-11-30: windows-latest, the Diff sides' engines
-# from the kept function table). A suite not listed (a new one) counts as $Unknown seconds.
+# Seconds each suite took in its shard on CI (run 47663586522 of slaterain/nv-rs, 2026-12-06: windows-latest,
+# main after #1412: float-tolerant Diffs on the page cache, engines cheaper to build). A suite not listed (a new
+# one) counts as $Unknown seconds.
 $Seconds = @{
-    typed_interface = 6406; typed_cell_refs = 3543; typed_shader = 2460; typed_ai_process = 1744
-    typed_forms = 1615; typed_animation = 1464; typed_ai_process_lists = 1333; typed_setup = 1101
-    typed_ai_low_process = 1030; typed_lights = 937; typed_draw = 667; typed_dispatch = 655; typed_geometry = 609
-    typed_hud = 608; typed_facegen_pass = 590; typed_pathing = 546; typed_culling = 538; typed_navmesh_edges = 519
-    typed_process = 474; typed_hud_idle = 455; typed_script_lines = 408; typed_facegen_colours = 395
-    typed_save = 350; typed_facegen_coords = 349; typed_facegen = 313; typed_ai_actor_frame = 299
-    menu_tiles = 255; typed_ai_middle_low_process = 212; typed_facegen_matrix = 200; typed_multibound = 161
-    typed_crt = 144; typed_particles = 142; typed_collision = 138; typed_anim_keys = 128; typed_script_run = 110
-    typed_scripts = 103; typed_lockfree = 68; typed_render = 68; typed_script_params = 67; typed_game_update = 64
-    typed_facegen_head = 54; typed_fade = 38; typed_after_draw = 36; typed_ai_queries = 32; jip_call_arity = 28
-    typed_leaves = 27; save_maps = 26; node_pool_publication = 11; typed_archives = 6; par_render = 2
-    typed_facegen_sizes = 2; capture_run_mode = 1; compact_culling = 1; havok_bodies = 1
-    jg_editor_ids_compile = 1; menu_mouse_move = 1; par_bones = 1; par_manager = 1; par_tasks = 1; real_scda = 1
-    recursive_lock_publication = 1; scrap_heap_publication = 1; water_clip_plane = 1; xinput_pad = 1
+    typed_pathing = 792; typed_interface = 316; typed_shader = 230; typed_animation = 226; typed_cell_refs = 225
+    typed_forms = 193; typed_ai_low_process = 118; typed_ai_process = 117; typed_anim_accum = 101
+    typed_game_update = 98; typed_lights = 96; typed_dispatch = 82; typed_culling = 63; typed_ai_process_lists = 55
+    typed_ai_move = 49; typed_geometry = 47; typed_draw = 39; typed_crt = 37; typed_ai_steps = 35; typed_havok = 32
+    typed_setup = 31; typed_particles = 30; typed_facegen_colours = 29; typed_ai_movement = 27
+    typed_ai_actor_frame = 26; typed_magic = 26; menu_tiles = 25; typed_ai_update = 25; typed_collision = 24
+    typed_anim_values = 23; typed_process = 22; jip_call_arity = 20; typed_ai_middle_low_process = 20
+    typed_save = 18; typed_ai_step = 16; typed_speedtree = 15; typed_anim_keys = 14; typed_hud_idle = 14
+    typed_render = 14; typed_script_lines = 14; typed_facegen_coords = 13; typed_facegen_pass = 13; typed_hud = 13
+    typed_facegen_matrix = 11; typed_lockfree = 11; typed_multibound = 11; typed_scripts = 10
+    typed_speedtree_spline = 10; node_pool_publication = 9; typed_anim_group = 9; typed_facegen = 8; typed_fade = 6
+    typed_script_params = 6; typed_script_run = 6; typed_speedtree_rt1 = 6; typed_speedtree_runs = 6
+    typed_leaves = 5; typed_after_draw = 4; typed_ai_queries = 4; typed_facegen_head = 4; save_maps = 3
+    typed_navmesh_edges = 3; typed_speedtree_00b23f10 = 3; typed_speedtree_rt2 = 3; par_render = 2
+    capture_run_mode = 1; compact_culling = 1; havok_bodies = 1; jg_editor_ids_compile = 1; menu_mouse_move = 1
+    par_bones = 1; par_manager = 1; par_tasks = 1; real_scda = 1; recursive_lock_publication = 1
+    scrap_heap_publication = 1; typed_archives = 1; typed_facegen_sizes = 1; water_clip_plane = 1; xinput_pad = 1
     xnvse_inline_arguments = 1; xnvse_line_reader = 1
 }
 $Unknown = 300
 # Shard 0 is the workspace job's share: it builds and tests every other crate and runs the lints first, about
-# $WorkspaceOwn seconds more than an engine tests job spends before its suites (run 46432453855: 43 minutes
-# against 4), so it starts that far behind.
-$WorkspaceOwn = 2300
+# $WorkspaceOwn seconds more than an engine tests job spends before its first suite (run 47663586522: 29 minutes
+# against 5.5), so it starts that far behind.
+$WorkspaceOwn = 1400
 
 # Cargo's own list of the workspace's test targets (tests/*.rs and any a Cargo.toml declares), by package.
 $meta = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
@@ -89,6 +93,11 @@ if ($shared.Count -ne 0) {
 foreach ($name in $Seconds.Keys) {
     if ($suites -cnotcontains $name) {
         Write-Output "::warning::ci-engine-tests.ps1 times a suite the engine no longer has: $name"
+    }
+}
+foreach ($name in $suites) {
+    if (-not $Seconds.ContainsKey($name)) {
+        Write-Output "::warning::ci-engine-tests.ps1 has no time for the suite $($name): it counts as $Unknown s"
     }
 }
 

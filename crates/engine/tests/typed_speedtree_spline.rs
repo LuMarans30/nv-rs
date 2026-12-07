@@ -1,8 +1,12 @@
 //! SpeedTree splines, their cache and the generators they use, against their translations.
 
 use engine as _;
+
+#[path = "speedtree/crt_fixture.rs"]
+mod crt_fixture;
 use engine_core::prelude::*;
 use engine_core::typed::diff::{Case, Diff, Input, MAIN_THREAD, OTHER_THREADS};
+use engine_core::typed::leaf;
 use engine_core::x87;
 use engine_typed::speedtree::{idv_random, random, spline, SPEEDTREE};
 use engine_typed::{crt::CRT, forms::FORMS};
@@ -18,6 +22,11 @@ const DENSITY_CALLS: u32 = 0x0301_0000;
 const DENSITY_LIMIT: u32 = DENSITY_CALLS + 4;
 const DENSITY_VALUE: u32 = DENSITY_CALLS + 8;
 const CLOCK: u32 = DENSITY_CALLS + 12;
+/// The thread data the FLS getter hands back.
+const THREAD_DATA: u32 = DENSITY_CALLS + 0x800;
+/// The FLS getter `TlsGetValue` answers.
+const FLS_GETTER: u32 = 0x0e7f_0000;
+const ONEXIT: u32 = 0x00ec_6553;
 
 const ROUNDING_BY_THREAD: [u32; 4] = [
     0x3eaa_aaab, // 1/3 rounded to a float.
@@ -39,6 +48,7 @@ impl SpeedtreeCases for Diff {
         self.family(&SPEEDTREE)
             .family(&CRT)
             .family(&FORMS)
+            .family(&leaf::LEAVES)
             // The Forms natives inline these string and allocator members.
             .ignore_calls(&[
                 0x0044_a7b0,
@@ -52,6 +62,9 @@ impl SpeedtreeCases for Diff {
                 0x0065_f7f0,
                 0x0068_15c0,
                 0x0082_5c00,
+                // The native CRT sqrt answers its dispatcher and body in place.
+                0x00ed_27c5,
+                0x00ec_605d,
             ])
     }
 }
@@ -70,8 +83,10 @@ fn ret_f(st0: f64) -> Ret {
     }
 }
 
+/// `MemoryManager::allocate` (`00aa3e40`), which `operator new` calls: `operator new` itself is
+/// native in the CRT family. The size is its second word, after the manager.
 fn allocate(e: &mut Engine, a: &[u32]) -> Ret {
-    ret(e.mem.alloc(a[0].max(4)))
+    ret(e.mem.alloc(a[1].max(4)))
 }
 
 fn delete(e: &mut Engine, a: &[u32]) -> Ret {
@@ -102,6 +117,7 @@ fn random_world(e: &mut Engine) {
         0x0102_e000,
         0x0107_d000,
         0x010a_5000,
+        0x011c_1000,
         0x011f_8000,
         0x011f_9000,
         0x0127_0000,
@@ -141,11 +157,17 @@ fn random_world(e: &mut Engine) {
     e.put_vtable(DENSITY_VTABLE, &[0, 0, 0, DENSITY_SLOT]);
     e.put_vtable(NORMAL_VTABLE, &[0, 0, 0, DENSITY_SLOT]);
     e.register(DENSITY_SLOT, density);
-    e.register(0x0040_1000, allocate);
+    e.register(0x00aa_3e40, allocate);
     e.register(0x0040_1030, delete);
-    e.register(0x00ec_adda, |e, _| ret(e.mem.u32(CLOCK)));
-    e.register(0x00ec_6cde, |_, a| ret_f(f64::take(a, &mut 0).abs()));
+    crt_fixture::install_clock(e, |e| e.mem.u32(CLOCK));
     e.register(0x00ec_ae30, |_, a| ret_f(f64::take(a, &mut 0).exp()));
+    // The thread data the C runtime's `fabs` sets `errno` in on a NaN, as `__getptd_noexit` (the
+    // crt family's) finds it: the FLS getter in the TLS slot (`TlsGetValue`) hands it back, and
+    // `GetLastError` and `SetLastError` keep the last error.
+    e.register(0x00fd_f094, |_, _| ret(0));
+    e.register(0x00fd_f1dc, |_, _| ret(0));
+    e.register(0x00fd_f044, |_, _| ret(FLS_GETTER));
+    e.register_double(FLS_GETTER, |_, _| ret(THREAD_DATA));
     for (address, message) in [
         (0x010a_5968, "Random number generator not initialised"),
         (0x010a_5998, "Newran: illegal combination"),
@@ -665,60 +687,6 @@ fn push_back_float(e: &mut Engine, a: &[u32]) -> Ret {
     Ret::default()
 }
 
-fn construct_sized_cvec(e: &mut Engine, a: &[u32]) -> Ret {
-    for i in 0..5 {
-        e.mem.set_u32(a[0] + 4 * i, 0);
-    }
-    let size = (a[1] as i32).min(5);
-    e.mem.set_i32(a[0] + 0x14, size);
-    ret(a[0])
-}
-
-fn cvec_length(e: &mut Engine, a: &[u32]) -> Ret {
-    let size = e.mem.i32(a[0] + 0x14);
-    let mut sum = 0.0f64;
-    for i in 0..size.max(0) as u32 {
-        let x = e.mem.f32(a[0] + 4 * i) as f64;
-        sum += x * x;
-    }
-    Ret {
-        st0: (sum.sqrt() as f32) as f64,
-        ..Ret::default()
-    }
-}
-
-fn erase_cvecs(e: &mut Engine, a: &[u32]) -> Ret {
-    let (this, out, position, last) = (a[0], a[1], a[3], a[5]);
-    let end = e.mem.u32(this + 0x10);
-    let removed = last - position;
-    let mut from = last;
-    let mut to = position;
-    while from != end {
-        for i in 0..6 {
-            let word = e.mem.u32(from + 4 * i);
-            e.mem.set_u32(to + 4 * i, word);
-        }
-        from += 0x18;
-        to += 0x18;
-    }
-    e.mem.set_u32(this + 0x10, end - removed);
-    e.mem.set_u32(out, a[2]);
-    e.mem.set_u32(out + 4, position);
-    ret(out)
-}
-
-fn uninit_copy(e: &mut Engine, a: &[u32]) -> Ret {
-    let bytes = e.mem.bytes(a[0], a[1].wrapping_sub(a[0]));
-    e.mem.write(a[2], &bytes);
-    ret(a[2] + (a[1] - a[0]))
-}
-
-fn copy_backward(e: &mut Engine, a: &[u32]) -> Ret {
-    let bytes = e.mem.bytes(a[0], a[1].wrapping_sub(a[0]));
-    e.mem.write(a[2] - (a[1] - a[0]), &bytes);
-    ret(a[2] - (a[1] - a[0]))
-}
-
 fn put_string(e: &mut Engine, text: &str) -> u32 {
     let string = e.mem.alloc(0x1c);
     write_string(e, string, text);
@@ -806,38 +774,6 @@ fn set_samples(e: &mut Engine, spline: u32, count: u32, f: impl Fn(u32) -> f32) 
     e.mem.set_u32(table + 0x14, buffer + 0x18 * count);
 }
 
-fn assign_spline(e: &mut Engine, a: &[u32]) -> Ret {
-    let (to, from) = (a[0], a[1]);
-    for offset in [0, 4, 8] {
-        let word = e.mem.u32(from + offset);
-        e.mem.set_u32(to + offset, word);
-    }
-    for (offset, stride) in [
-        (0x0c, 0x18),
-        (0x24, 0x18),
-        (0x3c, 4),
-        (0x54, 0x18),
-        (0x6c, 0x18),
-    ] {
-        let first = e.mem.u32(from + offset + 0x0c);
-        let bytes = e.mem.u32(from + offset + 0x10) - first;
-        let old = e.mem.u32(to + offset + 0x0c);
-        e.mem.free(old);
-        let (copy, end) = if first == 0 {
-            (0, 0)
-        } else {
-            let copy = e.mem.alloc(bytes.max(stride));
-            let data = e.mem.bytes(first, bytes);
-            e.mem.write(copy, &data);
-            (copy, copy + bytes)
-        };
-        e.mem.set_u32(to + offset + 0x0c, copy);
-        e.mem.set_u32(to + offset + 0x10, end);
-        e.mem.set_u32(to + offset + 0x14, end);
-    }
-    Ret::default()
-}
-
 const CACHE: u32 = 0x011f_8e2c;
 const ALLOCATE_FAIL_SIZE: u32 = CLOCK + 4;
 const INVALID_COUNT: u32 = CLOCK + 8;
@@ -862,8 +798,8 @@ fn spline_world(e: &mut Engine) {
     e.mem.set_cstr(0x010a_57e8, b"BezierSpline");
     e.mem.set_cstr(0x0101_9f08, b"%s");
     e.mem.set_cstr(0x0101_73c4, b"vector length error");
-    e.register(0x0040_1000, |e, a| {
-        if a[0] != 0 && a[0] == e.mem.u32(ALLOCATE_FAIL_SIZE) {
+    e.register(0x00aa_3e40, |e, a| {
+        if a[1] != 0 && a[1] == e.mem.u32(ALLOCATE_FAIL_SIZE) {
             ret(0)
         } else {
             allocate(e, a)
@@ -881,30 +817,11 @@ fn spline_world(e: &mut Engine) {
         Ret::default()
     });
     e.register(0x00ec_78f1, |_, a| ret(a[0]));
-    e.register(VECTOR_CVEC_CONSTRUCT, construct_vector);
     e.register(0x0065_d3a0, construct_vector);
     e.register(0x0065_f240, tidy_float_vector);
     e.register(0x0065_78e0, push_back_float);
-    e.register(0x00b1_e750, |e, a| {
-        e.mem.set_u32(a[0] + 0x10, e.mem.u32(a[0] + 0x0c));
-        Ret::default()
-    });
-    e.register(0x00b1_ffd0, erase_cvecs);
-    e.register(0x00b1_6890, |e, a| {
-        let node = e.mem.u32(a[0] + 4);
-        e.mem
-            .set_u32(a[0] + 4, node.wrapping_add(a[1].wrapping_mul(0x18)));
-        Ret::default()
-    });
-    e.register(0x00b3_c4b0, construct_sized_cvec);
-    e.register(0x00b3_c470, |e, a| construct_sized_cvec(e, &[a[0], 3]));
-    e.register(0x00b3_c5a0, cvec_length);
     e.register(0x00aa_7830, |_, _| Ret::default());
-    e.register(0x00b2_3aa0, |e, a| ret(e.mem.alloc(0x18 * a[0])));
-    e.register(0x00b2_5a90, uninit_copy);
-    e.register(0x00b1_6a10, copy_backward);
-    e.register(0x00b1_c7a0, assign_spline);
-    e.register(0x00ec_658f, |_, _| Ret::default());
+    e.register(ONEXIT, |_, a| ret(a[0]));
     e.register(0x00ec_8965, |_, a| {
         ret(u32::from(matches!(a[0], 9..=13 | 32)))
     });
@@ -927,12 +844,6 @@ fn spline_world(e: &mut Engine) {
     });
     e.register(0x00ac_9da0, |e, a| {
         ret(string_text(e, a[0]).cmp(&string_text(e, a[1])) as i32 as u32)
-    });
-    e.register(0x00b2_ac30, |e, a| {
-        ret(u32::from(e.mem.u32(a[0] + 4) == e.mem.u32(a[1] + 4)))
-    });
-    e.register(0x00b1_6830, |e, a| {
-        ret(u32::from(e.mem.u32(a[0] + 4) != e.mem.u32(a[1] + 4)))
     });
 }
 
@@ -1141,6 +1052,8 @@ fn prepare_cache(e: &mut Engine) {
 
 #[test]
 fn spline_cache_constructs_copies_and_drops_objects() {
+    // The native spline assignment reaches Forms' inline word-vector capacity checks.
+    const WORD_VECTOR_CAPACITY_CHECKS: &[u32] = &[0x0044_a2c0, 0x0044_abf0];
     Diff::new(entry!(
         0x00b3_7660,
         spline::cidv_bezier_spline_constructor(
@@ -1149,6 +1062,7 @@ fn spline_cache_constructs_copies_and_drops_objects() {
         ) -> Ptr<spline::CIdvBezierSpline>
     ))
     .speedtree()
+    .ignore_calls(WORD_VECTOR_CAPACITY_CHECKS)
     .inputs(&[Input::Of(&[0, 1, 2])])
     .setup(|e, c| {
         spline_world(e);
@@ -1177,6 +1091,7 @@ fn spline_cache_constructs_copies_and_drops_objects() {
         ) -> Ptr<spline::CIdvBezierSpline>
     ))
     .speedtree()
+    .ignore_calls(WORD_VECTOR_CAPACITY_CHECKS)
     .setup(|e, _| {
         spline_world(e);
         let from = new_spline(e);
@@ -1381,13 +1296,9 @@ fn cvec_operators_skip_writes_past_the_six_word_local() {
     fn setup(e: &mut Engine) -> (u32, u32, u32) {
         const SENTINEL: u32 = 0xcafe_babe;
         spline_world(e);
-        e.register(0x00b3_c4b0, |e, a| {
-            let returned = construct_sized_cvec(e, a);
-            e.mem.set_u32(a[0] + 0x18, SENTINEL);
-            returned
-        });
+        // The guest frame starts zeroed. The seventh word must stay untouched.
         e.register(0x00aa_7830, |e, a| {
-            assert_eq!(e.mem.u32(a[0] + 0x18), SENTINEL);
+            assert_eq!(e.mem.u32(a[0] + 0x18), 0);
             Ret::default()
         });
         let lhs = e.mem.alloc(7 * 4);
@@ -1395,10 +1306,11 @@ fn cvec_operators_skip_writes_past_the_six_word_local() {
         for at in [lhs, rhs] {
             e.mem.set_f32(at, 2.0);
             e.mem.set_u32(at + 0x14, 7);
-            e.mem.set_f32(at + 0x18, 123.0);
         }
+        e.mem.set_f32(lhs + 0x18, 123.0);
+        e.mem.set_f32(rhs + 0x18, 17.0);
         let out = e.mem.alloc(7 * 4);
-        e.mem.set_u32(out + 0x18, 0xcafe_babe);
+        e.mem.set_u32(out + 0x18, SENTINEL);
         (lhs, rhs, out)
     }
 
@@ -2244,10 +2156,13 @@ fn scale_subnormal_world(e: &mut Engine) -> Vec<u32> {
 
 fn normalize_subnormal_world(e: &mut Engine) -> Vec<u32> {
     spline_world(e);
-    e.register(0x00b3_c5a0, |_, _| {
-        ret_f(f64::from(f32::from_bits(0x3ff0_f737)))
-    });
-    args![cvec(e, &[f32::from_bits(0x0091_e064)])].to_vec()
+    // The tiny component does not change the stored sum of squares. The second component
+    // supplies the previous divisor through the real length computation.
+    let this = cvec(
+        e,
+        &[f32::from_bits(0x0091_e064), f32::from_bits(0x3ff0_f737)],
+    );
+    args![this].to_vec()
 }
 
 fn variance_subnormal_world(e: &mut Engine) -> Vec<u32> {

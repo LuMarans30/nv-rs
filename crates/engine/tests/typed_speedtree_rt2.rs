@@ -3,9 +3,11 @@
 use engine as _;
 use engine_core::prelude::*;
 use engine_core::typed::diff::{Case, Diff, Input, MAIN_THREAD, OTHER_THREADS};
+use engine_core::typed::leaf;
 use engine_typed::speedtree::speedtreert::CSpeedTreeRT;
-use engine_typed::speedtree::{geometry, tree_file, SPEEDTREE};
+use engine_typed::speedtree::{geometry, speedtreert, tree_file, SPEEDTREE};
 use engine_typed::{crt, forms, scene};
+use std::{cell::RefCell, rc::Rc};
 
 const SCENARIOS: &[u32] = &[0, 1, 2, 3];
 const INVALID_PARAMETER: u32 = 0x00ec_7c56;
@@ -20,6 +22,22 @@ fn answer(eax: u32) -> Ret {
     Ret {
         eax,
         ..Ret::default()
+    }
+}
+
+/// `__getptd_noexit` (`00ed1165`, in the crt family) finding `block` in the FLS slot: the getter in
+/// the TLS slot (`TlsGetValue`, which `___set_flsgetvalue`, the crt family's, reads) hands it back,
+/// and `GetLastError` and `SetLastError` keep the last error. Without a block, `__calloc_crt`
+/// (`00ed0d24`) has no memory for a new one, so the thread has no data (0).
+fn thread_data(e: &mut Engine, block: u32) {
+    const FLS_GETTER: u32 = 0x0e7f_0000;
+    e.map(0x011c_1000, 0x1000);
+    e.register(0x00fd_f094, |_, _| answer(0));
+    e.register(0x00fd_f1dc, |_, _| answer(0));
+    e.register(0x00fd_f044, |_, _| answer(FLS_GETTER));
+    e.register_double(FLS_GETTER, move |_, _| answer(block));
+    if block == 0 {
+        e.register(0x00ed_0d24, |_, _| answer(0));
     }
 }
 
@@ -125,7 +143,21 @@ fn tree(e: &mut Engine, levels: u32, lod: f32) -> u32 {
     tree
 }
 
+/// The stand-ins every tree test needs, with `atan2` (`00ec9760`): see [`world_naming_crt`].
 fn world(e: &mut Engine) {
+    world_naming_crt(e);
+    atan2_stand_in(e);
+}
+
+/// A stand-in for `atan2`, a CRT member: a test that has it names no CRT family.
+fn atan2_stand_in(e: &mut Engine) {
+    e.register(0x00ec_9760, |_, a| float(double(a).atan2(double(&a[2..]))));
+}
+
+/// [`world`] without its `atan2` stand-in, for tests that name the CRT family: `atan2` is a member
+/// there and runs as itself. A test that reaches `atan2` (the azimuth, and the leaf geometry and
+/// billboards through the camera angles) adds [`atan2_stand_in`] and names no CRT family.
+fn world_naming_crt(e: &mut Engine) {
     for page in [
         0x0101_1000,
         0x0101_2000,
@@ -181,11 +213,9 @@ fn world(e: &mut Engine) {
     text(e, 0x011f_8ba4, b"");
     for (addr, f) in [
         (
-            0x00ec_6cde,
-            (|_, a: &[u32]| float(double(a).abs())) as AbiFn,
+            0x00ec_9ac0,
+            (|_, a: &[u32]| float(double(a).powf(double(&a[2..])))) as AbiFn,
         ),
-        (0x00ec_9ac0, |_, a| float(double(a).powf(double(&a[2..])))),
-        (0x00ec_9760, |_, a| float(double(a).atan2(double(&a[2..])))),
         (0x00ec_9610, |_, a| float(double(a).asin())),
         (0x0065_f7a0, |e, a| answer(e.mem.alloc(a[1]))),
         (0x0064_df10, |e, a| {
@@ -203,11 +233,10 @@ fn world(e: &mut Engine) {
             Ret::default()
         }),
         (INVALID_PARAMETER, |_, _| Ret::default()),
-        (0x00b1_8860, |e, a| {
-            text(e, a[0], b"error");
-            answer(a[0])
+        (0x00ec_6cc4, |e, a| {
+            e.mem.set_cstr(a[0], b"error");
+            answer(5)
         }),
-        (0x00b2_ceb0, |_, _| Ret::default()),
         (0x00ec_78e0, |e, a| {
             words(e, a[0], &[0, 0, 0]);
             answer(a[0])
@@ -232,51 +261,20 @@ fn world(e: &mut Engine) {
         }),
         (0x00ec_db42, |_, _| answer(0x010a_51ec)),
         (0x00ec_7894, |_, _| panic!("tree file parse error")),
-        (0x00b3_e6c0, |_, a| answer(a[0])),
-        (0x00b3_e750, |e, a| {
-            e.mem.set_u32(a[0], a[1]);
-            Ret::default()
-        }),
-        (0x00b3_ea10, |e, a| {
-            words(e, a[1], &a[2..]);
-            Ret::default()
-        }),
-        (0x00b2_e9c0, |_, _| Ret::default()),
-        (0x00b2_88f0, |_, _| Ret::default()),
         (0x0044_d670, |e, _| answer(e.mem.alloc(8))),
-        (0x00b0_e510, |e, a| {
-            let first = e.mem.u32(a[0] + 0xc);
-            e.mem.set_u32(a[0] + 0x10, first);
-            words(e, a[1], &[a[2], a[3]]);
-            answer(a[1])
-        }),
-        (0x00b0_e880, |e, a| {
-            let first = e.mem.u32(a[0] + 0xc);
-            let count = e.mem.u32(a[0] + 0x10).wrapping_sub(first);
-            let old = if count == 0 {
-                Vec::new()
-            } else {
-                e.mem.bytes(first, count)
-            };
-            let next = vector(e, a[0], count + 0x1c, 0);
-            e.mem.write(next, &old);
-            let bits = e.mem.bytes(a[4], 0x1c);
-            e.mem.write(next + count, &bits);
-            let proxy = e.mem.u32(a[0]);
-            words(e, a[1], &[proxy, next + count]);
-            answer(a[1])
-        }),
     ] {
         e.register(addr, f);
     }
-    let thread_data = e.mem.alloc(0x40);
-    e.register_double(0x00ed_1165, move |_, _| answer(thread_data));
+    let block = e.mem.alloc(0x40);
+    thread_data(e, block);
 }
 
 fn throw_from(e: &mut Engine, address: u32, kind: &[u8]) {
     const THROW_INFO: u32 = 0x010a_5000;
     engine_core::cxx_exception::write_throw_info(e, THROW_INFO, 0, &[kind]);
-    let vtable = block(e, 8, &[0, 0x00b3_e6c0]);
+    const EXCEPTION_WHAT: u32 = 0x0f20_0010;
+    e.register(EXCEPTION_WHAT, |_, _| answer(0x010a_51ec));
+    let vtable = block(e, 8, &[0, EXCEPTION_WHAT]);
     let object = block(e, 16, &[vtable]);
     e.register_double(address, move |e, _| {
         engine_core::cxx_exception::throw(e, object, THROW_INFO)
@@ -301,14 +299,37 @@ const STRING_IN_PLACE: &[u32] = &[
     0x0068_15c0,
 ];
 
+/// The CRT functions SpeedTree's natives reach through `typed_call!` in the tests that stand in for
+/// `atan2` (`00ec9760`, a CRT member) and so name no CRT family: strlen, `_ftol2_sse`, `_errno` and
+/// memcpy go by address there. Every one of them has its own Diff in `typed_crt`.
+const CRT_BY_ADDRESS: &[u32] = &[
+    0x0040_1000,
+    0x00ec_9760,
+    0x00ec_6130,
+    0x00ec_62c0,
+    0x00ec_85e3,
+    0x00ec_44d0,
+];
+
 trait StringFamilies {
     fn string_families(self) -> Diff;
+
+    /// [`StringFamilies::string_families`] without the CRT family, for a test that reaches `atan2`.
+    fn string_families_doubling_atan2(self) -> Diff;
 }
 
 impl StringFamilies for Diff {
     fn string_families(self) -> Diff {
         self.family(&forms::FORMS)
             .family(&crt::CRT)
+            .family(&leaf::LEAVES)
+            .ignore_calls(STRING_IN_PLACE)
+    }
+
+    fn string_families_doubling_atan2(self) -> Diff {
+        self.family(&forms::FORMS)
+            .goes_by_address(CRT_BY_ADDRESS)
+            .family(&leaf::LEAVES)
             .ignore_calls(STRING_IN_PLACE)
     }
 }
@@ -344,7 +365,7 @@ fn lod_chunk() {
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(&[0, 1, 2])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.5);
         let data: &[u32] = match c.word(0) {
             0 => &[
@@ -357,6 +378,9 @@ fn lod_chunk() {
                 9009,
                 0x3f00_0100,
                 9005,
+                9007,
+                2,
+                9006,
                 9001,
             ],
             1 => &[9006],
@@ -372,7 +396,7 @@ fn lod_chunk() {
 #[test]
 fn parse_error_lifetime() {
     let setup = |e: &mut Engine, c: &Case, address: u32| {
-        world(e);
+        world_naming_crt(e);
         let object = e.mem.alloc(0x28);
         let message = e.mem.alloc(0x28);
         text(e, object + 0xc, b"message");
@@ -434,7 +458,7 @@ fn wind_chunk() {
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(&[0, 1, 2])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 0, 0.5);
         let data: &[u32] = match c.word(0) {
             0 => &[11002, 6, 11002, u32::MAX, 11001],
@@ -450,6 +474,8 @@ fn wind_chunk() {
 
 #[test]
 fn embedded_texture_chunk() {
+    let allocations = Rc::new(RefCell::new(Vec::new()));
+    let recorded_allocations = Rc::clone(&allocations);
     Diff::new(entry!(
         0x00b0_9960,
         tree_file::parse_embedded_tex_coords(Ptr<CSpeedTreeRT>, Ptr)
@@ -457,8 +483,8 @@ fn embedded_texture_chunk() {
     .string_families()
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(&[0, 1, 2, 3, 4, 5, 6, 7])])
-    .setup(|e, c| {
-        world(e);
+    .setup(move |e, c| {
+        world_naming_crt(e);
         let tree = tree(e, 0, 0.5);
         let scenario = c.word(0);
         e.mem.set_u8(FLIP_BILLBOARD_V, u8::from(scenario == 1));
@@ -490,11 +516,13 @@ fn embedded_texture_chunk() {
                 file(e, &data)
             }
             _ => {
-                e.register(ALLOCATE, |e, a| {
-                    if a[1] == 0x54 {
-                        return answer(e.mem.alloc(a[1]));
+                let allocations = Rc::clone(&recorded_allocations);
+                let mut first = true;
+                e.register_double(ALLOCATE, move |e, a| {
+                    allocations.borrow_mut().push(a[1]);
+                    if std::mem::take(&mut first) {
+                        return answer(e.mem.alloc(0x54));
                     }
-                    assert_eq!(a[1], u32::MAX);
                     panic!("oversized embedded texture array");
                 });
                 file_words(e, &[10002, 0x0800_0000])
@@ -505,12 +533,24 @@ fn embedded_texture_chunk() {
     .expect_stops(|c| matches!(c.word(0), 4 | 5 | 7))
     .run()
     .assert_same();
+    let allocations = allocations.borrow();
+    assert!(
+        !allocations.is_empty(),
+        "the overflow allocation must be reached"
+    );
+    for requests in allocations.chunks(2) {
+        assert_eq!(
+            requests,
+            [0x54, u32::MAX],
+            "embedded texture allocation sizes"
+        );
+    }
 }
 
 #[test]
 fn filename_strings() {
     let setup = |e: &mut Engine, c: &Case, address: u32| {
-        world(e);
+        world_naming_crt(e);
         let source = e.mem.alloc(0x1c);
         let out = e.mem.alloc(0x1c);
         let name: &[u8] = match c.word(0) {
@@ -558,7 +598,7 @@ fn filename_strings() {
 #[test]
 fn collision_objects() {
     let setup = |e: &mut Engine, c: &Case, address: u32| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 0, 0.5);
         let objects = e.mem.u32(tree + 0x58);
         let shapes = vector(e, objects, 0x38, 0);
@@ -627,7 +667,7 @@ fn collision_chunk() {
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(&[0, 1, 2, 3])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 0, 0.5);
         let data = match c.word(0) {
             0 => {
@@ -667,14 +707,20 @@ fn shape_vectors() {
             }
             3 => {
                 let first = vector(e, object, 0, 0);
-                e.mem.set_u32(object + 0x10, first - 0x1c);
-                e.mem.set_u32(object + 0x14, first - 0x1c);
+                e.mem.set_u32(object + 0xc, first + 0x1c);
+                e.register_double(INVALID_PARAMETER, move |e, _| {
+                    // The invalid range must be diagnosed before the insert uses the storage.
+                    e.mem.set_u32(object + 0xc, first);
+                    Ret::default()
+                });
                 e.register(0x0044_d670, |_, _| answer(0));
-                e.register(0x00b0_e880, |_, a| answer(a[1]));
             }
             _ => {}
         }
         if address == 0x00b0_e090 {
+            if c.word(0) == 0 {
+                e.call(0x00b0_dfb0, &args![object]);
+            }
             let shape = block(e, 0x1c, &[2, 1, 2, 3, 4, 5, 6]);
             vec![object, shape]
         } else {
@@ -886,7 +932,7 @@ fn strip_queries() {
 }
 
 fn geometry_fixture(e: &mut Engine, c: &Case) -> (u32, u32) {
-    world(e);
+    world_naming_crt(e);
     let case = c.word(0);
     let lod = match case % 5 {
         0 => 0.5,
@@ -899,13 +945,22 @@ fn geometry_fixture(e: &mut Engine, c: &Case) -> (u32, u32) {
     e.mem.set_u32(e.mem.u32(tree) + 0x78, 4);
     let leaf = e.mem.u32(tree + 8);
     let records = e.mem.alloc(4 * 0x44);
-    e.mem.set_u32(leaf + 0x2c, records);
-    e.mem.set_u16(leaf + 0x28, 4);
-    for offset in [4, 0xc, 0x10, 0x20, 0x24] {
-        e.mem.set_u32(leaf + offset, records);
-    }
+    let origins = block(e, 12, &[0.25f32, 0.125, -0.5].map(f32::to_bits));
+    let dimensions = block(e, 12, &[2.0f32, 3.0, 0.5].map(f32::to_bits));
+    let time_offsets = block(e, 4, &[0]);
+    let vertex_table = e.mem.alloc(4 * 4);
+    words(
+        e,
+        leaf + 4,
+        &[e.mem.u32(tree + 0x50), 1, time_offsets, vertex_table],
+    );
+    words(e, leaf + 0x1c, &[1, dimensions, origins, 4, records]);
     for level in 0..4 {
-        words(e, records + level * 0x44, &[0, 0, level, 0x3f80_0000]);
+        let vertices = block(e, 0x80, &[0x6b6b_6b6b; 0x80 / 4]);
+        e.mem.set_u32(vertex_table + level * 4, vertices);
+        let record = records + level * 0x44;
+        words(e, record, &[0, 0, level, 0x3f80_0000]);
+        e.mem.set_u8(record + 0x3c, u8::from(level == 2));
     }
     for offset in [4, 0x60] {
         let geometry = e.mem.u32(tree + offset);
@@ -984,12 +1039,13 @@ fn leaf_geometry_queries() {
         0x00b0_ad00,
         geometry::get_leaf_geometry_at_lod(Ptr<CSpeedTreeRT>, u32, f32)
     ))
-    .string_families()
+    .string_families_doubling_atan2()
     .family(&SPEEDTREE)
     .family(&scene::SCENE)
     .inputs(&[Input::Of(GEOMETRY_CASES)])
     .setup(|e, c| {
         let (tree, out) = geometry_fixture(e, c);
+        atan2_stand_in(e);
         let lod: f32 = match c.word(0) {
             1 => 0.0,
             2 | 12 => 0.2,
@@ -1008,12 +1064,13 @@ fn leaf_geometry_queries() {
         0x00b0_bc00,
         geometry::get_leaf_geometry(Ptr<CSpeedTreeRT>, u32, u16)
     ))
-    .string_families()
+    .string_families_doubling_atan2()
     .family(&SPEEDTREE)
     .family(&scene::SCENE)
     .inputs(&[Input::Of(GEOMETRY_CASES)])
     .setup(|e, c| {
         let (tree, out) = geometry_fixture(e, c);
+        atan2_stand_in(e);
         if c.word(0) == 12 {
             // Method 1 with four leaf levels blends levels 3 and 4 when billboards are on.
             e.mem.set_f32(e.mem.u32(tree) + 0x14, 0.2);
@@ -1030,12 +1087,13 @@ fn geometry_flags() {
         0x00b0_ab20,
         geometry::get_geometry(Ptr<CSpeedTreeRT>, u32, u32, u16, u16, u16)
     ))
-    .string_families()
+    .string_families_doubling_atan2()
     .family(&SPEEDTREE)
     .family(&scene::SCENE)
     .inputs(&[Input::Of(&[0, 1, 2, 3, 4, 5, 6])])
     .setup(|e, c| {
         let (tree, out) = geometry_fixture(e, c);
+        atan2_stand_in(e);
         e.mem.set_u8(tree + 0x6c, u8::from(c.word(0) >= 2));
         let case = c.word(0);
         match case {
@@ -1055,6 +1113,12 @@ fn geometry_flags() {
 fn billboard_records() {
     let setup = |e: &mut Engine, c: &Case, address: u32| {
         let (tree, out) = geometry_fixture(e, c);
+        // The 360-degree billboards reach `atan2` through the camera angles; the billboard geometry
+        // doesn't, and names the CRT family.
+        let reaches_atan2 = address == 0x00b0_c050;
+        if reaches_atan2 {
+            atan2_stand_in(e);
+        }
         let current = e.mem.u32(tree) + 0x14;
         if c.word(0) >= 5 {
             e.mem.set_f32(current, 0.0);
@@ -1080,7 +1144,9 @@ fn billboard_records() {
         if c.word(0) == 15 {
             // An azimuth beyond one turn makes the reversed level wrap more than once.
             e.mem.set_u16(tree + 0x54, 2);
-            e.register(0x00ec_9760, |_, _| float(12.0 * std::f64::consts::PI));
+            if reaches_atan2 {
+                e.register(0x00ec_9760, |_, _| float(12.0 * std::f64::consts::PI));
+            }
         }
         if address == 0x00b0_c050 {
             vec![tree, out, if c.word(0) >= 8 { 0x20 } else { 0 }]
@@ -1092,7 +1158,7 @@ fn billboard_records() {
         0x00b0_c050,
         geometry::get_billboards_360(Ptr<CSpeedTreeRT>, u32, u32)
     ))
-    .string_families()
+    .string_families_doubling_atan2()
     .family(&SPEEDTREE)
     .family(&scene::SCENE)
     .inputs(&[Input::Of(&[
@@ -1120,6 +1186,7 @@ fn billboard_records() {
 fn azimuth() {
     Diff::new(entry!(0x00b0_c470, geometry::azimuth(Ptr) -> f32))
         .family(&SPEEDTREE)
+        .goes_by_address(&[0x00ec_9760])
         .inputs(&[Input::F32, Input::F32])
         .float_sweep(12)
         .setup(|e, c| {
@@ -1131,6 +1198,7 @@ fn azimuth() {
     // The subnormal product rounds to different words at 24 and 53 bits.
     Diff::new(entry!(0x00b0_c470, geometry::azimuth(Ptr) -> f32))
         .family(&SPEEDTREE)
+        .goes_by_address(&[0x00ec_9760])
         .setup(|e, _| {
             world(e);
             vec![block(e, 12, &[1.0f32.to_bits(), 0x0001_0004, 0])]
@@ -1178,11 +1246,12 @@ fn transition_values() {
     ))
     .family(&SPEEDTREE)
     .family(&crt::CRT)
+    .family(&leaf::LEAVES)
     .inputs(&[Input::Of(&[
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
     ])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         if c.word(0) == 15 {
             // Rounding pow to 0.5 makes 0.5 * 510 - 255 exactly zero.
             e.register(0x00ec_9ac0, |_, _| float(0.5 + 2.0f64.powi(-26)));
@@ -1271,7 +1340,7 @@ fn lod_size_adjustments() {
     .family(&scene::SCENE)
     .inputs(&[Input::Of(&[0, 1, 2, 3, 4, 5])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let (levels, factor) = match c.word(0) {
             1 => (0, 0x3eaa_aaab),
             5 => (6, 0x3e80_0001),
@@ -1305,16 +1374,18 @@ fn delete_frond_geometry() {
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(&[0, 1, 2, 3, 4, 5, 6, 7])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.0);
+        let geometry = e.mem.u32(tree + 0x60);
+        e.call(0x00b2_e810, &args![geometry, 0, 1]);
         match c.word(0) {
             1 => e.mem.set_u8(tree + 0x45, 0),
             2 => e.mem.set_u32(tree + 0x60, 0),
             3 => e.mem.set_u32(tree + 0x34, tree),
             4 => e.mem.set_u32(tree + 0x30, 0),
             5 => e.mem.set_u32(e.mem.u32(tree + 0x30), 2),
-            6 => throw_from(e, 0x00b2_e9c0, STD_EXCEPTION_NAME),
-            7 => throw_from(e, 0x00b2_e9c0, OTHER_EXCEPTION_NAME),
+            6 => throw_from(e, 0x0040_1030, STD_EXCEPTION_NAME),
+            7 => throw_from(e, 0x0040_1030, OTHER_EXCEPTION_NAME),
             _ => {}
         }
         vec![tree]
@@ -1329,18 +1400,23 @@ fn projected_shadow() {
         0x00b0_cd40,
         tree_file::parse_projected_shadow(Ptr<CSpeedTreeRT>, Ptr)
     ))
+    .string_families()
     .family(&SPEEDTREE)
     .inputs(&[Input::Flag])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.0);
-        let file = file_words(e, &[18001]);
         if c.word(0) == 0 {
             e.register(ALLOCATE, |_, _| answer(0));
-            e.register(0x00b3_e750, |_, _| Ret::default());
         }
-        vec![tree, file]
+        let tags: &[u32] = if c.word(0) == 0 {
+            &[18001]
+        } else {
+            &[18002, 0x3f80_0000, 0, 0, 18003, 0, 0x3f80_0000, 0, 18001]
+        };
+        vec![tree, file_words(e, tags)]
     })
+    .expect_stops(|c| c.word(0) == 0)
     .run()
     .assert_same();
 }
@@ -1353,10 +1429,26 @@ fn self_shadow_coordinates() {
     ))
     .family(&SPEEDTREE)
     .family(&scene::SCENE)
+    .family(&crt::CRT)
+    .ignore_calls(&[0x00ed_27c5, 0x00ec_605d])
     .inputs(&[Input::Of(&[0, 1, 2, 3, 4, 5, 6])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.0);
+        let shadow = e.mem.u32(tree + 0x50);
+        words(e, shadow, &[0x3f80_0000, 0, 0, 0, 0x3f80_0000, 0]);
+        for offset in [4, 0x60] {
+            let geometry = e.mem.u32(tree + offset);
+            let vertex = vector(e, geometry + 0x88, 12, 0);
+            words(e, vertex, &[0x3f00_0001, 0, 0]);
+            vector(e, geometry + 0x148, 0, 8);
+        }
+        let coords = e.mem.u32(tree + 0x4c);
+        words(
+            e,
+            coords + 0x34,
+            &[0, 0, 0x3f80_0000, 0, 0, 0x3f80_0000, 0, 0],
+        );
         match c.word(0) {
             1 => e.mem.set_u32(tree + 0x4c, 0),
             2 => e.mem.set_u32(tree + 4, 0),
@@ -1365,11 +1457,15 @@ fn self_shadow_coordinates() {
             5 => {
                 let branch = e.mem.u32(tree + 4);
                 let other = e.mem.alloc(0x54);
-                e.register_double(0x00b3_ea10, move |e, a| {
-                    if a[1] == branch {
+                words(e, other + 0x34, &[0x3f00_0000; 8]);
+                e.register_double(0x0065_78e0, move |e, a| {
+                    let end = e.mem.u32(a[0] + 0x10);
+                    assert!(end < e.mem.u32(a[0] + 0x14));
+                    e.mem.set_u32(end, e.mem.u32(a[1]));
+                    e.mem.set_u32(a[0] + 0x10, end + 4);
+                    if a[0] == branch + 0x148 {
                         e.mem.set_u32(tree + 0x4c, other);
                     }
-                    words(e, a[1], &a[2..]);
                     Ret::default()
                 });
             }
@@ -1399,7 +1495,7 @@ fn self_shadow_coordinates() {
 #[test]
 fn texture_names() {
     let setup = |e: &mut Engine, c: &Case, address: u32| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.0);
         if c.word(0) == 4 {
             throw_from(e, ALLOCATE, OTHER_EXCEPTION_NAME);
@@ -1417,10 +1513,21 @@ fn texture_names() {
             0,
         );
         let frond_textures = vector(e, fronds + 0x50, 0x2c * 2 * u32::from(c.word(0) != 0), 0);
-        text(e, leaf_textures + 0x14, b"leaf.dds");
+        let leaf_storage = e.mem.block_size(leaf_textures).unwrap();
+        let leaf_name = |e: &mut Engine, index: u32, name: &[u8]| {
+            let offset = index * 0x54 + 0x14;
+            assert!(
+                offset + 0x1c <= leaf_storage,
+                "leaf texture {index} exceeds its fixture allocation"
+            );
+            text(e, leaf_textures + offset, name);
+        };
+        leaf_name(e, 0, b"leaf.dds");
         text(e, frond_textures, b"leafless_frond_atlas.dds");
+        if !matches!(c.word(0), 0 | 6) {
+            leaf_name(e, 1, b"secondary_leaf_atlas.dds");
+        }
         if c.word(0) != 0 {
-            text(e, leaf_textures + 0x54 + 0x14, b"secondary_leaf_atlas.dds");
             text(e, frond_textures + 0x2c, b"frond.dds");
         }
         if c.word(0) == 6 {
@@ -1475,7 +1582,7 @@ fn user_data() {
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(SCENARIOS)])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.0);
         let mut data = 19099u32.to_le_bytes().to_vec();
         match c.word(0) {
@@ -1493,7 +1600,7 @@ fn user_data() {
         .family(&crt::CRT)
         .inputs(&[Input::Flag])
         .setup(|e, c| {
-            world(e);
+            world_naming_crt(e);
             let text = e.mem.alloc(8);
             if c.word(0) != 0 {
                 e.mem.write(text, b"oak\0");
@@ -1539,7 +1646,7 @@ fn composite_map() {
     .family(&SPEEDTREE)
     .inputs(&[Input::Of(&[0, 1, 2, 3, 4, 5])])
     .setup(|e, c| {
-        world(e);
+        world_naming_crt(e);
         let tree = tree(e, 4, 0.0);
         let file = match c.word(0) {
             0 => {
@@ -1603,4 +1710,22 @@ fn stored_products_round_at_the_running_threads_precision() {
     });
     set_control_word(original);
     assert_eq!(results, [[0x0040_0080; 2], [0x0040_007f; 2]]);
+}
+
+#[test]
+fn tree_user_data_reads_only_the_requested_word() {
+    Diff::new(entry!(
+        0x00b0_d5d0,
+        speedtreert::tree_user_data_word(Ptr<speedtreert::CSpeedTreeRT>) -> u32
+    ))
+    .family(&SPEEDTREE)
+    .inputs(&[Input::Of(&[0, 0x3f80_0001, 0xfedc_ba98])])
+    .setup(|e, case| {
+        let this = e.mem.alloc(0x74);
+        e.mem.write(this, &[0xa5; 0x74]);
+        e.mem.set_u32(this + 0x68, case.word(0));
+        vec![this]
+    })
+    .run()
+    .assert_same();
 }
