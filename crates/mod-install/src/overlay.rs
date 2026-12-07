@@ -59,6 +59,7 @@
 //! words. The caps are parameters of [`build_with`] so tests can lower them.
 
 use crate::fsops::{self, act, Guard, Op};
+use game_code_page::Page;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -731,21 +732,28 @@ pub fn build_with(
         layers,
         target,
         plugins_txt,
-        Vec::new(),
+        None,
         caps,
         Links::Hard(linker),
     )
 }
 
 /// Keep the base profile's active plugins and use symlinks on Android app storage.
+/// The synced mods supply plugin files, not lists. Encode their names using `NV_CODE_PAGE`.
 pub fn build_for_android(
     game: &Path,
     layers: &[PathBuf],
     target: &Path,
     base_plugins_txt: &Path,
     plugins_txt: &Path,
+    code_page_setting: Option<&str>,
 ) -> Result<Built, ModError> {
-    let base_plugins = match std::fs::read(base_plugins_txt) {
+    let number = game_code_page::chosen(code_page_setting).map_err(|step| ModError {
+        kind: Failure::Other,
+        step,
+    })?;
+    let page = game_code_page::page(number).expect("a provided code page");
+    let base = match std::fs::read(base_plugins_txt) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(describe("reading", base_plugins_txt, e)),
@@ -759,10 +767,15 @@ pub fn build_for_android(
         layers,
         target,
         plugins_txt,
-        base_plugins,
+        Some(AndroidPlugins { base, page }),
         Caps::default(),
         links,
     )
+}
+
+struct AndroidPlugins {
+    base: Vec<u8>,
+    page: &'static Page,
 }
 
 enum Links<'a> {
@@ -776,7 +789,7 @@ fn build_using(
     layers: &[PathBuf],
     target: &Path,
     plugins_txt: &Path,
-    base_plugins: Vec<u8>,
+    android: Option<AndroidPlugins>,
     caps: Caps,
     links: Links<'_>,
 ) -> Result<Built, ModError> {
@@ -866,11 +879,7 @@ fn build_using(
             }
         }
     }
-    let own_list = layers
-        .last()
-        .and_then(|layer| std::fs::read(layer.join("plugins.txt")).ok());
-    let plugin_list = collect_plugins(&present, &layer_plugins, caps, own_list, &mut built)?;
-    let plugin_list = merge_base_plugins(base_plugins, plugin_list);
+    let plugin_list = collect_plugins(&present, &layer_plugins, caps, layers, android, &mut built)?;
     // What it holds now: the record, when the folder is a plain folder (never a link at its
     // place) and the record is whole and valid.
     let plain_target =
@@ -1001,7 +1010,8 @@ fn collect_plugins(
     present: &BTreeSet<String>,
     layer_plugins: &[Vec<(String, PathBuf)>],
     caps: Caps,
-    own_list: Option<Vec<u8>>,
+    layers: &[PathBuf],
+    android: Option<AndroidPlugins>,
     built: &mut Built,
 ) -> Result<Vec<u8>, ModError> {
     let headers = |plugins: &[(String, PathBuf)]| -> Result<Vec<(String, Vec<u8>)>, ModError> {
@@ -1022,6 +1032,13 @@ fn collect_plugins(
         }
         all.into_values().collect()
     };
+    if let Some(AndroidPlugins { base, page }) = android {
+        let generated = plugin_list(present, &headers(&by_name(layer_plugins))?);
+        return merge_base_plugins(base, &generated, page);
+    }
+    let own_list = layers
+        .last()
+        .and_then(|layer| std::fs::read(layer.join("plugins.txt")).ok());
     Ok(match own_list {
         Some(mut own) => {
             let named: BTreeSet<String> = String::from_utf8_lossy(&own)
@@ -1053,27 +1070,44 @@ fn collect_plugins(
     })
 }
 
-fn merge_base_plugins(mut base: Vec<u8>, extra: Vec<u8>) -> Vec<u8> {
-    if base.is_empty() {
-        return extra;
-    }
-    fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+fn merge_base_plugins(
+    mut base: Vec<u8>,
+    generated: &str,
+    page: &Page,
+) -> Result<Vec<u8>, ModError> {
+    let name_key = |bytes: &[u8]| -> Vec<u16> {
         bytes
-            .split(|&b| b == b'\n')
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-    }
-    // Keep the original bytes: the base list may use the game's code page rather than UTF-8.
-    let mut named: BTreeSet<Vec<u8>> = lines(&base).map(<[u8]>::to_ascii_lowercase).collect();
-    for line in lines(&extra).filter(|line| !line.is_empty()) {
-        if named.insert(line.to_ascii_lowercase()) {
-            if !base.ends_with(b"\n") {
+            .iter()
+            .map(|&b| game_code_page::upper(page.unit(b)))
+            .collect()
+    };
+    // Keep the base bytes verbatim. Compare names in the game's case table, not as UTF-8.
+    let mut named: BTreeSet<_> = base
+        .split(|&b| b == b'\n')
+        .map(|line| name_key(line.strip_suffix(b"\r").unwrap_or(line)))
+        .collect();
+    for name in generated.lines() {
+        let units: Vec<_> = name.encode_utf16().collect();
+        let (bytes, lossy) = page.to_ansi_units(&units, b'?', false);
+        if lossy {
+            // A best-fit or replacement name can name a different file.
+            return Err(ModError {
+                kind: Failure::Other,
+                step: format!(
+                    "Plugin {name:?} cannot be named in Windows code page {}. Rename it or disable its mod.",
+                    page.number
+                ),
+            });
+        }
+        if named.insert(name_key(&bytes)) {
+            if !base.is_empty() && !base.ends_with(b"\n") {
                 base.extend_from_slice(b"\r\n");
             }
-            base.extend_from_slice(line);
+            base.extend_from_slice(&bytes);
             base.extend_from_slice(b"\r\n");
         }
     }
-    base
+    Ok(base)
 }
 
 fn write_plugins(guard: &Guard, plugins_txt: &Path, list: &[u8]) -> Result<(), ModError> {

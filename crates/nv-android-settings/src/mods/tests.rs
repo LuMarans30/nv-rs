@@ -53,7 +53,7 @@ fn synced_folders_respect_order_and_flags_without_changing_the_synced_game() {
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("FalloutNV.esm"), b"base").unwrap();
     fs::write(dir.join("game/.game-source"), b"Synced game").unwrap();
-    assert_eq!(prepare(&dir).unwrap(), "game");
+    assert_eq!(prepare(&dir, None).unwrap(), "game");
 
     let early = dir.join(FOLDER_MODS).join("Earlier");
     let late = dir.join(FOLDER_MODS).join("later");
@@ -64,7 +64,7 @@ fn synced_folders_respect_order_and_flags_without_changing_the_synced_game() {
     fs::write(early.join("One.esp"), b"another plugin").unwrap();
     let plugin = dir.join("modgame/Data/Test.esp");
     let plugins = dir.join(".local/share/nv-rs/mods/AppData/Local/FalloutNV/plugins.txt");
-    let prepare_mods = || assert_eq!(prepare(&dir).unwrap(), "mods");
+    let prepare_mods = || assert_eq!(prepare(&dir, None).unwrap(), "mods");
     prepare_mods();
     assert_eq!(fs::read(&plugin).unwrap(), b"later");
     assert!(fs::read_to_string(&plugins).unwrap().contains("One.esp"));
@@ -94,7 +94,7 @@ fn synced_folders_respect_order_and_flags_without_changing_the_synced_game() {
     prepare_mods();
     assert_eq!(fs::read(&plugin).unwrap(), b"early");
     fs::remove_dir_all(dir.join(FOLDER_MODS)).unwrap();
-    assert_eq!(prepare(&dir).unwrap(), "game");
+    assert_eq!(prepare(&dir, None).unwrap(), "game");
     assert!(!plugin.exists());
     assert_eq!(fs::read(data.join("FalloutNV.esm")).unwrap(), b"base");
     assert!(!data.join("Test.esp").exists());
@@ -112,27 +112,54 @@ fn modded_launch_keeps_the_base_profiles_enabled_plugins() {
     let layer = dir.join(FOLDER_MODS).join("Example");
     fs::create_dir_all(&layer).unwrap();
     fs::write(layer.join("Test.esp"), b"mod").unwrap();
+    fs::write(layer.join("Café.esp"), b"mod").unwrap();
     let profiles = dir.join(".local/share/nv-rs");
     let relative = Path::new("AppData/Local/FalloutNV/plugins.txt");
     let base_list = profiles.join("game").join(relative);
     let modded_list = profiles.join("mods").join(relative);
     fs::create_dir_all(base_list.parent().unwrap()).unwrap();
-    let original = b"falloutnv.ESM\r\nCaf\xe9.esp";
-    fs::write(&base_list, original).unwrap();
-
-    assert_eq!(prepare(&dir).unwrap(), "mods");
-    assert_eq!(fs::read(&base_list).unwrap(), original);
-    assert_eq!(
-        fs::read(&modded_list).unwrap(),
-        b"falloutnv.ESM\r\nCaf\xe9.esp\r\nTest.esp\r\n"
-    );
+    for original in [
+        b"# Caf\xe9\nfalloutnv.ESM\r\nCaf\xe9.esp".as_slice(),
+        b"# Caf\xe9\nfalloutnv.ESM\r\nCAF\xc9.ESP".as_slice(),
+    ] {
+        fs::write(&base_list, original).unwrap();
+        assert_eq!(prepare(&dir, None).unwrap(), "mods");
+        assert_eq!(fs::read(&base_list).unwrap(), original);
+        assert_eq!(
+            fs::read(&modded_list).unwrap(),
+            [original, b"\r\nTest.esp\r\n"].concat()
+        );
+    }
     assert!(dir.join("modgame/Data/Unlisted.esp").is_file());
 
     fs::write(&base_list, b"Unlisted.esp\n").unwrap();
-    assert_eq!(prepare(&dir).unwrap(), "mods");
+    assert_eq!(prepare(&dir, None).unwrap(), "mods");
+    assert_eq!(fs::read(&base_list).unwrap(), b"Unlisted.esp\n");
     assert_eq!(
         fs::read(&modded_list).unwrap(),
-        b"Unlisted.esp\nTest.esp\r\n"
+        b"Unlisted.esp\nCaf\xe9.esp\r\nTest.esp\r\n"
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn generated_plugins_use_the_selected_code_page_without_a_base_list() {
+    let dir = std::env::temp_dir().join(format!(
+        "nv-android-plugin-code-page-{}",
+        std::process::id()
+    ));
+    let data = dir.join("game/Data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("FalloutNV.esm"), b"base").unwrap();
+    let layer = dir.join(FOLDER_MODS).join("Example");
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(layer.join("Ж.esp"), b"mod").unwrap();
+    let modded = dir.join(".local/share/nv-rs/mods/AppData/Local/FalloutNV/plugins.txt");
+
+    let error = prepare(&dir, None).unwrap_err().to_string();
+    assert!(error.contains("Ж.esp") && error.contains("1252"), "{error}");
+    assert!(!modded.exists());
+    assert_eq!(prepare(&dir, Some("1251")).unwrap(), "mods");
+    assert_eq!(fs::read(&modded).unwrap(), b"\xc6.esp\r\n");
     fs::remove_dir_all(dir).unwrap();
 }

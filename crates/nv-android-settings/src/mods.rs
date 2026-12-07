@@ -113,7 +113,7 @@ fn enabled_folder_mods(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(folders.into_iter().map(|(_, _, folder)| folder).collect())
 }
 
-fn prepare(files: &Path) -> io::Result<String> {
+fn prepare(files: &Path, code_page_setting: Option<&str>) -> io::Result<String> {
     let game = files.join("game");
     let folder_mods = files.join(FOLDER_MODS);
     let enabled = enabled_folder_mods(&folder_mods)?;
@@ -137,6 +137,7 @@ fn prepare(files: &Path) -> io::Result<String> {
         &target,
         &profiles.join("game").join(plugins),
         &profiles.join("mods").join(plugins),
+        code_page_setting,
     )
     .map_err(|e| io::Error::other(e.step))?;
     Ok("mods".into())
@@ -175,7 +176,7 @@ mod bridge {
                     &arg,
                     room.max(0) as u64,
                 ),
-                "prepare" => prepare(files),
+                "prepare" => prepare(files, std::env::var("NV_CODE_PAGE").ok().as_deref()),
                 _ => Err(io::Error::other("Unknown mod action.")),
             };
             match result {
