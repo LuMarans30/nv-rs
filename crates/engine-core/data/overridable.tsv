@@ -145,6 +145,8 @@
 00a5b630	0	JG,JIP
 00a5b690	0	JG,JIP
 00a5fe30	1	nv-rs texture files read before the renderer's lock
+00a61890	1	nv-rs crash and leak fixes
+00a61a60	1	nv-rs crash and leak fixes
 00aa14d0	0	ModLimitFix,nv-rs direct file access
 00aa15f0	1	ModLimitFix,nv-rs direct file access
 00aa16d0	1	ModLimitFix,nv-rs direct file access
@@ -176,6 +178,7 @@
 00ad89e0	0	ITR
 00ad8b60	0	ITR
 00ae5a50	2	ITR
+00aea4d0	1	nv-rs audio thread stopped at quit
 00afa550	0	JG,nv-rs direct file access
 00afa750	0	JG,nv-rs direct file access
 00afac20	0	JG,nv-rs direct file access
