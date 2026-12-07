@@ -9,17 +9,28 @@ import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** A read/write SAF tree; document IDs are never treated as filesystem paths. */
-final class PlayerDataTree implements PlayerDataMigration.Destination {
+final class PlayerDataTree {
     private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
-    private static final String PREVIOUS = PlayerDataMigration.TEMP_PREFIX + "previous-";
+    static final String MODS_FOLDER = "mods";
+    private static final String PREVIOUS = PlayerDataPaths.TEMP_PREFIX + "previous-";
     private final ContentResolver resolver;
     private final Uri tree, root;
     private final Map<Uri, Listing> listings = new java.util.LinkedHashMap<>();
@@ -70,13 +81,19 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
             if (extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
                     || extras.getString(DocumentsContract.EXTRA_ERROR) != null))
                 throw new IOException("The player data folder is not available yet.");
+            int idCol = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
+            int nameCol = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
+            int mimeCol = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
+            int sizeCol = cursor.getColumnIndex(Document.COLUMN_SIZE);
+            int modifiedCol = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED);
             List<Item> result = new ArrayList<>();
             while (cursor.moveToNext()) {
-                String name = cursor.getString(1);
-                if (!PlayerDataMigration.safeName(name)) continue;
-                Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0));
-                result.add(new Item(uri, name, Document.MIME_TYPE_DIR.equals(cursor.getString(2)),
-                        cursor.getLong(3), cursor.getLong(4)));
+                String name = cursor.getString(nameCol);
+                if (!PlayerDataPaths.safeName(name)) continue;
+                Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(idCol));
+                long size = sizeCol < 0 || cursor.isNull(sizeCol) ? -1 : cursor.getLong(sizeCol);
+                long modified = modifiedCol < 0 || cursor.isNull(modifiedCol) ? 0 : cursor.getLong(modifiedCol);
+                result.add(new Item(uri, name, Document.MIME_TYPE_DIR.equals(cursor.getString(mimeCol)), size, modified));
             }
             if (onWriteFailure != null) {
                 if (listings.size() >= 32) listings.clear();
@@ -86,10 +103,13 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
         }
     }
 
-    private Item find(Uri parent, String name) throws IOException {
+    private Item find(Uri parent, String name) throws IOException { return findIn(children(parent), name); }
+
+    private static Item findIn(List<Item> items, String name) throws IOException {
         Item found = null;
-        for (Item item : children(parent)) {
-            if (!PlayerDataMigration.key(name).equals(PlayerDataMigration.key(item.name))) continue;
+        String key = PlayerDataPaths.key(name);
+        for (Item item : items) {
+            if (!key.equals(PlayerDataPaths.key(item.name))) continue;
             if (found != null) throw new IOException("More than one copy of " + name + " was found.");
             found = item;
         }
@@ -103,8 +123,8 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
     void checkWritable() throws IOException {
         for (Item item : children(root)) rejectGameFile(item.name);
         recover(root, "");
-        Item saves = find(root, PlayerDataMigration.SAVES);
-        if (saves != null && saves.directory) recover(saves.uri, PlayerDataMigration.SAVES + "/");
+        Item saves = find(root, PlayerDataPaths.SAVES);
+        if (saves != null && saves.directory) recover(saves.uri, PlayerDataPaths.SAVES + "/");
         // Some providers offer a grant to a tree but don't support creating, renaming or deleting.
         Uri probe = create(root, "application/octet-stream", tempName("probe"));
         try {
@@ -120,11 +140,11 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
     private void recover(Uri parent, String base) throws IOException {
         List<Item> items = children(parent);
         java.util.Set<String> names = new java.util.HashSet<>();
-        for (Item item : items) names.add(PlayerDataMigration.key(item.name));
+        for (Item item : items) names.add(PlayerDataPaths.key(item.name));
         for (Item item : items) {
             if (item.directory || !item.name.startsWith(PREVIOUS)) continue;
             String original = item.name.substring(PREVIOUS.length());
-            if (PlayerDataMigration.managed(base + original) && names.add(PlayerDataMigration.key(original)))
+            if (PlayerDataPaths.managed(base + original) && names.add(PlayerDataPaths.key(original)))
                 requireName(rename(item.uri, original), original);
         }
     }
@@ -132,40 +152,6 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
     private static void rejectGameFile(String name) throws IOException {
         if (name.equalsIgnoreCase("FalloutNV.exe") || name.equalsIgnoreCase("FalloutNV.esm"))
             throw new IOException("Choose a separate player data folder, not the game installation or its Data folder.");
-    }
-
-    @Override public Map<String, PlayerDataMigration.Entry> files() throws IOException {
-        Map<String, PlayerDataMigration.Entry> files = new java.util.HashMap<>();
-        java.util.Set<String> directories = new java.util.HashSet<>();
-        for (Item item : children(root)) {
-            String name = item.name;
-            rejectGameFile(name);
-            if (PlayerDataMigration.managed(name)) {
-                if (item.directory) throw new IOException(name + " is a folder, not a file.");
-                add(files, name, item);
-            } else if (name.equalsIgnoreCase(PlayerDataMigration.SAVES) || name.equalsIgnoreCase(PlayerDataMigration.MODS)) {
-                if (!item.directory) throw new IOException(name + " is not a folder.");
-                if (!directories.add(PlayerDataMigration.key(name))) throw new IOException("More than one " + name + " folder.");
-                collect(files, name, item.uri, 1);
-            }
-        }
-        return files;
-    }
-
-    private void collect(Map<String, PlayerDataMigration.Entry> files, String base, Uri dir, int depth) throws IOException {
-        for (Item item : children(dir)) {
-            String path = base + "/" + item.name;
-            if (!PlayerDataMigration.managed(path)) continue;
-            if (!item.directory) add(files, path, item);
-            else if (!base.equalsIgnoreCase(PlayerDataMigration.SAVES)) {
-                if (depth >= PlayerDataMigration.MAX_DEPTH) throw new IOException("The mod files folder is nested too deeply.");
-                collect(files, path, item.uri, depth + 1);
-            }
-        }
-    }
-
-    private void add(Map<String, PlayerDataMigration.Entry> files, String name, Item item) throws IOException {
-        PlayerDataMigration.add(files, name, PlayerDataMigration.entry(() -> resolver.openInputStream(item.uri)));
     }
 
     private Uri folder(String[] path, int count, boolean createMissing) throws IOException {
@@ -180,20 +166,235 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
         return parent;
     }
 
-    @Override public void publish(String name, String previous, PlayerDataMigration.Entry source, String digest)
-            throws IOException {
-        if (!PlayerDataMigration.managed(name)) throw new IOException("Invalid player data filename.");
-        String[] parts = name.split("/");
-        Uri parent = folder(parts, parts.length - 1, true);
-        String filename = parts[parts.length - 1];
-        replace(parent, filename, () -> unchanged(parent, filename, previous), out ->
-                PlayerDataMigration.requireDigest(PlayerDataMigration.readDigest(source, out), digest));
+    void ensureProfileDirectories() throws IOException {
+        List<Item> items = children(root);
+        List<String> missing = new ArrayList<>();
+        for (String name : new String[]{PlayerDataPaths.SAVES, MODS_FOLDER, PlayerDataPaths.MOD_FILES}) {
+            Item item = findIn(items, name);
+            if (item == null) missing.add(name);
+            else if (!item.directory) throw new IOException(name + " is not a folder.");
+        }
+        for (String name : missing) create(root, Document.MIME_TYPE_DIR, name);
     }
 
-    private interface Existing { Item get() throws IOException; }
+    // Installation folders are separate from the "nv-rs mod files" runtime API. The game
+    // must not be able to access or modify them through checked()/writeFile().
+    Uri modsFolder() throws IOException {
+        return folder(new String[] {MODS_FOLDER}, 1, true);
+    }
+
+    /** Caller holds ProfileSession, so staging entries in this tree cannot belong to another job. */
+    Uri prepareModsFolder() throws IOException {
+        Uri mods = modsFolder();
+        for (Item item : children(mods)) {
+            // Match only the exact temporary names/types we generate. Never delete an
+            // interrupted .nv-rs-order backup, or other user-owned hidden content.
+            if (!isTempName(item.name, item.directory ? "mod" : "new")) continue;
+            try {
+                if (item.directory) deleteModTree(item.uri, 0);
+                else delete(item.uri);
+            } catch (IOException | RuntimeException e) {
+                android.util.Log.w("nv-rs", "Could not remove abandoned mod staging document: " + item.name, e);
+            }
+        }
+        return mods;
+    }
+
+    void syncMods(java.io.File files) throws IOException {
+        Uri mods = prepareModsFolder();
+        GameImport.syncModsLocked(files, new GameDocumentTree(resolver, tree), DocumentsContract.getDocumentId(mods));
+    }
+
+    private static Map<String, Item> modFolders(List<Item> items) throws IOException {
+        Map<String, Item> result = new HashMap<>();
+        for (Item item : items) {
+            if (!item.directory || item.name.startsWith(".")) continue;
+            GameImport.checkedModName(item.name);
+            if (result.put(GameImport.modKey(item.name), item) != null)
+                throw new IOException("More than one mod named " + item.name + ".");
+        }
+        return result;
+    }
+
+    private static List<String> modNames(Map<String, Item> folders) {
+        List<String> names = new ArrayList<>(folders.size());
+        for (Item item : folders.values()) names.add(item.name);
+        return names;
+    }
+
+    private Item modMetadata(Uri parent, String name) throws IOException {
+        return modMetadata(children(parent), name);
+    }
+
+    private static Item modMetadata(List<Item> items, String name) throws IOException {
+        Item item = findIn(items, name);
+        if (item != null && item.directory) throw new IOException(name + " is not a file.");
+        return item;
+    }
+
+    private List<String> readOrder(List<Item> items) throws IOException {
+        Item order = modMetadata(items, GameImport.MOD_ORDER);
+        if (order == null) order = modMetadata(items, GameImport.MOD_ORDER_BACKUP);
+        if (order == null) return Collections.emptyList();
+        try (InputStream in = resolver.openInputStream(order.uri)) {
+            if (in == null) throw new IOException("Cannot read mod order.");
+            return GameImport.readModOrder(in);
+        }
+    }
+
+    private void writeOrder(Uri mods, List<Item> items, List<String> names) throws IOException {
+        byte[] bytes = GameImport.encodeModOrder(names);
+        Item backup = modMetadata(items, GameImport.MOD_ORDER_BACKUP);
+        if (backup != null) {
+            // Make the standard backup name available to replace(), including after process death.
+            if (modMetadata(items, GameImport.MOD_ORDER) == null) {
+                requireName(rename(backup.uri, GameImport.MOD_ORDER), GameImport.MOD_ORDER);
+            } else {
+                delete(backup.uri);
+            }
+        }
+        replace(mods, GameImport.MOD_ORDER, out -> out.write(bytes));
+    }
+
+    void reorderFolderMods(List<String> requestedOrder) throws IOException {
+        for (String name : requestedOrder) {
+            if (GameImport.checkedModName(name).startsWith(".")) throw new IOException("Invalid mod folder name.");
+        }
+        Uri mods = modsFolder();
+        List<Item> items = children(mods);
+        writeOrder(mods, items, GameImport.orderModNames(modNames(modFolders(items)), requestedOrder));
+    }
+
+    String folderModsList() throws IOException {
+        Uri mods = folder(new String[] {MODS_FOLDER}, 1, false);
+        if (mods == null) return "";
+        StringBuilder list = new StringBuilder();
+        List<Item> items = children(mods);
+        Map<String, Item> folders = modFolders(items);
+        for (String name : GameImport.orderModNames(modNames(folders), readOrder(items))) {
+            Item item = folders.get(GameImport.modKey(name));
+            list.append(modMetadata(item.uri, GameImport.MOD_DISABLED) == null ? "1\t" : "0\t")
+                    .append(name).append('\n');
+        }
+        return list.toString();
+    }
+
+    void setFolderModEnabled(String name, boolean enabled) throws IOException {
+        GameImport.checkedModName(name);
+        if (name.startsWith(".")) throw new IOException("Invalid mod folder name.");
+        Item mod = find(modsFolder(), name);
+        if (mod == null || !mod.directory) throw new IOException("This mod folder no longer exists.");
+        Item marker = modMetadata(mod.uri, GameImport.MOD_DISABLED);
+        if (enabled && marker != null) delete(marker.uri);
+        if (!enabled && marker == null) create(mod.uri, "application/octet-stream", GameImport.MOD_DISABLED);
+    }
+
+    void deleteFolderMod(String name) throws IOException {
+        GameImport.checkedModName(name);
+        if (name.startsWith(".")) throw new IOException("Invalid mod folder name.");
+        Uri mods = folder(new String[] {MODS_FOLDER}, 1, false);
+        List<Item> items = mods == null ? Collections.emptyList() : children(mods);
+        Item mod = findIn(items, name);
+        if (mod == null || !mod.directory) throw new IOException("This mod folder no longer exists.");
+        deleteModTree(mod.uri, 0);
+        List<String> order = readOrder(items);
+        String key = GameImport.modKey(name);
+        if (order.stream().anyMatch(entry -> GameImport.modKey(entry).equals(key))) {
+            Map<String, Item> folders = modFolders(items);
+            folders.remove(key);
+            writeOrder(mods, items, GameImport.orderModNames(modNames(folders), order));
+        }
+    }
+
+    private void deleteModTree(Uri dir, int depth) throws IOException {
+        try {
+            delete(dir);
+        } catch (IOException | UnsupportedOperationException failure) {
+            if (depth >= 64) throw new IOException("A mod folder is nested too deeply to delete.", failure);
+            // Some document providers will only delete empty directories.
+            try {
+                for (Item child : children(dir)) {
+                    if (child.directory) deleteModTree(child.uri, depth + 1);
+                    else delete(child.uri);
+                }
+                delete(dir);
+            } catch (IOException | RuntimeException retry) {
+                failure.addSuppressed(retry);
+                throw failure;
+            }
+        }
+    }
+
+    /** Publish only after every extracted file is complete. A killed upload is hidden from sync. */
+    void publishMod(Uri mods, Path extracted, String name) throws IOException {
+        if (!Files.isDirectory(extracted, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Missing extracted mod folder.");
+        // Native safe_name() strips Windows-illegal characters, limits length, and trims
+        // trailing dots/spaces. Also avoid a leading dot, which hides a folder from sync.
+        String visible = name.replaceFirst("^\\.+", "").trim();
+        String base = visible.isEmpty() ? "Mod" : GameImport.checkedModName(visible);
+        Uri stage = create(mods, Document.MIME_TYPE_DIR, tempName("mod"));
+        try {
+            copyModDirectory(extracted, new ModDir(stage), new byte[128 * 1024]);
+            Set<String> names = new HashSet<>();
+            for (Item item : children(mods)) names.add(GameImport.modKey(item.name));
+            String dest = base;
+            for (int suffix = 2; names.contains(GameImport.modKey(dest)); suffix++) dest = base + " (" + suffix + ")";
+            stage = rename(stage, dest);
+            requireName(stage, dest);
+            stage = null;
+        } finally {
+            if (stage != null) discard(stage);
+        }
+    }
+
+    private static final class ModDir {
+        final Uri uri;
+        final Map<String, ModDir> dirs = new HashMap<>();
+        final Set<String> files = new HashSet<>();
+
+        ModDir(Uri uri) { this.uri = uri; }
+    }
+
+    private void copyModDirectory(Path source, ModDir target, byte[] buffer) throws IOException {
+        List<Path> entries = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(source)) {
+            for (Path entry : stream) entries.add(entry);
+        }
+        // Merge case variants; if two files still collide after native extraction, the
+        // first one in sorted traversal wins, independent of filesystem traversal order.
+        entries.sort(Comparator.comparing(entry -> entry.getFileName().toString()));
+        for (Path entry : entries) {
+            String name = entry.getFileName().toString();
+            if (name.startsWith(".")) continue;
+            String key = GameImport.modKey(name);
+            if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                if (target.files.contains(key)) throw modNameConflict(name);
+                ModDir child = target.dirs.get(key);
+                if (child == null) {
+                    child = new ModDir(create(target.uri, Document.MIME_TYPE_DIR, GameImport.checkedModName(name)));
+                    target.dirs.put(key, child);
+                }
+                copyModDirectory(entry, child, buffer);
+            } else if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                if (target.dirs.containsKey(key)) throw modNameConflict(name);
+                if (!target.files.add(key)) continue;
+                Uri file = create(target.uri, "application/octet-stream", GameImport.checkedModName(name));
+                try (InputStream in = Files.newInputStream(entry, LinkOption.NOFOLLOW_LINKS);
+                        OutputStream out = resolver.openOutputStream(file, "w")) {
+                    if (out == null) throw new IOException("Cannot write " + name + " to the mods folder.");
+                    for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                }
+            }
+        }
+    }
+
+    private static IOException modNameConflict(String name) {
+        return new IOException("Mod archive has both a file and a folder named " + name + ".");
+    }
+
     private interface Contents { void write(OutputStream out) throws IOException; }
 
-    private void replace(Uri parent, String filename, Existing existing, Contents contents) throws IOException {
+    private void replace(Uri parent, String filename, Contents contents) throws IOException {
         Uri stage = create(parent, "application/octet-stream", tempName("new"));
         Uri backup = null;
         try {
@@ -203,7 +404,7 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
                 contents.write(out);
                 out.getFD().sync();
             }
-            Item old = existing.get();
+            Item old = find(parent, filename);
             if (old != null && old.directory) throw new IOException(filename + " is a folder, not a file.");
             // SAF has no atomic replacement. Keep the existing file intact until the new one
             // is complete. If publishing fails, restore the original (or keep it for recovery).
@@ -236,9 +437,9 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
     private String[] checked(String path, boolean directory) throws IOException {
         if (path.isEmpty() && directory) return new String[0];
         String[] parts = path.split("/", -1);
-        boolean modRoot = PlayerDataMigration.MODS.equalsIgnoreCase(parts[0]);
-        boolean saveDirectory = parts.length == 1 && PlayerDataMigration.SAVES.equalsIgnoreCase(parts[0]);
-        if (!PlayerDataMigration.managed(path) && !(directory && (saveDirectory || (parts.length == 1 && modRoot))))
+        boolean modRoot = PlayerDataPaths.MOD_FILES.equalsIgnoreCase(parts[0]);
+        boolean saveDirectory = parts.length == 1 && PlayerDataPaths.SAVES.equalsIgnoreCase(parts[0]);
+        if (!PlayerDataPaths.managed(path) && !(directory && (saveDirectory || (parts.length == 1 && modRoot))))
             throw new java.io.FileNotFoundException(path);
         if (directory && !modRoot && !saveDirectory) throw new java.io.FileNotFoundException(path);
         return parts;
@@ -295,7 +496,7 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
             String[] parts = checked(path, false);
             Uri parent = folder(parts, parts.length - 1, true);
             String name = parts[parts.length - 1];
-            replace(parent, name, () -> find(parent, name), out -> out.write(bytes));
+            replace(parent, name, out -> out.write(bytes));
         } catch (IOException | RuntimeException e) {
             if (onWriteFailure != null && !warned) {
                 warned = true;
@@ -321,7 +522,7 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
 
     /** Settings reads only the INI, never an arbitrarily large document. */
     byte[] readIni() throws IOException {
-        Item file = resolve(PlayerDataMigration.INI);
+        Item file = resolve(PlayerDataPaths.INI);
         if (file == null) return null;
         if (file.directory) throw new IOException("Fallout.ini is not a file.");
         try (java.io.InputStream in = resolver.openInputStream(file.uri)) {
@@ -334,15 +535,6 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
             }
             return data.toByteArray();
         }
-    }
-
-    private Item unchanged(Uri parent, String name, String previous) throws IOException {
-        Item current = find(parent, name);
-        if (current != null && current.directory) throw new IOException(name + " is a folder, not a file.");
-        String hash = current == null ? null
-                : PlayerDataMigration.readDigest(() -> resolver.openInputStream(current.uri), null);
-        PlayerDataMigration.requireDigest(hash, previous);
-        return current;
     }
 
     private Uri create(Uri parent, String mime, String name) throws IOException {
@@ -384,5 +576,15 @@ final class PlayerDataTree implements PlayerDataMigration.Destination {
         catch (IOException | RuntimeException e) { android.util.Log.w("nv-rs", "Player data staging file retained", e); }
     }
 
-    private static String tempName(String kind) { return PlayerDataMigration.TEMP_PREFIX + kind + "-" + UUID.randomUUID(); }
+    private static String tempPrefix(String kind) { return PlayerDataPaths.TEMP_PREFIX + kind + "-"; }
+
+    private static String tempName(String kind) { return tempPrefix(kind) + UUID.randomUUID(); }
+
+    private static boolean isTempName(String name, String kind) {
+        String prefix = tempPrefix(kind);
+        if (!name.startsWith(prefix) || name.length() != prefix.length() + 36) return false;
+        String suffix = name.substring(prefix.length());
+        try { return UUID.fromString(suffix).toString().equals(suffix); }
+        catch (IllegalArgumentException ignored) { return false; }
+    }
 }

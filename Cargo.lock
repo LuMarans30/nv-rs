@@ -1511,8 +1511,12 @@ dependencies = [
 name = "nv-android-settings"
 version = "0.1.0"
 dependencies = [
+ "fomod",
  "game-profile",
  "jni",
+ "mod-archive",
+ "mod-install",
+ "zip",
 ]
 
 [[package]]

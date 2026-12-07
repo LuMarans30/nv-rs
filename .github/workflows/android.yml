@@ -56,13 +56,13 @@ jobs:
         run: |
           classes=$(mktemp -d)
           sources=android/app/src/main/java/org/nvrs/android
-          javac -d "$classes" "$sources/GameImport.java" "$sources/ProfileSession.java" android/tests/GameImportTest.java
+          javac -d "$classes" "$sources/GameImport.java" "$sources/ProfileSession.java" "$sources/PlayerDataPaths.java" android/tests/GameImportTest.java
           java -cp "$classes" org.nvrs.android.GameImportTest
-      - name: Test Android player data migration on the host
+      - name: Test Android player data paths on the host
         run: |
           classes=$(mktemp -d)
           sources=android/app/src/main/java/org/nvrs/android
-          javac -d "$classes" "$sources/PlayerDataMigration.java" android/tests/PlayerDataMigrationTest.java
-          java -cp "$classes" org.nvrs.android.PlayerDataMigrationTest
+          javac -d "$classes" "$sources/PlayerDataPaths.java" android/tests/PlayerDataPathsTest.java
+          java -cp "$classes" org.nvrs.android.PlayerDataPathsTest
       - name: Check the workspace for Android
         run: cargo check --locked --target aarch64-linux-android --workspace

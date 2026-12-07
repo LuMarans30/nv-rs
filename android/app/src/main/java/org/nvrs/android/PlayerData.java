@@ -15,13 +15,11 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** A persisted grant to the actual profile, plus one-time migration of older private files. */
+/** A persisted grant to the selected Player data tree. */
 final class PlayerData {
     private static final String CONFIG = "player-data.properties";
     private static final int ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
@@ -49,19 +47,15 @@ final class PlayerData {
     }
 
     static Location location(Context context) {
-        try { return Selection.load(context).location; }
+        try { return load(context); }
         catch (IOException | RuntimeException e) {
             Log.w(TAG, "Could not read the player data location", e);
             return Location.UNSET;
         }
     }
 
-    static boolean isDirect(Context context) throws IOException {
-        return Selection.load(context).direct;
-    }
-
     static PlayerDataTree open(Context context) throws IOException {
-        Uri tree = Selection.load(context).location.tree;
+        Uri tree = load(context).tree;
         return tree == null ? null : new PlayerDataTree(context.getContentResolver(), tree);
     }
 
@@ -78,20 +72,25 @@ final class PlayerData {
         }
         request(activity, app -> {
             try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
-                Selection old = Selection.load(app);
+                Uri old = load(app).tree;
                 PlayerDataTree shared = new PlayerDataTree(app.getContentResolver(), tree);
                 shared.checkWritable();
-                Path legacy = ProfileSession.workingFolder(app.getFilesDir());
-                if (!old.direct) {
-                    Map<String, String> hashes = tree.equals(old.location.tree) ? old.hashes : new HashMap<>();
-                    PlayerDataMigration.copyPending(legacy, shared, hashes);
-                }
-                shared.makeDirectory(PlayerDataMigration.SAVES);
-                Selection.save(app, new Location(tree, shared.label()));
-                cleanup(legacy);
-                if (!tree.equals(old.location.tree)) release(app, old.location.tree);
+                shared.ensureProfileDirectories();
+                save(app, new Location(tree, shared.label()));
+                if (!tree.equals(old)) release(app, old);
             } finally {
                 if (!tree.equals(location(app).tree)) release(app, tree);
+            }
+        }, result);
+    }
+
+    /** Check the saved tree on launcher startup independently of game preparation. */
+    static void ensureSelectedDirectories(Activity activity, Result result) {
+        request(activity, app -> {
+            PlayerDataTree shared = open(app);
+            if (shared == null) return;
+            try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
+                shared.ensureProfileDirectories();
             }
         }, result);
     }
@@ -105,25 +104,11 @@ final class PlayerData {
     }
 
     static PlayerDataTree prepareLocked(Context app) throws IOException {
-        Selection selection = Selection.load(app);
-        Uri tree = selection.location.tree;
-        if (tree == null) throw new IOException("Choose a player data folder first.");
-        PlayerDataTree shared = new PlayerDataTree(app.getContentResolver(), tree);
+        PlayerDataTree shared = open(app);
+        if (shared == null) throw new IOException("Choose a player data folder first.");
         shared.checkWritable();
-        Path legacy = ProfileSession.workingFolder(app.getFilesDir());
-        if (!selection.direct) {
-            PlayerDataMigration.copyPending(legacy, shared, selection.hashes);
-            Selection.save(app, selection.location);
-        }
-        shared.makeDirectory(PlayerDataMigration.SAVES);
-        cleanup(legacy);
+        shared.ensureProfileDirectories();
         return shared;
-    }
-
-    private static void cleanup(Path legacy) {
-        // If interrupted, the new marker prevents recopying stale files on the next launch.
-        try { PlayerDataMigration.removeLegacyCopies(legacy); }
-        catch (IOException e) { Log.w(TAG, "Could not remove retired private copies", e); }
     }
 
     private static void request(Activity activity, Operation operation, Result result) {
@@ -151,47 +136,27 @@ final class PlayerData {
 
     private static Path config(Context app) { return app.getFilesDir().toPath().resolve(CONFIG); }
 
-    private static final class Selection {
-        final Location location;
-        final boolean direct;
-        final Map<String, String> hashes;
-        Selection(Location location, boolean direct, Map<String, String> hashes) {
-            this.location = location;
-            this.direct = direct;
-            this.hashes = hashes;
-        }
+    private static Location load(Context app) throws IOException {
+        Properties data = new Properties();
+        try (InputStream input = Files.newInputStream(config(app))) { data.load(input); }
+        catch (NoSuchFileException ignored) { return Location.UNSET; }
+        String tree = data.getProperty("tree");
+        return tree == null ? Location.UNSET
+                : new Location(Uri.parse(tree), data.getProperty("label", "Selected folder"));
+    }
 
-        static Selection load(Context app) throws IOException {
-            Properties data = new Properties();
-            try (InputStream input = Files.newInputStream(config(app))) { data.load(input); }
-            catch (NoSuchFileException ignored) { /* No folder selected yet. */ }
-            Map<String, String> hashes = new HashMap<>();
-            for (String prop : data.stringPropertyNames()) {
-                if (prop.startsWith("file.")) {
-                    String key = prop.substring(5);
-                    if (PlayerDataMigration.managed(key)) hashes.put(key, data.getProperty(prop));
-                }
+    private static void save(Context app, Location location) throws IOException {
+        Properties data = new Properties();
+        data.setProperty("tree", location.tree.toString());
+        data.setProperty("label", location.label);
+        Path path = config(app);
+        Path temp = Files.createTempFile(path.getParent(), ".player-data-", ".tmp");
+        try {
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp.toFile())) {
+                data.store(out, "nv-rs player data folder");
+                out.getFD().sync();
             }
-            String tree = data.getProperty("tree");
-            Location location = tree == null ? Location.UNSET
-                    : new Location(Uri.parse(tree), data.getProperty("label", "Selected folder"));
-            return new Selection(location, Boolean.parseBoolean(data.getProperty("direct")), hashes);
-        }
-
-        static void save(Context app, Location location) throws IOException {
-            Properties data = new Properties();
-            data.setProperty("tree", location.tree.toString());
-            data.setProperty("label", location.label);
-            data.setProperty("direct", "true");
-            Path path = config(app);
-            Path temp = Files.createTempFile(path.getParent(), ".player-data-", ".tmp");
-            try {
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp.toFile())) {
-                    data.store(out, "nv-rs player data folder");
-                    out.getFD().sync();
-                }
-                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally { Files.deleteIfExists(temp); }
-        }
+            Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temp); }
     }
 }

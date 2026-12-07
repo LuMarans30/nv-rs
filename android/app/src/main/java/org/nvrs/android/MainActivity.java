@@ -17,7 +17,8 @@ public final class MainActivity extends Page {
     private Button play;
     private TextView playHint, profileError;
     private boolean profileReady, preparingPlay, resumed, recoveringGame;
-    private String recoveryError;
+    private boolean checkPlayerDataOnResume, checkingPlayerData;
+    private String recoveryError, preparingHint, folderError;
     private boolean wasSyncing;
     private final Handler syncUpdates = new Handler(Looper.getMainLooper());
     private final Runnable updateSync = this::refreshLaunchState;
@@ -46,6 +47,7 @@ public final class MainActivity extends Page {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        checkPlayerDataOnResume = !preparingPlay; // Play preparation already ensures the folders.
         recoveryError = null;
         refreshLaunchState();
     }
@@ -59,12 +61,17 @@ public final class MainActivity extends Page {
     private void beginPreparingPlay() {
         preparingPlay = true;
         play.setEnabled(false);
-        playHint.setText("Opening player data folder…");
+        preparingHint = "Opening player data folder…";
+        playHint.setText(preparingHint);
         playHint.setVisibility(View.VISIBLE);
     }
 
     private void play() {
-        if (preparingPlay || recoveringGame || GameImportService.activeJob() != null) return;
+        if (preparingPlay || recoveringGame || checkPlayerDataOnResume || checkingPlayerData) return;
+        if (GameImportService.activeJob() != null || ModStore.activeOperation() != null) {
+            refreshLaunchState();
+            return;
+        }
         if (PlayerData.location(this).tree == null) {
             startActivity(new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true));
         } else {
@@ -74,12 +81,32 @@ public final class MainActivity extends Page {
     }
 
     private void finishPreparingPlay(String error) {
-        preparingPlay = false;
-        refreshLaunchState();
-        if (!resumed) return;
+        if (!resumed || isFinishing() || isDestroyed()) {
+            preparingPlay = false;
+            return;
+        }
         if (error == null) {
-            launchGame();
+            ModStore.Operation op = GameImportService.activeJob() == null
+                    ? ModStore.start(this, "prepare", "", null) : null;
+            if (op == null) {
+                preparingPlay = false;
+                refreshLaunchState();
+                return;
+            }
+            preparingHint = "Preparing game files…";
+            refreshLaunchState();
+            op.future.whenComplete((profile, failure) -> syncUpdates.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                preparingPlay = false;
+                if (!resumed) return;
+                refreshLaunchState();
+                if (failure == null) launchGame("mods".equals(profile));
+                else showDialog(this, dialogBuilder(this, "Could not prepare game files")
+                        .setMessage(ModManagerActivity.message(failure)).setPositiveButton("OK", null));
+            }));
         } else {
+            preparingPlay = false;
+            refreshLaunchState();
             showDialog(this, dialogBuilder(this, "Could not open player data")
                     .setMessage(error)
                     .setNegativeButton("Cancel", null)
@@ -88,9 +115,10 @@ public final class MainActivity extends Page {
         }
     }
 
-    private void launchGame() {
-        if (!recoveringGame && GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()))
-            startActivity(new Intent(this, GameActivity.class));
+    private void launchGame(boolean modded) {
+        if (!recoveringGame && GameImportService.activeJob() == null && ModStore.activeOperation() == null
+                && GameImport.isInstalled(getFilesDir()))
+            startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.MODDED, modded));
     }
 
     private void recoverGame(File files) {
@@ -123,12 +151,7 @@ public final class MainActivity extends Page {
         GameImportService.Job sync = GameImportService.activeJob();
         if (sync != null) {
             wasSyncing = true;
-            play.setEnabled(false);
-            String status = GameImport.syncStatus(sync.progress.totalBytes);
-            if (!status.contentEquals(playHint.getText())) playHint.setText(status);
-            playHint.setVisibility(View.VISIBLE);
-            profileError.setVisibility(View.GONE);
-            if (resumed) syncUpdates.postDelayed(updateSync, 200);
+            showBusy(GameImport.syncStatus(sync.progress.totalBytes));
             return;
         }
         if (wasSyncing) {
@@ -136,32 +159,70 @@ public final class MainActivity extends Page {
             recoveryError = null;
         }
 
+        ModStore.Operation modOp = ModStore.activeOperation();
+        if (modOp != null) {
+            showBusy(modOp.status);
+            return;
+        }
+
         File files = getFilesDir();
         if (recoveringGame || (recoveryError == null && GameImport.hasInterruptedSwap(files))) {
             recoverGame(files);
             return;
         }
+        if (checkPlayerDataOnResume && !checkingPlayerData && !preparingPlay) {
+            checkPlayerDataOnResume = false;
+            checkingPlayerData = true;
+            PlayerData.ensureSelectedDirectories(this, error -> {
+                checkingPlayerData = false;
+                folderError = error;
+                if (resumed) refreshLaunchState();
+            });
+        }
+        if (checkingPlayerData) {
+            play.setEnabled(false);
+            playHint.setText("Checking Player data folders…");
+            playHint.setVisibility(View.VISIBLE);
+            showProfileError(null);
+            return;
+        }
         if (!GameImport.isInstalled(files)) {
             profileReady = false;
             play.setEnabled(false);
-            playHint.setText("In Settings, choose a game folder and tap Sync folder.");
+            playHint.setText("Import your game folder in Settings to play.");
             playHint.setVisibility(recoveryError == null ? View.VISIBLE : View.GONE);
-            profileError.setText(recoveryError);
-            profileError.setVisibility(recoveryError == null ? View.GONE : View.VISIBLE);
+            showProfileError(recoveryError != null ? recoveryError : folderError);
             return;
         }
 
         boolean needsFolder = PlayerData.location(this).tree == null;
-        playHint.setText(preparingPlay ? "Opening player data folder…"
-                : needsFolder ? "Please choose a player data folder in Settings" : "");
+        playHint.setText(preparingPlay ? preparingHint
+                : needsFolder ? "Choose a Player data folder in Settings." : "");
         playHint.setVisibility(preparingPlay || needsFolder ? View.VISIBLE : View.GONE);
         play.setEnabled(profileReady && !preparingPlay && !needsFolder);
+        if (folderError != null) showProfileError(folderError);
         Profile.request(this, -1, -1, (values, error) -> {
-            profileError.setText(error);
-            profileError.setVisibility(error == null ? View.GONE : View.VISIBLE);
+            if (!resumed || isFinishing() || isDestroyed() || checkingPlayerData || checkPlayerDataOnResume) return;
+            if (GameImportService.activeJob() != null || ModStore.activeOperation() != null) {
+                refreshLaunchState();
+                return;
+            }
+            showProfileError(folderError != null ? folderError : error);
             profileReady = true;
-            play.setEnabled(!preparingPlay && !needsFolder && !recoveringGame
-                    && GameImportService.activeJob() == null && GameImport.isInstalled(getFilesDir()));
+            play.setEnabled(!preparingPlay && !needsFolder && !recoveringGame && GameImport.isInstalled(getFilesDir()));
         });
+    }
+
+    private void showProfileError(String error) {
+        profileError.setText(error);
+        profileError.setVisibility(error == null ? View.GONE : View.VISIBLE);
+    }
+
+    private void showBusy(String message) {
+        play.setEnabled(false);
+        if (!message.contentEquals(playHint.getText())) playHint.setText(message);
+        playHint.setVisibility(View.VISIBLE);
+        profileError.setVisibility(View.GONE);
+        if (resumed) syncUpdates.postDelayed(updateSync, 200);
     }
 }

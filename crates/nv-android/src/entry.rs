@@ -26,7 +26,14 @@ pub extern "C" fn android_main(app: AndroidApp) {
         logcat::warn("nv-rs: no app files directory; showing first light");
         return first_light::run(app);
     };
-    let documents = files.join(".local/share/nv-rs/game/Documents/My Games/FalloutNV");
+    // Play prepared this overlay under the session lock. Both virtual Documents paths are
+    // routed to the user's same SAF folder; the mod profile has its own generated plugins.txt.
+    let profile = engine_platform::machine_table::profile();
+    let modded = profile == "mods";
+    let documents = files
+        .join(".local/share/nv-rs")
+        .join(profile)
+        .join("Documents/My Games/FalloutNV");
     if let Err(e) = engine_platform::profile_io::install(&app, documents.clone()) {
         logcat::warn(&format!(
             "nv-rs: could not open the selected player data folder: {e}"
@@ -35,7 +42,7 @@ pub extern "C" fn android_main(app: AndroidApp) {
     }
     configure_environment(&files, &documents);
 
-    let folder = files.join("game");
+    let folder = files.join(if modded { "modgame" } else { "game" });
     let data = folder.join("Data");
     if !data.join("FalloutNV.esm").is_file() || !host::game_exe(&data).is_file() {
         logcat::warn(&format!(

@@ -1,0 +1,563 @@
+package org.nvrs.android;
+
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.widget.Button;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.CompletionException;
+
+public final class ModManagerActivity extends Page {
+    private static final int PICK_ARCHIVE = 1;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    // Main-thread only. The operation has no Activity owner; only a resumed page receives UI updates.
+    private static ModManagerActivity active;
+    private static ModStore.Operation observed;
+    private static Outcome outcome;
+
+    private static final class Outcome {
+        final String text;
+        final boolean error;
+        Outcome(String text, boolean error) { this.text = text; this.error = error; }
+    }
+
+    private final class Mod {
+        final String key;
+        final LinearLayout row;
+        final TextView priority, title;
+        final Switch toggle;
+        final ImageButton handle, remove;
+        boolean enabled;
+
+        Mod(String key, boolean enabled, LinearLayout row,
+                TextView priority, TextView title, Switch toggle, ImageButton handle, ImageButton remove) {
+            this.key = key;
+            this.enabled = enabled;
+            this.row = row;
+            this.priority = priority;
+            this.title = title;
+            this.toggle = toggle;
+            this.handle = handle;
+            this.remove = remove;
+        }
+
+        void updateAppearance() {
+            row.setBackground(box(ModManagerActivity.this, Color.argb(enabled ? 135 : 75, 10, 8, 3),
+                    enabled ? BORDER : BORDER_DISABLED, 2));
+            title.setTextColor(enabled ? AMBER : AMBER_DISABLED);
+            phosphorGlow(title, enabled);
+            int ink = enabled ? AMBER_DIM : AMBER_DISABLED;
+            priority.setTextColor(ink);
+            handle.setColorFilter(ink);
+            remove.setColorFilter(ink);
+        }
+    }
+
+    private final List<Mod> folderMods = new ArrayList<>();
+    private LinearLayout folderRows;
+    private Button add, sync, choosePlayerData;
+    private TextView status, filePriorityHeader, modFolderLocation;
+    private boolean ready;
+    private Uri selectedTree;
+    private ModStore.Listing displayed;
+    private int refreshId;
+    private Object viewToken = new Object();
+
+    private Mod dragged;
+    private boolean dragging;
+    private float dragStartY, dragY, grabOffset;
+    private int dragFrom, dragTo;
+    private final int[] rowsLocation = new int[2], scrollLocation = new int[2];
+    private final Runnable autoScroll = this::scrollDrag;
+    private final Runnable pollOperation = this::showOperationPhase;
+
+    @Override Tab activeTab() { return Tab.MODS; }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        page("Mod Manager");
+        section("Installed mods");
+        label("Add mods: Import a [ .ZIP · .7Z ] archive, or place one folder per mod in the location below.");
+        modFolderLocation = label("Mod folder location: Not set");
+        modFolderLocation.setTextColor(AMBER);
+        modFolderLocation.setPadding(0, dp(4), 0, dp(4));
+        LinearLayout tools = buttonRow();
+        add = rowButton(tools, "Add mod", () -> {
+            if (canEdit()) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    .putExtra(Intent.EXTRA_LOCAL_ONLY, true), PICK_ARCHIVE);
+        });
+        add.setContentDescription("Add mod (ZIP or 7z)");
+        sync = rowButton(tools, "Sync mods", () -> {
+            if (canEdit()) change("sync", "", null, false);
+        });
+        choosePlayerData = button("Choose Player data folder", () -> startActivity(
+                new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true)));
+        choosePlayerData.setVisibility(View.GONE);
+        status = statusLabel();
+        status.setMinLines(1);
+        status.setVisibility(View.VISIBLE); // Keep the rows in place when a save starts.
+        status.setPadding(0, dp(8), 0, dp(4));
+
+        filePriorityHeader = subHeader("File priority · lower overrides");
+        filePriorityHeader.setVisibility(View.GONE);
+        body.addView(filePriorityHeader);
+        folderRows = column(body);
+        updateControls();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        active = this;
+        ModStore.Operation op = ModStore.activeOperation();
+        if (op == null) op = observed;
+        if (op == null) refresh();
+        else watchBusy(op);
+    }
+
+    @Override protected void onPause() {
+        if (active == this) active = null;
+        MAIN.removeCallbacks(pollOperation);
+        refreshId++;
+        viewToken = new Object();
+        finishDrag(false);
+        super.onPause();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_ARCHIVE && result == RESULT_OK && data != null && data.getData() != null) {
+            change("install", "", data.getData(), false);
+        }
+    }
+
+    private LinearLayout column(LinearLayout parent) {
+        LinearLayout child = new LinearLayout(this);
+        child.setOrientation(LinearLayout.VERTICAL);
+        parent.addView(child);
+        return child;
+    }
+
+    private TextView subHeader(String text) {
+        TextView header = new TextView(this);
+        header.setText("[ " + text.toUpperCase(Locale.ROOT) + " ]");
+        header.setTextSize(11);
+        header.setTextColor(AMBER_DIM);
+        header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        header.setLetterSpacing(0.06f);
+        header.setPadding(0, dp(10), 0, dp(6));
+        phosphorGlow(header, false);
+        return header;
+    }
+
+    private ImageButton borderlessIcon(int resource, String description) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(resource);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setPadding(0, 0, 0, 0);
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(0x30ffb642));
+        background.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(0x20ffb642));
+        background.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+        button.setBackground(background);
+        button.setContentDescription(description);
+        button.setTooltipText(description);
+        return button;
+    }
+
+    private void showMessage(String text, boolean error) {
+        status.setTextColor(error ? ERROR_INK : AMBER_DIM);
+        if (!text.contentEquals(status.getText())) status.setText(text);
+    }
+
+    private void updateControls() {
+        boolean busy = observed != null || ModStore.activeOperation() != null;
+        boolean editable = ready && !busy;
+        add.setEnabled(editable && selectedTree != null);
+        sync.setEnabled(editable && selectedTree != null);
+        choosePlayerData.setEnabled(!busy);
+        for (Mod mod : folderMods) {
+            mod.title.setEnabled(editable);
+            mod.toggle.setEnabled(editable);
+            mod.handle.setEnabled(editable);
+            mod.remove.setEnabled(editable);
+        }
+    }
+
+    private boolean canEdit() {
+        return active == this && ready && observed == null && ModStore.activeOperation() == null && dragged == null;
+    }
+
+    private static String successMessage(String action) {
+        switch (action) {
+            case "install": return "Mod added. Sync mods or tap Play to apply.";
+            case "sync": return "Mods synced.";
+            case "delete": return "Mod deleted.";
+            case "reorder": return "Mod order saved. Applies on next launch.";
+            default: return "Changes apply on next launch.";
+        }
+    }
+
+    private void change(String action, String key, Uri archive, boolean optimistic) {
+        ModStore.Operation op = ModStore.start(this, action, key, archive);
+        if (op == null) {
+            // A picker can return while another screen's operation is starting.
+            if ("install".equals(action)) outcome = new Outcome("Mods are busy. Choose the archive again when they finish.", true);
+            op = ModStore.activeOperation();
+            if (op == null) refresh();
+            else watchBusy(op);
+            return;
+        }
+        outcome = null;
+        observe(op, optimistic ? viewToken : null);
+        watchBusy(op);
+    }
+
+    private void watchBusy(ModStore.Operation op) {
+        refreshId++; // Ignore a list result from before the operation.
+        ready = false;
+        readPlayerDataLocation();
+        if (displayed == null || !Objects.equals(displayed.tree, selectedTree)) {
+            // Show cached rows while the worker is busy.
+            renderMods(ModStore.cachedList(selectedTree));
+        }
+        observe(op, null);
+        updateControls();
+        if (active == this) showOperationPhase();
+    }
+
+    private void showOperationPhase() {
+        MAIN.removeCallbacks(pollOperation);
+        if (active != this || observed == null) return;
+        showMessage(observed.status, false);
+        if (ModStore.activeOperation() != null) MAIN.postDelayed(pollOperation, 200);
+    }
+
+    private static void observe(ModStore.Operation op, Object origin) {
+        if (observed == op) return;
+        observed = op;
+        op.future.whenComplete((unused, failure) -> MAIN.post(() -> {
+            if (observed != op) return;
+            observed = null;
+            String success = successMessage(op.action);
+            if (failure != null) outcome = new Outcome(message(failure), true);
+            else if (outcome == null && !"prepare".equals(op.action)) outcome = new Outcome(success, false);
+            ModManagerActivity page = active;
+            if (page == null || page.isFinishing() || page.isDestroyed()) return;
+            MAIN.removeCallbacks(page.pollOperation);
+            ModStore.Operation next = ModStore.activeOperation();
+            if (next != null) {
+                page.watchBusy(next);
+            } else if (failure == null && origin == page.viewToken) {
+                // Keep the optimistic rows and their current focus/scroll position.
+                page.ready = true;
+                page.updateControls();
+                page.showMessage(success, false);
+                outcome = null;
+            } else {
+                page.refresh();
+            }
+        }));
+    }
+
+    private void readPlayerDataLocation() {
+        PlayerData.Location location = PlayerData.location(this);
+        selectedTree = location.tree;
+        String path = selectedTree == null ? "Not set" : location.label
+                + (location.label.endsWith("/") ? "" : "/") + PlayerDataTree.MODS_FOLDER + "/";
+        String text = "Mod folder location: " + path;
+        if (!text.contentEquals(modFolderLocation.getText())) modFolderLocation.setText(text);
+        choosePlayerData.setVisibility(selectedTree == null ? View.VISIBLE : View.GONE);
+    }
+
+    private void refresh() {
+        ready = false;
+        viewToken = new Object();
+        int id = ++refreshId;
+        readPlayerDataLocation();
+        if (displayed != null && !Objects.equals(displayed.tree, selectedTree)) renderMods(null);
+        updateControls();
+        if (outcome != null) showMessage(outcome.text, outcome.error);
+        else showMessage("Reading installed mods…", false);
+        ModStore.list(this).whenComplete((list, error) -> MAIN.post(() -> {
+            if (active != this || isDestroyed() || isFinishing() || id != refreshId) return;
+            ModStore.Operation op = ModStore.activeOperation();
+            if (op != null) {
+                watchBusy(op);
+                return;
+            }
+            readPlayerDataLocation();
+            if (list != null && !Objects.equals(list.tree, selectedTree)) {
+                refresh();
+                return;
+            }
+            renderMods(list);
+            ready = true;
+            updateControls();
+            if (error != null) showMessage(message(error), true);
+            else if (outcome != null) showMessage(outcome.text, outcome.error);
+            else if (selectedTree == null) showMessage("Choose a Player data folder to add mods.", false);
+            else showMessage(folderMods.isEmpty() ? "No mods yet." : "", false);
+            outcome = null;
+        }));
+    }
+
+    private void renderMods(ModStore.Listing list) {
+        displayed = list;
+        folderMods.clear();
+        folderRows.removeAllViews();
+        if (list != null) {
+            String[] lines = list.rows.split("\n");
+            String widestBadge = "#" + Math.max(9, lines.length);
+            for (String line : lines) {
+                String[] fields = line.split("\t", 2);
+                if (fields.length == 2) addMod(fields[1], fields[0].equals("1"), widestBadge);
+            }
+        }
+        filePriorityHeader.setVisibility(folderMods.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void addMod(String key, boolean enabled, String widestBadge) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(3), dp(2), dp(3));
+        ImageButton handle = borderlessIcon(R.drawable.ic_drag_handle, "Reorder " + key);
+        row.addView(handle, new LinearLayout.LayoutParams(dp(40), dp(48)));
+        TextView priority = new TextView(this);
+        priority.setText("#" + (folderMods.size() + 1));
+        priority.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        priority.setTextSize(12);
+        priority.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        priority.setSingleLine(true);
+        phosphorGlow(priority, false);
+        int badgeWidth = (int) Math.ceil(priority.getPaint().measureText(widestBadge)) + dp(6);
+        row.addView(priority, new LinearLayout.LayoutParams(badgeWidth, -2));
+
+        TextView title = new TextView(this);
+        title.setText(key);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.MONOSPACE);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setFocusable(true);
+        title.setMinHeight(dp(48));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        titleParams.setMarginEnd(dp(6));
+        row.addView(title, titleParams);
+
+        Switch toggle = new Switch(this);
+        styleSwitch(this, toggle);
+        toggle.setContentDescription("Enable " + key);
+        toggle.setMinHeight(dp(48));
+        toggle.setChecked(enabled);
+        row.addView(toggle);
+        ImageButton remove = borderlessIcon(R.drawable.ic_delete_mod, "Delete " + key);
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(40), dp(48));
+        removeParams.setMarginStart(dp(2));
+        row.addView(remove, removeParams);
+        Mod mod = new Mod(key, enabled, row, priority, title, toggle, handle, remove);
+        remove.setOnClickListener(v -> confirmDelete(mod));
+        title.setOnClickListener(v -> showActions(mod));
+        handle.setOnClickListener(v -> showActions(mod));
+        handle.setOnTouchListener((v, event) -> onHandleTouch(mod, v, event));
+        toggle.setOnCheckedChangeListener((v, on) -> {
+            if (mod.enabled == on) return;
+            if (!canEdit() || row.getParent() == null) {
+                toggle.setChecked(mod.enabled);
+                return;
+            }
+            mod.enabled = on;
+            mod.updateAppearance();
+            change(on ? "enable" : "disable", key, null, true);
+        });
+        mod.updateAppearance();
+        folderMods.add(mod);
+        LinearLayout.LayoutParams card = new LinearLayout.LayoutParams(-1, -2);
+        card.bottomMargin = dp(6);
+        folderRows.addView(row, card);
+    }
+
+    private void showActions(Mod mod) {
+        if (!canEdit() || mod.row.getParent() == null) return;
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        int index = folderMods.indexOf(mod);
+        if (index > 0) {
+            labels.add("Move up"); actions.add(() -> moveMod(mod, folderMods.indexOf(mod) - 1));
+            labels.add("Move to top"); actions.add(() -> moveMod(mod, 0));
+        }
+        if (index >= 0 && index < folderMods.size() - 1) {
+            labels.add("Move down"); actions.add(() -> moveMod(mod, folderMods.indexOf(mod) + 1));
+            labels.add("Move to bottom"); actions.add(() -> moveMod(mod, folderMods.size() - 1));
+        }
+        labels.add(mod.enabled ? "Disable" : "Enable");
+        actions.add(() -> mod.toggle.setChecked(!mod.enabled));
+        labels.add("Delete");
+        actions.add(() -> confirmDelete(mod));
+        showChoices(this, mod.key, labels.toArray(new String[0]), (d, which) -> {
+            if (canEdit() && mod.row.getParent() != null) actions.get(which).run();
+        });
+    }
+
+    private void confirmDelete(Mod mod) {
+        if (!canEdit() || mod.row.getParent() == null) return;
+        showDialog(this, dialogBuilder(this, "Delete mod?")
+                .setMessage("Delete \"" + mod.key + "\" from Player data/mods/?")
+                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (d, w) -> {
+                    if (canEdit() && mod.row.getParent() != null) {
+                        change("delete", mod.key, null, false);
+                    }
+                }));
+    }
+
+    private void moveMod(Mod mod, int to) {
+        if (!canEdit()) return;
+        int from = folderMods.indexOf(mod);
+        if (from < 0 || from == to || to < 0 || to >= folderMods.size()) return;
+        folderMods.remove(from);
+        folderMods.add(to, mod);
+        folderRows.removeViewAt(from);
+        folderRows.addView(mod.row, to);
+        List<String> names = new ArrayList<>(folderMods.size());
+        for (int i = 0; i < folderMods.size(); i++) {
+            Mod item = folderMods.get(i);
+            item.priority.setText("#" + (i + 1));
+            names.add(item.key);
+        }
+        change("reorder", String.join("\n", names), null, true);
+    }
+
+    private boolean onHandleTouch(Mod mod, View handle, MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (!canEdit() || folderMods.size() < 2) return false;
+                dragged = mod;
+                dragFrom = dragTo = folderMods.indexOf(mod);
+                dragStartY = dragY = event.getRawY();
+                folderRows.getLocationOnScreen(rowsLocation);
+                grabOffset = dragY - rowsLocation[1] - mod.row.getTop();
+                scroll.requestDisallowInterceptTouchEvent(true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (dragged != mod) return false;
+                dragY = event.getRawY();
+                if (!dragging && Math.abs(dragY - dragStartY) > ViewConfiguration.get(this).getScaledTouchSlop()) {
+                    dragging = true;
+                    mod.row.setTranslationZ(dp(6));
+                    mod.row.setBackground(box(this, INPUT_BG, AMBER, 2));
+                }
+                if (dragging) {
+                    previewDrag();
+                    scroll.removeCallbacks(autoScroll);
+                    if (edgeScroll() != 0) scroll.postOnAnimation(autoScroll);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (dragged != mod) return false;
+                boolean tap = !dragging;
+                finishDrag(true);
+                if (tap) handle.performClick();
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_CANCEL:
+                if (dragged != mod) return false;
+                finishDrag(false);
+                return true;
+            default:
+                return dragged == mod;
+        }
+    }
+
+    private void previewDrag() {
+        // Translate only until drop. Detaching the touched row would cancel its touch stream.
+        folderRows.getLocationOnScreen(rowsLocation);
+        View row = dragged.row;
+        int height = row.getHeight();
+        LinearLayout.LayoutParams margins = (LinearLayout.LayoutParams) row.getLayoutParams();
+        int step = height + margins.topMargin + margins.bottomMargin;
+        float requestedTop = dragY - rowsLocation[1] - grabOffset;
+        int minTop = folderRows.getChildAt(0).getTop();
+        int maxTop = folderRows.getChildAt(folderMods.size() - 1).getBottom() - height;
+        row.setTranslationY(Math.max(minTop, Math.min(maxTop, requestedTop)) - row.getTop());
+        int to = dragFrom;
+        if (requestedTop <= minTop) {
+            to = 0;
+        } else if (requestedTop >= maxTop) {
+            to = folderMods.size() - 1;
+        } else {
+            float center = requestedTop + height / 2f;
+            while (to > 0 && center < midpoint(folderRows.getChildAt(to - 1))) to--;
+            while (to < folderMods.size() - 1 && center > midpoint(folderRows.getChildAt(to + 1))) to++;
+        }
+        if (to == dragTo) return;
+        int first = Math.min(dragFrom, Math.min(to, dragTo));
+        int last = Math.max(dragFrom, Math.max(to, dragTo));
+        for (int i = first; i <= last; i++) {
+            if (i == dragFrom) continue;
+            int shift = i >= to && i < dragFrom ? 1 : i <= to && i > dragFrom ? -1 : 0;
+            folderRows.getChildAt(i).setTranslationY(shift * step);
+        }
+        dragTo = to;
+    }
+
+    private static float midpoint(View row) { return row.getTop() + row.getHeight() / 2f; }
+
+    private int edgeScroll() {
+        scroll.getLocationOnScreen(scrollLocation);
+        int edge = Math.min(dp(48), scroll.getHeight() / 3);
+        if (dragY < scrollLocation[1] + edge) return -dp(8);
+        if (dragY > scrollLocation[1] + scroll.getHeight() - edge) return dp(8);
+        return 0;
+    }
+
+    private void scrollDrag() {
+        if (!dragging) return;
+        int before = scroll.getScrollY();
+        scroll.scrollBy(0, edgeScroll());
+        if (before == scroll.getScrollY()) return;
+        previewDrag();
+        scroll.postOnAnimation(autoScroll);
+    }
+
+    private void finishDrag(boolean commit) {
+        if (dragged == null) return;
+        Mod mod = dragged;
+        int to = dragTo;
+        dragged = null;
+        dragging = false;
+        scroll.removeCallbacks(autoScroll);
+        scroll.requestDisallowInterceptTouchEvent(false);
+        for (int i = Math.min(dragFrom, to); i <= Math.max(dragFrom, to); i++) {
+            folderRows.getChildAt(i).setTranslationY(0);
+        }
+        mod.row.setTranslationZ(0);
+        mod.updateAppearance();
+        if (commit) moveMod(mod, to);
+    }
+
+    static String message(Throwable error) {
+        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
+        return error.getLocalizedMessage() == null ? error.toString() : error.getLocalizedMessage();
+    }
+}

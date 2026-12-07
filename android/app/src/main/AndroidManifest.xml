@@ -11,6 +11,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".ModManagerActivity" android:exported="false" />
         <service android:name=".GameImportService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".GameActivity" android:process=":game" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="nv_android" />

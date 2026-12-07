@@ -18,28 +18,18 @@ final class Profile {
         return cached != null && Objects.equals(cached.tree, tree) ? cached : null;
     }
 
-    private static native String update(String files, PlayerDataTree tree, int showFps, long limit,
-            boolean mayMigrate) throws IOException;
+    private static native String update(String files, PlayerDataTree tree, int showFps, long limit) throws IOException;
 
     private static Values update(Activity activity, int fps, long limit) throws IOException {
         String path = activity.getFilesDir().getAbsolutePath();
-        ProfileSession session;
-        try {
-            session = ProfileSession.open(activity.getFilesDir(), false);
-        } catch (IOException e) {
-            if (fps != -1 || limit != -1) throw e;
-            return updateValues(path, PlayerData.open(activity), -1, -1, false);
-        }
-        try (ProfileSession ignored = session) {
-            boolean editing = fps != -1 || limit != -1;
-            PlayerDataTree tree = editing ? PlayerData.prepareLocked(activity) : PlayerData.open(activity);
-            return updateValues(path, tree, fps, limit, editing || PlayerData.isDirect(activity));
+        if (fps == -1 && limit == -1) return updateValues(path, PlayerData.open(activity), fps, limit);
+        try (ProfileSession ignored = ProfileSession.open(activity.getFilesDir(), false)) {
+            return updateValues(path, PlayerData.prepareLocked(activity), fps, limit);
         }
     }
 
-    private static Values updateValues(String path, PlayerDataTree tree, int fps, long limit,
-            boolean mayMigrate) throws IOException {
-        return new Values(tree == null ? null : tree.treeUri(), update(path, tree, fps, limit, mayMigrate));
+    private static Values updateValues(String path, PlayerDataTree tree, int fps, long limit) throws IOException {
+        return new Values(tree == null ? null : tree.treeUri(), update(path, tree, fps, limit));
     }
 
     interface Result { void done(Values values, String error); }
@@ -47,17 +37,15 @@ final class Profile {
         final Uri tree;
         final boolean fps;
         final long limit;
-        final String note;
         Values(Uri tree, String result) {
             this.tree = tree;
-            String[] fields = result.split("\n", 3);
+            String[] fields = result.split("\n", 2);
             fps = fields[0].equals("1");
             limit = Long.parseLong(fields[1]);
-            note = fields[2];
         }
     }
 
-    // -1 means leave that key alone. With both -1, only legacy migration may write.
+    // -1 means leave that key alone. With both -1, the profile is read-only.
     static void request(Activity activity, int fps, long limit, Result result) {
         io.execute(() -> {
             Values values = null;

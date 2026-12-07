@@ -67,8 +67,7 @@ public final class SettingsActivity extends Page {
 
     private void gameSection() {
         section("Game files");
-        label("Choose your Fallout: New Vegas installation folder once. "
-                + "Use Sync folder to import it and apply later changes.");
+        label("Select your Fallout: New Vegas folder, then tap Sync folder to import or update game files.");
         currentGameFolder = label("");
         currentGameFolder.setTextColor(AMBER);
         currentGameFolder.setPadding(0, dp(8), 0, dp(2));
@@ -95,7 +94,7 @@ public final class SettingsActivity extends Page {
 
     private void playerDataSection() {
         section("Player data");
-        label("Saves, INIs, and mod files are stored here. If you change folders, your files stay in the old folder unless you move them.");
+        label("Stores your saves, INIs, and mods. Changing folders does not move existing files.");
         playerLocation = label("");
         playerLocation.setTextColor(AMBER);
         playerLocation.setPadding(0, dp(8), 0, dp(2));
@@ -296,7 +295,7 @@ public final class SettingsActivity extends Page {
             if (!readable) {
                 hint = "Folder access was lost. Use Choose folder to restore it.";
             } else if (!synced) {
-                hint = "Folder not synced yet. Tap Sync folder to apply it.";
+                hint = "Ready to import — tap Sync folder.";
             }
         } else if (idle && installed != null) {
             hint = "Use Choose folder once to enable syncing.";
@@ -539,7 +538,7 @@ public final class SettingsActivity extends Page {
             wrap.addView(flags, new LinearLayout.LayoutParams(-1, -2));
             wrap.addView(dialogError, new LinearLayout.LayoutParams(-1, -2));
             AlertDialog dialog = showDialog(this, dialogBuilder(this, "TU_DEBUG for " + driver.name)
-                    .setMessage("Comma-separated Turnip flags for this package only. Leave blank for defaults.")
+                    .setMessage("Comma-separated Turnip flags for this driver (blank = default).")
                     .setView(wrap).setNegativeButton("Cancel", null).setPositiveButton("Save", null));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 try {

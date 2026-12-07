@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -94,7 +95,7 @@ public final class GameImportTest {
             syncsRemovalsWithoutCopying(Files.createDirectory(temp.resolve("remove")));
             keepsInstallationOnFailure(Files.createDirectory(temp.resolve("keep")));
             rollsBackReusedFiles(Files.createDirectory(temp.resolve("rollback")));
-            recoversLegacySwapWithoutSource(Files.createDirectory(temp.resolve("recover-legacy")));
+            recoversSwapWithoutReusedFiles(Files.createDirectory(temp.resolve("recover-without-reuse")));
             recoversInterruptedSwap(Files.createDirectory(temp.resolve("recover")), true);
             recoversInterruptedSwap(Files.createDirectory(temp.resolve("recover-on-import")), false);
             rejectsIncompleteCopy(Files.createDirectory(temp.resolve("failure")));
@@ -102,13 +103,214 @@ public final class GameImportTest {
             rejectsLowSpace(Files.createDirectory(temp.resolve("low-space")));
             copiesWithUnknownSize(Files.createDirectory(temp.resolve("unknown-size")));
             reportsSpaceLostDuringCopy(Files.createDirectory(temp.resolve("space-lost")));
-            System.out.println("Game import checks passed");
+            syncsFolderMods(Files.createDirectory(temp.resolve("folder-mods")));
+            skipsDisabledModAssets(Files.createDirectory(temp.resolve("disabled-mod")));
+            reordersWithoutReplacingCache(Files.createDirectory(temp.resolve("mod-order")));
+            togglesFolderModsInPlace(Files.createDirectory(temp.resolve("mod-flags")));
+            validatesCacheAndCaseCollisions(Files.createDirectory(temp.resolve("mod-cache")));
+            System.out.println("Game and mod folder import checks passed");
         } finally {
             try (Stream<Path> paths = Files.walk(temp)) {
                 for (Path path : (Iterable<Path>) paths.sorted(Comparator.reverseOrder())::iterator) {
                     Files.delete(path);
                 }
             }
+        }
+    }
+
+    private static void syncsFolderMods(Path files) throws IOException {
+        Tree source = new Tree();
+        Path game = Files.createDirectory(files.resolve("game"));
+        Files.writeString(game.resolve("untouched"), "base game");
+        Path mods = files.resolve(GameImport.MODS_CACHE);
+        FileTime time = FileTime.fromMillis(1_123_456_000L);
+        source.add("mods", "archive", "An Archive Mod", null);
+        source.add("archive", "plugin", "Tweaks.esp", new byte[] {4}, time);
+        source.add("mods", "manual", "Manual Mod", null);
+        source.add("manual", "data", "data", null);
+        source.add("manual", "wrapper-readme", "README.txt", new byte[] {8});
+        source.add("data", "texture", "Texture.dds", new byte[] {5}, time);
+        source.add("mods", "hidden", ".nvrs-sync-mod-upload", null);
+        source.add("hidden", "partial", "Partial.esp", new byte[] {6});
+        try (ProfileSession ignored = ProfileSession.open(files.toFile(), false)) {
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            Path plugin = mods.resolve("An Archive Mod/Tweaks.esp");
+            Path manual = mods.resolve("Manual Mod");
+            check(Files.getLastModifiedTime(plugin).equals(time), "Plugin mtime not preserved");
+            check(Files.exists(manual.resolve("Texture.dds")), "Nested Data was not flattened");
+            check(!Files.exists(manual.resolve("README.txt")), "Wrapper readme should not be overlaid");
+            check(!Files.exists(mods.resolve(".nvrs-sync-mod-upload")), "Incomplete upload must not sync");
+            check(Files.readString(game.resolve("untouched")).equals("base game"), "Base game modified by mod sync");
+
+            source.opened.clear();
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(source.opened.isEmpty(), "Unchanged files should not be opened again when metadata is available");
+            source.tree.get("mods").removeIf(entry -> entry.id.equals("archive"));
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(!Files.exists(plugin), "Removed mod still in mirror");
+
+            source.add("data", "unsafe", "../escape", new byte[] {7});
+            try {
+                GameImport.syncModsLocked(files.toFile(), source, "mods");
+                throw new AssertionError("Unsafe mod filename accepted");
+            } catch (IOException expected) {
+                check(expected.getMessage().contains("invalid"), "Unexpected mod sync failure: " + expected);
+            }
+            check(Files.exists(manual.resolve("Texture.dds")), "Failed sync replaced the working mirror");
+        }
+    }
+
+    private static void skipsDisabledModAssets(Path files) throws IOException {
+        Tree source = new Tree();
+        source.add("mods", "one", "First", null);
+        source.add("one", "data", "Data", null);
+        source.add("data", "plugin", "Test.esp", new byte[] {1});
+        Path cache = files.resolve(GameImport.MODS_CACHE);
+        Path mod = cache.resolve("First");
+        Path plugin = mod.resolve("Test.esp");
+        Path flag = mod.resolve(GameImport.MOD_DISABLED);
+        try (ProfileSession ignored = ProfileSession.open(files.toFile(), false)) {
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.isRegularFile(plugin), "Enabled mod was not synced");
+
+            source.add("one", "flag", GameImport.MOD_DISABLED, new byte[] {2});
+            source.files.remove("plugin");
+            source.add("data", "collision", "TEST.esp", new byte[] {3});
+            source.opened.clear();
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(source.opened.isEmpty(), "Disabled mod files were opened");
+            check(Files.notExists(plugin) && Files.size(flag) == 0, "Disabled mod should keep only its flag");
+            check(Files.readString(cache.resolve(GameImport.MOD_ORDER)).equals("First"), "Disabled mod lost its place in the order");
+
+            source.children("one").removeIf(entry -> entry.id.equals("flag"));
+            source.children("data").removeIf(entry -> entry.id.equals("collision"));
+            source.files.put("plugin", new byte[] {4});
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.notExists(flag) && Arrays.equals(Files.readAllBytes(plugin), new byte[] {4}),
+                    "Re-enabled mod was not synced");
+        }
+    }
+
+    private static void reordersWithoutReplacingCache(Path files) throws IOException {
+        Tree source = new Tree();
+        FileTime time = FileTime.fromMillis(1_123_456_000L);
+        source.add("mods", "one", "First Mod", null);
+        source.add("mods", "two", "Ünicode Mod", null);
+        source.add("mods", "three", "Another Mod", null);
+        source.add("one", "bsa", "Large.bsa", new byte[300_000], time);
+        Path mirror = files.resolve(GameImport.MODS_CACHE);
+        Path cache = mirror.resolve("First Mod");
+        Path order = mirror.resolve(GameImport.MOD_ORDER);
+        String alphabetical = "Another Mod\nFirst Mod\nÜnicode Mod";
+        String reordered = "Ünicode Mod\nFirst Mod\nAnother Mod";
+        try (ProfileSession ignored = ProfileSession.open(files.toFile(), false)) {
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.readString(order).equals(alphabetical), "Default order isn't alphabetical");
+            Files.setLastModifiedTime(cache, time);
+            Files.setLastModifiedTime(order, time);
+            source.opened.clear();
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(source.opened.isEmpty(), "No-op read unchanged assets");
+            check(Files.getLastModifiedTime(cache).equals(time) && Files.getLastModifiedTime(order).equals(time),
+                    "No-op rebuilt the mirror or rewrote the order file");
+
+            // An interrupted SAF rename can leave only the previous complete order.
+            source.add("mods", "backup", GameImport.MOD_ORDER_BACKUP,
+                    "Missing Mod\r\nÜNICODE MOD\r\nünicode mod\r\nFirst Mod\r\n".getBytes(StandardCharsets.UTF_8));
+            source.opened.clear();
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.readString(order).equals(reordered), "Saved order wasn't reconciled with current folders");
+            check(source.opened.equals(Collections.singletonList("backup")), "Reorder reopened a mod asset");
+            check(Files.getLastModifiedTime(cache).equals(time), "Reorder replaced a mod directory");
+
+            source.add("mods", "order", GameImport.MOD_ORDER, alphabetical.getBytes(StandardCharsets.UTF_8));
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.readString(order).equals(alphabetical), "Backup overrode the published order");
+
+            // A provider timestamp change on an otherwise identical asset updates the index once.
+            source.children("one").clear();
+            source.add("one", "bsa", "Large.bsa", new byte[300_000], FileTime.fromMillis(time.toMillis() + 1_000));
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            source.opened.clear();
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(source.opened.equals(Collections.singletonList("order")), "Index didn't remember verified metadata");
+            check(Files.getLastModifiedTime(cache).equals(time), "Metadata change replaced a mod directory");
+        }
+    }
+
+    private static void togglesFolderModsInPlace(Path files) throws IOException {
+        Tree source = new Tree();
+        FileTime time = FileTime.fromMillis(1_123_456_000L);
+        source.add("mods", "one", "First", null);
+        source.add("mods", "two", "Second", null);
+        source.add("mods", "three", "Third", null);
+        source.add("three", "textures", "Textures", null);
+        source.add("textures", "texture", "texture.dds", new byte[] {1}, time);
+        source.add("two", "flag-two", GameImport.MOD_DISABLED, new byte[0]);
+        Path cache = files.resolve(GameImport.MODS_CACHE);
+        Path one = cache.resolve("First").resolve(GameImport.MOD_DISABLED);
+        Path two = cache.resolve("Second").resolve(GameImport.MOD_DISABLED);
+        Path textures = cache.resolve("Third/Textures");
+        Path order = cache.resolve(GameImport.MOD_ORDER);
+        try (ProfileSession ignored = ProfileSession.open(files.toFile(), false)) {
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.notExists(one) && Files.isRegularFile(two), "Initial flags were not mirrored");
+            Files.setLastModifiedTime(textures, time);
+            Files.setLastModifiedTime(order, time);
+
+            source.add("one", "flag-one", GameImport.MOD_DISABLED, new byte[] {9});
+            source.children("two").clear();
+            source.opened.clear();
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.size(one) == 0 && Files.notExists(two), "Toggle did not reconcile both markers");
+            check(source.opened.isEmpty(), "Flag-only sync reopened an asset or copied marker contents");
+            check(Files.getLastModifiedTime(textures).equals(time) && Files.getLastModifiedTime(order).equals(time),
+                    "Flag-only sync rebuilt the cache or rewrote unrelated metadata");
+
+            Path outside = Files.writeString(files.resolve("untouched"), "not a marker");
+            Files.delete(one);
+            Files.createSymbolicLink(one, outside);
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(!Files.isSymbolicLink(one) && Files.size(one) == 0, "Symlink reused as a disabled flag");
+            check(Files.readString(outside).equals("not a marker"), "Sync followed a disabled-flag symlink");
+
+            Path nestedFlag = Files.createFile(textures.resolve(GameImport.MOD_DISABLED));
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.notExists(nestedFlag), "An unexpected nested file was mistaken for a mod flag");
+        }
+    }
+
+    private static void validatesCacheAndCaseCollisions(Path files) throws IOException {
+        Tree source = new Tree();
+        FileTime time = FileTime.fromMillis(1_123_456_000L);
+        source.add("mods", "one", "Example", null);
+        source.add("one", "textures", "Textures", null);
+        source.add("textures", "texture", "texture.dds", new byte[] {1}, time);
+        Path cache = files.resolve(GameImport.MODS_CACHE).resolve("Example");
+        Path target = cache.resolve("Textures/texture.dds");
+        Path outside = Files.writeString(files.resolve("untouched"), "not a mod asset");
+        try (ProfileSession ignored = ProfileSession.open(files.toFile(), false)) {
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            Files.createSymbolicLink(cache.resolve("extra"), outside);
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.notExists(cache.resolve("extra")) && Files.exists(outside), "Unexpected symlink survived sync");
+            Files.delete(target);
+            Files.createSymbolicLink(target, outside);
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(!Files.isSymbolicLink(target) && Files.size(target) == 1, "Symlink reused as a cached asset");
+
+            source.add("one", "empty", "empty.txt", new byte[0]);
+            GameImport.syncModsLocked(files.toFile(), source, "mods");
+            check(Files.isRegularFile(cache.resolve("empty.txt")), "New zero-byte file skipped as a no-op");
+
+            source.add("one", "collision", "textures", null);
+            try {
+                GameImport.syncModsLocked(files.toFile(), source, "mods");
+                throw new AssertionError("Case-colliding folders were accepted");
+            } catch (IOException expected) {
+                check(expected.getMessage().contains("Conflicting names"), "Unexpected sync error: " + expected);
+            }
+            check(Files.exists(target), "Failed sync damaged the previous mirror");
         }
     }
 
@@ -150,13 +352,12 @@ public final class GameImportTest {
         check(!Files.exists(game.resolve("stale")), "Previous game content not replaced");
         check(!Files.exists(oldStage), "Staging directory remains after import");
         check(!Files.exists(files.resolve(".game-old")), "Backup directory remains after import");
-        check(!Files.exists(files.resolve(".game-source.tmp")), "Marker temp file remains after import");
         check(Arrays.equals(Files.readAllBytes(files.resolve("profile")), new byte[] {8}), "Profile changed");
         check("Internal storage/Games/FNV".equals(GameImport.currentFolder(files.toFile())),
                 "Source folder marker not stored");
         Files.delete(game.resolve(".game-source"));
-        check("Previously imported".equals(GameImport.currentFolder(files.toFile())),
-                "Missing marker should report a previous import");
+        check("Imported game".equals(GameImport.currentFolder(files.toFile())),
+                "Missing marker should not hide an installed game");
     }
 
     private static void replacesInstallation(Path files) throws IOException {
@@ -181,9 +382,6 @@ public final class GameImportTest {
         Path game = files.resolve("game");
         Path installedArchive = game.resolve("Data/Voices.bsa");
         Path oldArchive = Files.createLink(files.resolve("original-archive"), installedArchive);
-        // Pre-sync versions stored the label next to the game folder, not inside it.
-        Files.move(game.resolve(".game-source"), files.resolve(".game-source"));
-        check("Original folder".equals(GameImport.currentFolder(files.toFile())), "Legacy marker not read");
 
         plugin[plugin.length - 1] = 9; // Same-size change past the first comparison buffer.
         source.setSize("data-id", "archive-id", -1); // The provider may not report a size.
@@ -214,7 +412,7 @@ public final class GameImportTest {
 
         source.opened.clear();
         install(files, source, "root", "Mods");
-        check(source.opened.contains("archive-id"), "An older installation must be compared once");
+        check(source.opened.contains("archive-id"), "An installation missing its index must be compared once");
 
         source.opened.clear();
         GameImport.Progress progress = new GameImport.Progress();
@@ -331,11 +529,10 @@ public final class GameImportTest {
         check(Files.notExists(files.resolve(".game-import-reuse")), "Rollback left a journal behind");
     }
 
-    private static void recoversLegacySwapWithoutSource(Path files) throws IOException {
+    private static void recoversSwapWithoutReusedFiles(Path files) throws IOException {
         install(files, new Tree(), "root", "Original folder");
         Path game = files.resolve("game");
         Path backup = files.resolve(".game-old");
-        Files.move(game.resolve(".game-source"), files.resolve(".game-source"));
         Path stage = Files.createDirectory(files.resolve(".game-import"));
         Files.write(stage.resolve("FalloutNV.exe"), new byte[] {9});
         Files.move(game, backup);
@@ -354,7 +551,7 @@ public final class GameImportTest {
         check(GameImport.isInstalled(files.toFile()), "Recovery without a source lost the prior installation");
         check(Arrays.equals(Files.readAllBytes(game.resolve("FalloutNV.exe")), new byte[] {1}),
                 "Recovery published the staged executable");
-        check("Original folder".equals(GameImport.currentFolder(files.toFile())), "Recovery lost the legacy marker");
+        check("Original folder".equals(GameImport.currentFolder(files.toFile())), "Recovery lost the source marker");
         check(Files.notExists(backup) && !GameImport.hasInterruptedSwap(files.toFile()),
                 "The launcher still sees an interrupted swap after recovery");
         GameImport.recoverInterruptedSwap(files.toFile()); // A later launch is a no-op.

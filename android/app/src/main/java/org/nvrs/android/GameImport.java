@@ -2,6 +2,7 @@ package org.nvrs.android;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -22,11 +23,15 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.LongSupplier;
 
 /** Syncs an installation into the layout used by the native Android launcher. */
@@ -36,9 +41,13 @@ final class GameImport {
     private static final String EXE = "FalloutNV.exe";
     private static final String DEFAULT_INI = "Fallout_default.ini";
     private static final String GAME_DIR = "game";
-    private static final String STAGE_DIR = ".game-import";
-    private static final String BACKUP_DIR = ".game-old";
-    private static final String REUSE_JOURNAL = ".game-import-reuse";
+    static final String MODS_CACHE = "folder mods";
+    static final String MOD_DISABLED = ".nv-rs-disabled";
+    static final String MOD_ORDER = ".nv-rs-order";
+    static final String MOD_ORDER_BACKUP = PlayerDataPaths.TEMP_PREFIX + "previous-" + MOD_ORDER;
+    private static final int MAX_ORDER_BYTES = 2_000_000; // Also enforced by the native reader.
+    private static final int MAX_MODS = 10_000;
+    private static final int MAX_MOD_ENTRIES = 500_000;
     private static final String SOURCE_FILE = ".game-source";
     private static final String SYNC_INDEX = ".game-sync.properties";
     private static final int BUFFER_SIZE = 128 * 1024;
@@ -71,8 +80,9 @@ final class GameImport {
         private final Properties next = new Properties();
 
         SyncIndex(Path oldGame, String source, String rootId) {
-            if (oldGame != null) {
-                try (InputStream in = new BufferedInputStream(Files.newInputStream(oldGame.resolve(SYNC_INDEX)))) {
+            Path path = oldGame == null ? null : oldGame.resolve(SYNC_INDEX);
+            if (path != null && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                try (InputStream in = new BufferedInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS))) {
                     previous.load(in);
                     if (!source.equals(previous.getProperty("source")) || !rootId.equals(previous.getProperty("root"))) {
                         previous.clear();
@@ -98,8 +108,10 @@ final class GameImport {
             next.setProperty("file:" + relative, stamp(entry, installedTime));
         }
 
-        void writeTo(Path stage) throws IOException {
-            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(stage.resolve(SYNC_INDEX)))) {
+        boolean unchanged() { return previous.equals(next); }
+
+        void write(Path file) throws IOException {
+            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(file, StandardOpenOption.CREATE_NEW))) {
                 next.store(out, null);
             }
         }
@@ -110,6 +122,7 @@ final class GameImport {
         final Path stage;
         final SyncIndex index;
         final List<CopyItem> items = new ArrayList<>();
+        final List<Path> flags = new ArrayList<>();
         final Set<Path> targets = new HashSet<>();
         final byte[] incoming = new byte[BUFFER_SIZE];
         final byte[] installed = new byte[BUFFER_SIZE];
@@ -125,6 +138,9 @@ final class GameImport {
         void add(Entry entry, Path target, Path oldParent) throws IOException {
             if (!targets.add(target)) throw new IOException("Multiple entries named " + entry.name + ".");
             CopyItem item = planItem(entry, target, oldParent);
+            if (item.reusedTime != null && entry.hasSyncMetadata()) {
+                index.record(stage.relativize(target), entry, item.reusedTime);
+            }
             if (!entry.directory && item.reusedTime == null) {
                 if (entry.size < 0) {
                     hasUnknownSize = true;
@@ -198,15 +214,14 @@ final class GameImport {
         if (!isInstalled(files)) return null;
         Path marker = files.toPath().resolve(GAME_DIR).resolve(SOURCE_FILE);
         try {
-            if (Files.notExists(marker)) marker = files.toPath().resolve(SOURCE_FILE); // Legacy import.
-            if (Files.isRegularFile(marker)) {
+            if (Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] bytes = Files.readAllBytes(marker);
                 String text = new String(bytes, StandardCharsets.UTF_8).trim();
                 if (!text.isEmpty()) return text;
             }
         } catch (IOException ignored) {
         }
-        return "Previously imported";
+        return "Imported game";
     }
 
     static String formatMb(long bytes) {
@@ -235,21 +250,38 @@ final class GameImport {
                 : formatMb(bytes);
     }
 
-    static boolean hasInterruptedSwap(File files) {
-        return hasInterruptedSwap(files.toPath());
+    private static final class Swap {
+        final Path current, stage, backup, journal;
+
+        Swap(Path root, String folder, String stem) {
+            current = root.resolve(folder);
+            stage = root.resolve(stem + "-import");
+            backup = root.resolve(stem + "-old");
+            journal = root.resolve(stem + "-import-reuse");
+        }
+
+        boolean interrupted() {
+            return Files.notExists(current, LinkOption.NOFOLLOW_LINKS)
+                    && !Files.notExists(backup, LinkOption.NOFOLLOW_LINKS);
+        }
+
+        void clearScratch() throws IOException {
+            deleteTree(stage);
+            deleteTree(backup);
+            Files.deleteIfExists(journal);
+        }
     }
 
-    private static boolean hasInterruptedSwap(Path root) {
-        return Files.notExists(root.resolve(GAME_DIR), LinkOption.NOFOLLOW_LINKS)
-                && !Files.notExists(root.resolve(BACKUP_DIR), LinkOption.NOFOLLOW_LINKS);
-    }
+    private static Swap gameSwap(File files) { return new Swap(files.toPath(), GAME_DIR, ".game"); }
+
+    static boolean hasInterruptedSwap(File files) { return gameSwap(files).interrupted(); }
 
     /** Restore without a source. Serialize requests from Home and the import service. */
     static synchronized void recoverInterruptedSwap(File files) throws IOException {
-        Path root = files.toPath();
-        if (!hasInterruptedSwap(root)) return;
+        Swap swap = gameSwap(files);
+        if (!swap.interrupted()) return;
         try (ProfileSession ignored = ProfileSession.open(files, false)) {
-            restoreGameLocked(root);
+            restoreLocked(swap);
         }
     }
 
@@ -260,19 +292,12 @@ final class GameImport {
 
     static void install(File files, Source source, String rootId, String displayPath, Progress progress,
             LongSupplier usableSpace) throws IOException {
-        Path root = files.toPath();
-        Path stage = root.resolve(STAGE_DIR);
-        Path backup = root.resolve(BACKUP_DIR);
-        Path journal = root.resolve(REUSE_JOURNAL);
-        Path game = root.resolve(GAME_DIR);
+        Swap swap = gameSwap(files);
         // Fail fast if the game is running, and recover any interrupted swap before cleanup.
         try (ProfileSession ignored = ProfileSession.open(files, false)) {
-            restoreGameLocked(root);
+            restoreLocked(swap);
         }
-        deleteTree(stage);
-        deleteTree(backup);
-        Files.deleteIfExists(journal);
-        Files.deleteIfExists(root.resolve(".game-source.tmp")); // Legacy staging marker.
+        swap.clearScratch();
 
         List<Entry> top = source.children(rootId);
         Entry data = require(top, DATA, true, DATA + " folder");
@@ -282,16 +307,200 @@ final class GameImport {
         List<Entry> contents = source.children(data.id);
         require(contents, MASTER, false, DATA + "/" + MASTER);
 
-        Path oldGame = existingDirectory(root, GAME_DIR);
-        SyncIndex index = new SyncIndex(oldGame, source.identity(), rootId);
-        CopyPlan plan = new CopyPlan(source, stage, index);
+        Path stage = swap.stage;
+        Path oldGame = existingDirectory(stage.getParent(), GAME_DIR);
+        CopyPlan plan = new CopyPlan(source, stage, new SyncIndex(oldGame, source.identity(), rootId));
         plan.add(exe, stage.resolve(EXE), oldGame);
         plan.add(ini, stage.resolve(DEFAULT_INI), oldGame);
         if (high != null) plan.add(high, stage.resolve("high.ini"), oldGame);
         Path dataTarget = stage.resolve(DATA);
         plan.add(data, dataTarget, oldGame);
         planDirectory(plan, contents, dataTarget, existingDirectory(oldGame, DATA), 0);
+        copyAndPublish(swap, plan, displayPath == null ? "" : displayPath.trim(), null, progress, usableSpace, files);
+    }
 
+    /** Sync an independent mirror. The caller holds ProfileSession throughout. */
+    static void syncModsLocked(File files, Source source, String rootId) throws IOException {
+        Swap swap = new Swap(files.toPath(), MODS_CACHE, ".folder-mods");
+        restoreLocked(swap);
+        swap.clearScratch();
+        Path old = existingDirectory(swap.current.getParent(), MODS_CACHE);
+        CopyPlan plan = new CopyPlan(source, swap.stage, new SyncIndex(old, source.identity(), rootId));
+        List<Entry> entries = source.children(rootId);
+        List<String> names = new ArrayList<>();
+        Set<String> keys = new HashSet<>();
+        for (Entry mod : entries) {
+            if (!mod.directory || (mod.name != null && mod.name.startsWith("."))) continue;
+            String name = checkedModName(mod.name);
+            if (!keys.add(modKey(name))) throw new IOException("More than one mod named " + name + ".");
+            if (keys.size() > MAX_MODS) throw new IOException("The mods folder has too many mods.");
+            names.add(name);
+            List<Entry> contents = source.children(mod.id);
+            Path target = swap.stage.resolve(name);
+            plan.add(mod, target, old);
+            if (findModMetadata(contents, MOD_DISABLED) != null) {
+                plan.flags.add(target.resolve(MOD_DISABLED));
+                continue;
+            }
+            Entry data = find(contents, DATA, true);
+            planModDirectory(plan, data == null ? contents : source.children(data.id), target,
+                    existingDirectory(old, name), 0);
+        }
+        Entry orderFile = findModMetadata(entries, MOD_ORDER);
+        if (orderFile == null) orderFile = findModMetadata(entries, MOD_ORDER_BACKUP);
+        List<String> saved;
+        try (InputStream in = orderFile == null ? null : open(source, orderFile)) {
+            saved = in == null ? Collections.emptyList() : readModOrder(in);
+        }
+        byte[] order = encodeModOrder(orderModNames(names, saved));
+        if (plan.items.isEmpty() && Files.notExists(swap.current, LinkOption.NOFOLLOW_LINKS)) return;
+        if (!refreshModCacheInPlace(old, swap, plan, order)) {
+            copyAndPublish(swap, plan, null, order, new Progress(), files::getUsableSpace, null);
+        }
+    }
+
+    static String modKey(String name) { return name.toLowerCase(Locale.ROOT); }
+
+    // Reconcile edits in Files: ignore stale and duplicate entries and append new folders
+    // alphabetically. Publish the exact spelling from SAF for the native reader.
+    static List<String> orderModNames(List<String> names, List<String> saved) {
+        Map<String, String> remaining = new TreeMap<>();
+        for (String name : names) remaining.put(modKey(name), name);
+        List<String> order = new ArrayList<>(names.size());
+        for (String name : saved) {
+            String actual = remaining.remove(modKey(name));
+            if (actual != null) order.add(actual);
+        }
+        order.addAll(remaining.values());
+        return order;
+    }
+
+    static List<String> readModOrder(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        for (int n; (n = in.read(buffer)) != -1;) {
+            if (out.size() + n > MAX_ORDER_BYTES) throw new IOException("Mod order file is too large.");
+            out.write(buffer, 0, n);
+        }
+        List<String> order = new ArrayList<>();
+        for (String line : new String(out.toByteArray(), StandardCharsets.UTF_8).split("\n")) {
+            String name = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+            if (!name.isEmpty()) order.add(name);
+        }
+        return order;
+    }
+
+    static byte[] encodeModOrder(List<String> order) throws IOException {
+        byte[] bytes = String.join("\n", order).getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_ORDER_BYTES) throw new IOException("Mod order file is too large.");
+        return bytes;
+    }
+
+    private static Entry findModMetadata(List<Entry> entries, String name) throws IOException {
+        Entry match = null;
+        for (Entry entry : entries) {
+            if (entry.name == null || !name.equals(modKey(entry.name))) continue;
+            if (match != null) throw new IOException("Multiple entries named " + name + ".");
+            if (entry.directory) throw new IOException(name + " is not a file.");
+            match = entry;
+        }
+        return match;
+    }
+
+    private static boolean refreshModCacheInPlace(Path old, Swap swap, CopyPlan plan, byte[] modOrder)
+            throws IOException {
+        if (old == null || !Files.isRegularFile(old.resolve(SYNC_INDEX), LinkOption.NOFOLLOW_LINKS)) return false;
+        for (CopyItem item : plan.items) {
+            if (item.entry.directory) {
+                if (existingDirectory(old, plan.stage.relativize(item.target).toString()) == null) return false;
+            } else if (item.reusedTime == null) {
+                return false; // Includes newly added empty files and files of unknown size.
+            }
+        }
+        Set<Path> missingFlags = new HashSet<>();
+        for (Path flag : plan.flags) missingFlags.add(old.resolve(plan.stage.relativize(flag)));
+        List<Path> staleFlags = new ArrayList<>();
+        // Track top-level flags separately so toggling an empty mod needs no swap.
+        int[] count = {0};
+        boolean[] clean = {true};
+        Path index = old.resolve(SYNC_INDEX), order = old.resolve(MOD_ORDER);
+        Files.walkFileTree(old, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (!dir.equals(old)) count[0]++;
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                if (!attrs.isRegularFile()) {
+                    clean[0] = false;
+                    return FileVisitResult.TERMINATE;
+                }
+                if (file.equals(index) || file.equals(order)) return FileVisitResult.CONTINUE;
+                if (MOD_DISABLED.equals(file.getFileName().toString()) && old.equals(file.getParent().getParent())) {
+                    if (!missingFlags.remove(file)) staleFlags.add(file);
+                } else {
+                    count[0]++;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        if (!clean[0] || count[0] != plan.items.size()) return false;
+        // Everything matches except metadata. The caller holds ProfileSession; if
+        // interrupted, the next sync reconciles any remaining marker changes.
+        for (Path flag : missingFlags) Files.createFile(flag);
+        for (Path flag : staleFlags) Files.delete(flag);
+        if (!plan.index.unchanged()) replaceCacheMetadata(swap, SYNC_INDEX, plan.index::write);
+        updateCachedOrder(swap, modOrder);
+        return true;
+    }
+
+    private static void updateCachedOrder(Swap swap, byte[] order) throws IOException {
+        Path target = swap.current.resolve(MOD_ORDER);
+        BasicFileAttributes attrs = regularFileAttributes(target);
+        if (attrs != null && attrs.size() == order.length && Arrays.equals(Files.readAllBytes(target), order)) return;
+        replaceCacheMetadata(swap, MOD_ORDER, stage -> Files.write(stage, order, StandardOpenOption.CREATE_NEW));
+    }
+
+    private interface MetadataWriter { void write(Path path) throws IOException; }
+
+    private static void replaceCacheMetadata(Swap swap, String name, MetadataWriter writer) throws IOException {
+        try {
+            writer.write(swap.stage);
+            Files.move(swap.stage, swap.current.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(swap.stage);
+        }
+    }
+
+    private static void planModDirectory(CopyPlan plan, List<Entry> entries, Path target, Path old, int depth)
+            throws IOException {
+        if (depth > 64) throw new IOException("A mod folder is nested too deeply.");
+        Set<String> names = new HashSet<>();
+        for (Entry entry : entries) {
+            String name = checkedModName(entry.name);
+            if (name.startsWith(".") || (depth == 0 && !entry.directory && name.equalsIgnoreCase("plugins.txt"))) continue;
+            if (!names.add(modKey(name))) {
+                throw new IOException("Conflicting names in mod folder: " + plan.stage.relativize(target.resolve(name)) + ".");
+            }
+            if (plan.items.size() >= MAX_MOD_ENTRIES) throw new IOException("The mods folder has too many files.");
+            Path child = target.resolve(name);
+            plan.add(entry, child, old);
+            if (entry.directory) planModDirectory(plan, plan.source.children(entry.id), child, existingDirectory(old, name), depth + 1);
+        }
+    }
+
+    static String checkedModName(String name) throws IOException {
+        if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")
+                || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0
+                || name.chars().anyMatch(Character::isISOControl)) {
+            throw new IOException("The mods folder contains an invalid file or folder name.");
+        }
+        return name;
+    }
+
+    private static void copyAndPublish(Swap swap, CopyPlan plan, String gameLabel, byte[] modOrder, Progress progress,
+            LongSupplier usableSpace, File sessionFiles) throws IOException {
+        Path stage = swap.stage;
         long available = usableSpace.getAsLong();
         long required = plan.knownBytes == 0 && !plan.hasUnknownSize ? 0 : plan.knownBytes + SPACE_RESERVE;
         if (available < required) {
@@ -303,10 +512,10 @@ final class GameImport {
 
         Files.createDirectory(stage);
         try (Closeable cleanup = () -> {
-            // If rollback failed, some of the old game may still be in the staging tree.
-            if (Files.exists(game, LinkOption.NOFOLLOW_LINKS) || Files.notExists(backup, LinkOption.NOFOLLOW_LINKS)) {
+            // If rollback failed, some of the old files may still be in the staging tree.
+            if (!swap.interrupted()) {
                 deleteTree(stage);
-                Files.deleteIfExists(journal);
+                Files.deleteIfExists(swap.journal);
             }
         }) {
             List<Path> reuse = new ArrayList<>();
@@ -320,19 +529,19 @@ final class GameImport {
                     if (item.reusedTime != null) {
                         reuse.add(relative);
                     } else {
-                        copyFile(source, item.entry, item.target, plan.incoming, progress);
+                        copyFile(plan.source, item.entry, item.target, plan.incoming, progress);
                         if (item.pluginTime != null) Files.setLastModifiedTime(item.target, item.pluginTime);
                     }
-                    if (item.entry.hasSyncMetadata()) {
-                        FileTime time = item.reusedTime != null ? item.reusedTime : Files.getLastModifiedTime(item.target);
-                        index.record(relative, item.entry, time);
+                    if (item.reusedTime == null && item.entry.hasSyncMetadata()) {
+                        plan.index.record(relative, item.entry, Files.getLastModifiedTime(item.target, LinkOption.NOFOLLOW_LINKS));
                     }
                 }
                 // Publish the index with the staged files so a failed sync leaves the old index intact.
-                index.writeTo(stage);
-                String label = displayPath == null ? "" : displayPath.trim();
-                Files.write(stage.resolve(SOURCE_FILE), label.getBytes(StandardCharsets.UTF_8));
-                if (!reuse.isEmpty()) writeReuseJournal(journal, reuse);
+                for (Path flag : plan.flags) Files.createFile(flag);
+                plan.index.write(stage.resolve(SYNC_INDEX));
+                if (gameLabel != null) Files.write(stage.resolve(SOURCE_FILE), gameLabel.getBytes(StandardCharsets.UTF_8));
+                if (modOrder != null) Files.write(stage.resolve(MOD_ORDER), modOrder);
+                if (!reuse.isEmpty()) writeReuseJournal(swap.journal, reuse);
             } catch (IOException e) {
                 // Provider sizes can be unavailable, and other apps may use space after the check.
                 if (usableSpace.getAsLong() < SPACE_RESERVE) {
@@ -341,30 +550,37 @@ final class GameImport {
                 throw e;
             }
 
-            try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                if (Files.exists(game, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.move(game, backup, StandardCopyOption.ATOMIC_MOVE);
-                }
-                try {
-                    // Android may forbid hard links; journaled renames let rollback reclaim reused files.
-                    for (Path path : reuse) {
-                        Files.move(backup.resolve(path), stage.resolve(path), StandardCopyOption.ATOMIC_MOVE);
-                    }
-                    // Providers may omit the size of required files.
-                    requireNonempty(stage.resolve(EXE));
-                    requireNonempty(stage.resolve(DEFAULT_INI));
-                    requireNonempty(dataTarget.resolve(MASTER));
-                    Files.move(stage, game, StandardCopyOption.ATOMIC_MOVE);
-                } catch (IOException e) {
-                    try {
-                        restoreGameLocked(root);
-                    } catch (IOException restoreError) {
-                        e.addSuppressed(restoreError);
-                    }
-                    throw e;
-                }
+            if (sessionFiles == null) commitLocked(swap, reuse, false);
+            else try (ProfileSession ignored = ProfileSession.open(sessionFiles, false)) {
+                commitLocked(swap, reuse, true);
             }
-            deleteTree(backup);
+            deleteTree(swap.backup);
+        }
+    }
+
+    private static void commitLocked(Swap swap, List<Path> reuse, boolean game) throws IOException {
+        if (Files.exists(swap.current, LinkOption.NOFOLLOW_LINKS)) {
+            Files.move(swap.current, swap.backup, StandardCopyOption.ATOMIC_MOVE);
+        }
+        try {
+            // Android may forbid hard links; journaled renames let rollback reclaim reused files.
+            for (Path path : reuse) {
+                Files.move(swap.backup.resolve(path), swap.stage.resolve(path), StandardCopyOption.ATOMIC_MOVE);
+            }
+            if (game) {
+                // Providers may omit the size of required files.
+                requireNonempty(swap.stage.resolve(EXE));
+                requireNonempty(swap.stage.resolve(DEFAULT_INI));
+                requireNonempty(swap.stage.resolve(DATA).resolve(MASTER));
+            }
+            Files.move(swap.stage, swap.current, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            try {
+                restoreLocked(swap);
+            } catch (IOException restoreError) {
+                e.addSuppressed(restoreError);
+            }
+            throw e;
         }
     }
 
@@ -376,11 +592,11 @@ final class GameImport {
         }
     }
 
-    private static void restoreGameLocked(Path root) throws IOException {
-        if (!hasInterruptedSwap(root)) return;
-        Path backup = root.resolve(BACKUP_DIR);
-        Path stage = root.resolve(STAGE_DIR);
-        Path journal = root.resolve(REUSE_JOURNAL);
+    private static void restoreLocked(Swap swap) throws IOException {
+        if (!swap.interrupted()) return;
+        Path backup = swap.backup;
+        Path stage = swap.stage;
+        Path journal = swap.journal;
         if (!Files.notExists(journal, LinkOption.NOFOLLOW_LINKS)) {
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(journal)))) {
                 int count = in.readInt();
@@ -399,7 +615,7 @@ final class GameImport {
                 }
             }
         }
-        Files.move(backup, root.resolve(GAME_DIR), StandardCopyOption.ATOMIC_MOVE);
+        Files.move(backup, swap.current, StandardCopyOption.ATOMIC_MOVE);
         deleteTree(stage);
         Files.deleteIfExists(journal);
     }
@@ -424,7 +640,8 @@ final class GameImport {
     }
 
     private static void requireNonempty(Path file) throws IOException {
-        if (Files.size(file) == 0) throw new IOException("The selected " + file.getFileName() + " is empty.");
+        BasicFileAttributes attrs = regularFileAttributes(file);
+        if (attrs == null || attrs.size() == 0) throw new IOException("The selected " + file.getFileName() + " is empty or not a regular file.");
     }
 
     private static BasicFileAttributes regularFileAttributes(Path path) throws IOException {
@@ -508,7 +725,7 @@ final class GameImport {
         throw new IOException(entry.name + " changed or was not fully readable. Try selecting the folder again.");
     }
 
-    private static void deleteTree(Path root) throws IOException {
+    static void deleteTree(Path root) throws IOException {
         if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return;
         Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {

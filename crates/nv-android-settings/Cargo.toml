@@ -11,6 +11,12 @@ crate-type = ["cdylib"]
 
 [dependencies]
 game-profile = { path = "../game-profile" }
+fomod = { path = "../fomod" }
+mod-archive = { path = "../mod-archive" }
+mod-install = { path = "../mod-install" }
+
+[dev-dependencies]
+zip = { version = "9.7", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"

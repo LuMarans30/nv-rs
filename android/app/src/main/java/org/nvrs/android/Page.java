@@ -47,7 +47,10 @@ import java.util.Locale;
  */
 abstract class Page extends Activity {
     enum Tab {
-        HOME, SETTINGS
+        HOME("HOME"), SETTINGS("SETTINGS"), MODS("MOD MANAGER");
+
+        final String label;
+        Tab(String label) { this.label = label; }
     }
 
     static final int BG = Color.rgb(11, 9, 5);
@@ -71,6 +74,7 @@ abstract class Page extends Activity {
     private static final int AMBER_DIM_GLOW = Color.argb(75, 255, 165, 30);
 
     LinearLayout body;
+    ScrollView scroll;
     private LinearLayout root;
 
     Tab activeTab() {
@@ -243,14 +247,13 @@ abstract class Page extends Activity {
         bar.setGravity(Gravity.CENTER);
         bar.setBackground(new PipBoyTabBarDrawable(density, weather));
 
-        int tabWidth = dp(activity, 108);
-        PipBoyTabButton home = new PipBoyTabButton(activity, density, weather, "HOME", activeTab == Tab.HOME);
-        home.setOnClickListener(v -> openTab(activity, Tab.HOME, activeTab));
-        bar.addView(home, new LinearLayout.LayoutParams(tabWidth, -1));
-
-        PipBoyTabButton settings = new PipBoyTabButton(activity, density, weather, "SETTINGS", activeTab == Tab.SETTINGS);
-        settings.setOnClickListener(v -> openTab(activity, Tab.SETTINGS, activeTab));
-        bar.addView(settings, new LinearLayout.LayoutParams(tabWidth, -1));
+        int tabWidth = Math.min(dp(activity, 108),
+                activity.getResources().getDisplayMetrics().widthPixels / Tab.values().length);
+        for (Tab tab : Tab.values()) {
+            PipBoyTabButton button = new PipBoyTabButton(activity, density, weather, tab.label, tab == activeTab);
+            button.setOnClickListener(v -> openTab(activity, tab, activeTab));
+            bar.addView(button, new LinearLayout.LayoutParams(tabWidth, -1));
+        }
         return bar;
     }
 
@@ -269,10 +272,11 @@ abstract class Page extends Activity {
             activity.startActivity(intent);
             activity.overridePendingTransition(0, 0);
             activity.finish();
-        } else if (target == Tab.SETTINGS) {
-            Intent intent = new Intent(activity, SettingsActivity.class)
+        } else {
+            Intent intent = new Intent(activity, target == Tab.SETTINGS ? SettingsActivity.class : ModManagerActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION);
             activity.startActivity(intent);
+            if (current != Tab.HOME) activity.finish();
             activity.overridePendingTransition(0, 0);
         }
     }
@@ -428,7 +432,7 @@ abstract class Page extends Activity {
 
     void page(String title, boolean centered) {
         styleWindow(this);
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         root = body = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -444,12 +448,14 @@ abstract class Page extends Activity {
         root.requestFocus();
         setTitle(title);
 
-        TextView tag = label("[ FALLOUT: NEW VEGAS ]");
-        tag.setTextSize(13);
-        tag.setTextColor(AMBER_DIM);
-        tag.setTypeface(Typeface.MONOSPACE);
-        tag.setLetterSpacing(0.12f);
-        phosphorGlow(tag, false);
+        if (activeTab() == Tab.HOME) {
+            TextView tag = label("[ FALLOUT: NEW VEGAS ]");
+            tag.setTextSize(13);
+            tag.setTextColor(AMBER_DIM);
+            tag.setTypeface(Typeface.MONOSPACE);
+            tag.setLetterSpacing(0.12f);
+            phosphorGlow(tag, false);
+        }
 
         TextView heading = label(title.toUpperCase(Locale.ROOT));
         heading.setTextSize(28);
