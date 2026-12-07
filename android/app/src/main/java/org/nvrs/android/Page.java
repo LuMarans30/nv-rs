@@ -261,17 +261,12 @@ abstract class Page extends Activity {
         if (target == current)
             return;
         if (target == Tab.HOME) {
-            if (!activity.isTaskRoot()) {
-                activity.finish();
-                activity.overridePendingTransition(0, 0);
-                return;
-            }
             Intent intent = new Intent(activity, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP
                             | Intent.FLAG_ACTIVITY_NO_ANIMATION);
             activity.startActivity(intent);
-            activity.overridePendingTransition(0, 0);
             activity.finish();
+            activity.overridePendingTransition(0, 0);
         } else {
             Intent intent = new Intent(activity, target == Tab.SETTINGS ? SettingsActivity.class : ModManagerActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION);
