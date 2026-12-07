@@ -316,7 +316,51 @@ final class GameImport {
         Path dataTarget = stage.resolve(DATA);
         plan.add(data, dataTarget, oldGame);
         planDirectory(plan, contents, dataTarget, existingDirectory(oldGame, DATA), 0);
-        copyAndPublish(swap, plan, displayPath == null ? "" : displayPath.trim(), null, progress, usableSpace, files);
+        String label = displayPath == null ? "" : displayPath.trim();
+        if (gameTreeUnchanged(oldGame, plan, label)) {
+            progress.totalBytes = 0;
+            return;
+        }
+        copyAndPublish(swap, plan, label, null, progress, usableSpace, files);
+    }
+
+    private static boolean gameTreeUnchanged(Path old, CopyPlan plan, String label) throws IOException {
+        if (old == null || plan.hasUnknownSize || plan.knownBytes != 0 || !plan.index.unchanged()) return false;
+        for (CopyItem item : plan.items) {
+            if (item.entry.directory) {
+                Path installed = old.resolve(plan.stage.relativize(item.target));
+                if (!Files.isDirectory(installed, LinkOption.NOFOLLOW_LINKS)) return false;
+            } else if (item.reusedTime == null) {
+                return false; // A new zero-byte file doesn't contribute to knownBytes.
+            }
+        }
+        Path marker = old.resolve(SOURCE_FILE);
+        byte[] expected = label.getBytes(StandardCharsets.UTF_8);
+        BasicFileAttributes attrs = regularFileAttributes(marker);
+        if (attrs == null || attrs.size() != expected.length || !Arrays.equals(Files.readAllBytes(marker), expected)) {
+            return false;
+        }
+        Path index = old.resolve(SYNC_INDEX);
+        // Every planned entry exists. Reject extra files and directories, including stale empty ones.
+        boolean[] clean = {true};
+        Files.walkFileTree(old, new SimpleFileVisitor<Path>() {
+            private FileVisitResult check(Path path) {
+                if (plan.targets.contains(plan.stage.resolve(old.relativize(path)))) return FileVisitResult.CONTINUE;
+                clean[0] = false;
+                return FileVisitResult.TERMINATE;
+            }
+
+            @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                return dir.equals(old) ? FileVisitResult.CONTINUE : check(dir);
+            }
+
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                return file.equals(marker) || file.equals(index) ? FileVisitResult.CONTINUE : check(file);
+            }
+        });
+        if (!clean[0]) return false;
+        validateGame(old);
+        return true;
     }
 
     /** Sync an independent mirror. The caller holds ProfileSession throughout. */
@@ -567,12 +611,7 @@ final class GameImport {
             for (Path path : reuse) {
                 Files.move(swap.backup.resolve(path), swap.stage.resolve(path), StandardCopyOption.ATOMIC_MOVE);
             }
-            if (game) {
-                // Providers may omit the size of required files.
-                requireNonempty(swap.stage.resolve(EXE));
-                requireNonempty(swap.stage.resolve(DEFAULT_INI));
-                requireNonempty(swap.stage.resolve(DATA).resolve(MASTER));
-            }
+            if (game) validateGame(swap.stage);
             Files.move(swap.stage, swap.current, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
             try {
@@ -637,6 +676,13 @@ final class GameImport {
             throw new IOException("Missing or empty " + display + ". Select the Fallout: New Vegas installation folder.");
         }
         return entry;
+    }
+
+    private static void validateGame(Path game) throws IOException {
+        // Providers may omit the size of required files.
+        requireNonempty(game.resolve(EXE));
+        requireNonempty(game.resolve(DEFAULT_INI));
+        requireNonempty(game.resolve(DATA).resolve(MASTER));
     }
 
     private static void requireNonempty(Path file) throws IOException {

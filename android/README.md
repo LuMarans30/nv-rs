@@ -11,14 +11,13 @@ To update, download and install the newer preview APK without uninstalling nv-rs
 | Game installation | `Download/Fallout New Vegas/` | Copies the game into app-private storage. The source stays untouched. |
 | Player data | `Documents/nv-rs/` | Stores saves and settings directly, plus the source folders for mods. This folder survives uninstall. |
 
-1. Install the APK and open **nv-rs -> Settings -> Game files -> Choose folder**. In the system picker, choose the installation folder containing `FalloutNV.exe`, `Fallout_default.ini`, and `Data/`. Confirm "Use this folder", then tap **Sync folder**. The first sync copies the whole `Data/` tree, the EXE, the default INI, and `high.ini` if present.
-2. Let the import finish. You can leave Settings or switch apps and return to "Game files" to view progress. The first import needs enough free internal storage for the entire copy.
-3. In **Settings -> Player data -> Choose folder**, create or select a dedicated local folder such as `Documents/nv-rs` and grant access.
-4. You can now launch the game via **Home -> Play**. If Play is disabled, check that the import finished and that "Player data" shows a selected folder.
+1. Install the APK and open **nv-rs -> Settings -> Game files -> Choose folder**. In the system picker, choose the installation folder containing `FalloutNV.exe`, `Fallout_default.ini`, and `Data/`. Confirm "Use this folder".
+2. In **Settings -> Player data -> Choose folder**, create or select a dedicated local folder such as `Documents/nv-rs` and grant access.
+3. Tap **Home -> Play**. The first launch copies the whole `Data/` tree, the EXE, the default INI, and `high.ini` if present, so make sure you have enough free internal storage. You can leave while the copy runs. Check progress on Home, and tap **Play** again once it finishes if you left the screen.
 
 ### Updating game files
 
-After changing your installation (for example, adding or removing a mod), quit the game and tap **Settings -> Game files -> Sync folder**. nv-rs remembers the folder with read-only access. Sync copies new or changed files and drops files removed from the source. Keep the source unchanged until sync finishes.
+Use **Settings -> Game files -> Open in Files** to find the source installation. After editing it, tap **Play** to copy new or changed files and remove files no longer in the source. Finish editing the source before tapping Play. If the source folder is gone or its access was revoked, Play can still use the already imported copy.
 
 Sync skips reading files whose size and modification time still match the last sync. If the folder provider omits either value, nv-rs compares the file contents instead. If your mod tools preserve timestamps when editing files, update the affected files' modification times before syncing.
 
@@ -28,9 +27,9 @@ You need free internal storage for the new and changed files while the old copy 
 
 ## Local mods
 
-Use **Settings -> Player data -> Open in Files** and put one folder per mod in `mods/`. This folder is created when you choose your Player data folder. For example, `mods/My Mod/MyMod.esp` and `mods/My Mod/Data/MyMod.esp` are both supported. If there's a `Data/` folder inside a mod, only its contents are used. You can also tap **Add mod** in **Mod Manager** to unpack a local ZIP or 7z into `mods/`. Archives that need an installer with choices or scripts aren't supported.
+Use **Mod Manager -> Open in Files** to go straight to `mods/` and put one folder per mod there. This folder is created when you choose your Player data folder. For example, `mods/My Mod/MyMod.esp` and `mods/My Mod/Data/MyMod.esp` are both supported. If there's a `Data/` folder inside a mod, only its contents are used. You can also tap **Add mod** in **Mod Manager** to unpack a local ZIP or 7z into `mods/`. Archives that need an installer with choices or scripts aren't supported.
 
-Tap **Sync mods** to sync enabled mods into app-private storage, or let **Play** sync automatically. Finish copying files in Files first. Sync leaves the source mods and the base game untouched and cleans up abandoned staging files.
+**Play** syncs enabled mods into app-private storage automatically. Finish copying files in Files first. Sync leaves the source mods and the base game untouched and cleans up abandoned staging files.
 
 Drag a mod's handle (or tap its name for move actions) to set file priority. Lower enabled mods override matching files above them. This order is saved in `mods/.nv-rs-order`; new folders appear at the end in alphabetical order.
 

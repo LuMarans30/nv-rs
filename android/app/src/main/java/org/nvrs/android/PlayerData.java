@@ -30,13 +30,10 @@ final class PlayerData {
     interface Result { void done(String error); }
     private interface Operation { void run(Context context) throws IOException; }
 
-    static Intent picker(Uri initial) {
-        if (initial == null) initial = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
-                "primary:Documents");
-        else initial = DocumentsContract.buildDocumentUriUsingTree(initial, DocumentsContract.getTreeDocumentId(initial));
-        return new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                .putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial)
-                .addFlags(ACCESS | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+    static Intent picker(Uri tree) {
+        Uri initial = tree == null ? DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
+                "primary:Documents") : FolderPicker.rootDocument(tree);
+        return FolderPicker.pick(initial, ACCESS | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
     }
 
     static final class Location {

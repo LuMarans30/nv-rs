@@ -90,6 +90,8 @@ public final class GameImportTest {
             replacesInstallation(Files.createDirectory(temp.resolve("replace")));
             syncsOnlyNewAndChangedFiles(Files.createDirectory(temp.resolve("sync")));
             skipsFilesWithMatchingMetadata(Files.createDirectory(temp.resolve("cached")));
+            leavesUnchangedInstallationInPlace(Files.createDirectory(temp.resolve("no-op")));
+            reconcilesZeroByteChanges(Files.createDirectory(temp.resolve("zero-byte-changes")));
             invalidatesChangedMetadata(Files.createDirectory(temp.resolve("invalidate")));
             syncsPluginLoadOrder(Files.createDirectory(temp.resolve("plugin-times")));
             syncsRemovalsWithoutCopying(Files.createDirectory(temp.resolve("remove")));
@@ -425,6 +427,57 @@ public final class GameImportTest {
         source.setSize("data-id", "archive-id", -1);
         install(files, source, "root", "Mods");
         check(source.opened.contains("archive-id"), "Missing size should still trigger a byte comparison");
+    }
+
+    private static void leavesUnchangedInstallationInPlace(Path files) throws IOException {
+        FileTime time = FileTime.fromMillis(1_600_000_000_000L);
+        Tree source = archive(new byte[] {1}, time);
+        source.add("data-id", "empty-dir", "Empty", null);
+        install(files, source, "root", "Game folder");
+        Path game = files.resolve("game");
+        Path data = game.resolve("Data");
+        Path index = game.resolve(".game-sync.properties");
+        Path marker = game.resolve(".game-source");
+        List<Path> untouched = Arrays.asList(files, game, data, index, marker);
+        for (Path path : untouched) Files.setLastModifiedTime(path, time);
+
+        GameImport.Progress progress = new GameImport.Progress();
+        GameImport.install(files.toFile(), source, "root", "Game folder", progress, () -> {
+            throw new AssertionError("An unchanged import reached the publish path");
+        });
+        check(progress.totalBytes == 0 && progress.copiedBytes == 0, "No-op sync reported a transfer");
+        for (Path path : untouched) {
+            check(Files.getLastModifiedTime(path).equals(time), "No-op import modified " + path);
+        }
+
+        install(files, source, "root", "Renamed folder");
+        check("Renamed folder".equals(GameImport.currentFolder(files.toFile())), "Source label was not updated");
+        Files.delete(marker);
+        install(files, source, "root", "Renamed folder");
+        check(Files.isRegularFile(marker), "Missing source marker was not restored");
+    }
+
+    private static void reconcilesZeroByteChanges(Path files) throws IOException {
+        Tree source = new Tree();
+        install(files, source, "root", "Game folder");
+        Path data = files.resolve("game/Data");
+        source.add("data-id", "empty-file", "empty.txt", new byte[0]);
+        install(files, source, "root", "Game folder");
+        check(Files.size(data.resolve("empty.txt")) == 0, "New zero-byte file was skipped");
+
+        source.add("data-id", "empty-dir", "Empty", null);
+        install(files, source, "root", "Game folder");
+        Path emptyDir = data.resolve("Empty");
+        check(Files.isDirectory(emptyDir), "New empty directory was skipped");
+
+        Files.delete(emptyDir);
+        Files.createFile(emptyDir);
+        install(files, source, "root", "Game folder");
+        check(Files.isDirectory(emptyDir), "Wrong entry type was kept");
+
+        Path unexpected = Files.createDirectory(data.resolve("Stale"));
+        install(files, source, "root", "Game folder");
+        check(Files.notExists(unexpected), "Stale empty directory was kept");
     }
 
     private static void invalidatesChangedMetadata(Path files) throws IOException {

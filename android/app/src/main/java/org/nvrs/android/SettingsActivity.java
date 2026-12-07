@@ -41,15 +41,16 @@ public final class SettingsActivity extends Page {
     private static final int PICK_GAME = 10;
     private static final int PICK_PLAYER_DATA = 11;
     private static final int BROWSE_PLAYER_DATA = 12;
+    private static final int BROWSE_GAME = 13;
     static final String CHOOSE_PLAYER_DATA = "choosePlayerData";
     private static CompletableFuture<DriverStore.Package> importing;
     private final Handler importUpdates = new Handler(Looper.getMainLooper());
     private final Runnable updateImport = this::updateGameImport;
     private GameImportService.Job shownImportResult;
     private DriverStore drivers;
-    private TextView currentGameFolder, gameFolderHint, importStatus, importAmount, driverSummary, driverStatus;
-    private ProgressBar importProgress;
-    private Button chooseGame, syncGame, importDriver, selectDriver, debugDriver, removeDriver;
+    private TextView currentGameFolder, gameFolderHint, importStatus, driverSummary, driverStatus;
+    private ImportProgress importProgress;
+    private Button chooseGame, openGame, importDriver, selectDriver, debugDriver, removeDriver;
     private TextView playerLocation, playerStatus;
     private Button choosePlayer, openPlayer;
     private boolean playerBusy;
@@ -67,7 +68,7 @@ public final class SettingsActivity extends Page {
 
     private void gameSection() {
         section("Game files");
-        label("Select your Fallout: New Vegas folder, then tap Sync folder to import or update game files.");
+        label("Choose your Fallout: New Vegas folder. Play imports it and applies changes automatically.");
         currentGameFolder = label("");
         currentGameFolder.setTextColor(AMBER);
         currentGameFolder.setPadding(0, dp(8), 0, dp(2));
@@ -75,20 +76,11 @@ public final class SettingsActivity extends Page {
         LinearLayout gameActions = buttonRow();
         chooseGame = rowButton(gameActions, "Choose folder", this::pickGame);
         chooseGame.setContentDescription("Choose game folder");
-        syncGame = rowButton(gameActions, "Sync folder", this::syncGame);
-        syncGame.setContentDescription("Sync game folder");
+        openGame = rowButton(gameActions, "Open in Files", this::openGameFolder);
+        openGame.setContentDescription("Open game folder in Files");
         importStatus = statusLabel();
         importStatus.setPadding(0, dp(8), 0, 0);
-        importProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        importProgress.setMax(1000);
-        importProgress.setContentDescription("Game import progress");
-        importProgress.setVisibility(View.GONE);
-        styleTransferBar(this, importProgress);
-        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(14));
-        barParams.topMargin = dp(6);
-        body.addView(importProgress, barParams);
-        importAmount = transferText();
-        importAmount.setVisibility(View.GONE);
+        importProgress = new ImportProgress();
         refreshGameImport();
     }
 
@@ -141,21 +133,8 @@ public final class SettingsActivity extends Page {
 
     private void openPlayerData() {
         Uri tree = PlayerData.location(this).tree;
-        if (tree == null) return;
-        Uri folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
-                android.provider.DocumentsContract.getTreeDocumentId(tree));
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(folder,
-                    android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (ActivityNotFoundException | SecurityException e) {
-            // Some Android Files apps only expose the document picker, not a folder viewer.
-            try {
-                startActivityForResult(PlayerData.picker(tree), BROWSE_PLAYER_DATA);
-            } catch (ActivityNotFoundException missing) {
-                playerMessage("Open this location with your file manager.", true);
-            }
-        }
+        if (tree != null && !FolderPicker.openInFiles(this, FolderPicker.rootDocument(tree), BROWSE_PLAYER_DATA))
+            playerMessage("Open this location with your file manager.", true);
     }
 
     private void playerOperation(String message) {
@@ -269,15 +248,13 @@ public final class SettingsActivity extends Page {
         }
     }
 
-    private void syncGame() {
+    private void openGameFolder() {
         Uri tree = GameFolder.selected(this);
         if (!GameFolder.canRead(this, tree)) {
-            setGameStatus("Use Choose folder to give nv-rs access to the game folder.", true);
             refreshGameImport();
-            return;
+        } else if (!FolderPicker.openInFiles(this, FolderPicker.rootDocument(tree), BROWSE_GAME)) {
+            setGameStatus("Open this location with your file manager.", true);
         }
-        GameImportService.start(this, tree);
-        updateGameImport();
     }
 
     private void refreshGameImport() {
@@ -289,16 +266,18 @@ public final class SettingsActivity extends Page {
         currentGameFolder.setText("Current game folder: " + (folder == null ? "None" : folder));
         boolean idle = GameImportService.activeJob() == null;
         chooseGame.setEnabled(idle);
-        syncGame.setEnabled(idle && readable);
+        openGame.setVisibility(readable ? View.VISIBLE : View.GONE);
+        openGame.setEnabled(idle && readable);
         String hint = "";
         if (idle && selected != null) {
             if (!readable) {
-                hint = "Folder access was lost. Use Choose folder to restore it.";
+                hint = installed == null ? "Folder access was lost. Use Choose folder to restore it."
+                        : "Play uses the imported copy. Choose a folder again to apply updates.";
             } else if (!synced) {
-                hint = "Ready to import — tap Sync folder.";
+                hint = "Ready to import when you tap Play.";
             }
         } else if (idle && installed != null) {
-            hint = "Use Choose folder once to enable syncing.";
+            hint = "Play uses the imported copy. Choose a folder to apply updates.";
         }
         showStatus(gameFolderHint, hint);
     }
@@ -315,13 +294,12 @@ public final class SettingsActivity extends Page {
             return;
         if (job.future.isDone()) {
             shownImportResult = job;
-            importProgress.setVisibility(View.GONE);
-            importAmount.setVisibility(View.GONE);
+            importProgress.show(null);
             refreshGameImport();
             if (!job.tree.equals(GameFolder.selected(this))) return;
             try {
-                job.future.join();
-                setGameStatus("Game files are up to date.", false);
+                setGameStatus(job.future.join() ? "Game files are up to date."
+                        : "Source folder unavailable. Play uses the imported copy.", false);
             } catch (CompletionException failure) {
                 Throwable cause = failure.getCause() == null ? failure : failure.getCause();
                 Log.w("nv-rs", "Game folder import failed", cause);
@@ -331,22 +309,10 @@ public final class SettingsActivity extends Page {
             return;
         }
         chooseGame.setEnabled(false);
-        syncGame.setEnabled(false);
+        openGame.setEnabled(false);
         showStatus(gameFolderHint, "");
-        long total = job.progress.totalBytes;
-        boolean checking = total == GameImport.Progress.CHECKING;
-        importProgress.setIndeterminate(total <= 0);
-        importProgress.setVisibility(View.VISIBLE);
-        importAmount.setVisibility(checking || total == 0 ? View.GONE : View.VISIBLE);
-        setGameStatus(GameImport.syncStatus(total), false);
-        if (!checking && total != 0) {
-            long copied = job.progress.copiedBytes;
-            if (total > 0)
-                importProgress.setProgress((int) Math.min(1000, copied * 1000.0 / total));
-            String amount = GameImport.transfer(total, copied);
-            if (!amount.contentEquals(importAmount.getText()))
-                importAmount.setText(amount);
-        }
+        importProgress.show(job.progress);
+        setGameStatus(GameImport.syncStatus(job.progress.totalBytes), false);
         importUpdates.postDelayed(updateImport, 200);
     }
 

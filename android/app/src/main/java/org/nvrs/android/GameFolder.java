@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
 import android.net.Uri;
-import android.provider.DocumentsContract;
 import android.util.Log;
 
 import java.io.IOException;
@@ -38,15 +37,9 @@ final class GameFolder {
     }
 
     static Intent picker(Context context) {
-        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                .addFlags(READ | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        Uri selected = selected(context);
-        if (selected != null) {
-            pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUriUsingTree(
-                    selected, DocumentsContract.getTreeDocumentId(selected)));
-        }
-        return pick;
+        Uri tree = selected(context);
+        return FolderPicker.pick(tree == null ? null : FolderPicker.rootDocument(tree),
+                READ | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
     }
 
     private static UriPermission permission(ContentResolver resolver, Uri tree) {

@@ -29,6 +29,7 @@ import java.util.concurrent.CompletionException;
 
 public final class ModManagerActivity extends Page {
     private static final int PICK_ARCHIVE = 1;
+    private static final int BROWSE_MODS = 2;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     // Main-thread only. The operation has no Activity owner; only a resumed page receives UI updates.
     private static ModManagerActivity active;
@@ -75,9 +76,10 @@ public final class ModManagerActivity extends Page {
 
     private final List<Mod> folderMods = new ArrayList<>();
     private LinearLayout folderRows;
-    private Button add, sync, choosePlayerData;
+    private Button add, openMods, choosePlayerData;
     private TextView status, filePriorityHeader, modFolderLocation;
     private boolean ready;
+    private Object openingMods;
     private Uri selectedTree;
     private ModStore.Listing displayed;
     private int refreshId;
@@ -97,7 +99,7 @@ public final class ModManagerActivity extends Page {
         super.onCreate(state);
         page("Mod Manager");
         section("Installed mods");
-        label("Add mods: Import a [ .ZIP · .7Z ] archive, or place one folder per mod in the location below.");
+        label("Import a [ .ZIP · .7Z ] archive, or place one folder per mod in Files. Changes apply when you tap Play.");
         modFolderLocation = label("Mod folder location: Not set");
         modFolderLocation.setTextColor(AMBER);
         modFolderLocation.setPadding(0, dp(4), 0, dp(4));
@@ -108,9 +110,8 @@ public final class ModManagerActivity extends Page {
                     .putExtra(Intent.EXTRA_LOCAL_ONLY, true), PICK_ARCHIVE);
         });
         add.setContentDescription("Add mod (ZIP or 7z)");
-        sync = rowButton(tools, "Sync mods", () -> {
-            if (canEdit()) change("sync", "", null, false);
-        });
+        openMods = rowButton(tools, "Open in Files", this::openModsFolder);
+        openMods.setContentDescription("Open mods folder in Files");
         choosePlayerData = button("Choose Player data folder", () -> startActivity(
                 new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true)));
         choosePlayerData.setVisibility(View.GONE);
@@ -137,6 +138,7 @@ public final class ModManagerActivity extends Page {
 
     @Override protected void onPause() {
         if (active == this) active = null;
+        openingMods = null;
         MAIN.removeCallbacks(pollOperation);
         refreshId++;
         viewToken = new Object();
@@ -194,7 +196,7 @@ public final class ModManagerActivity extends Page {
         boolean busy = observed != null || ModStore.activeOperation() != null;
         boolean editable = ready && !busy;
         add.setEnabled(editable && selectedTree != null);
-        sync.setEnabled(editable && selectedTree != null);
+        openMods.setEnabled(!busy && openingMods == null && selectedTree != null);
         choosePlayerData.setEnabled(!busy);
         for (Mod mod : folderMods) {
             mod.title.setEnabled(editable);
@@ -208,10 +210,26 @@ public final class ModManagerActivity extends Page {
         return active == this && ready && observed == null && ModStore.activeOperation() == null && dragged == null;
     }
 
+    private void openModsFolder() {
+        Uri tree = selectedTree;
+        if (active != this || !openMods.isEnabled() || tree == null) return;
+        // Browsing is useful even if the listing failed (e.g. a bad mod order file).
+        Object request = openingMods = new Object();
+        updateControls();
+        ModStore.modsFolder(this, tree).whenComplete((folder, failure) -> MAIN.post(() -> {
+            if (active != this || isFinishing() || isDestroyed() || openingMods != request) return;
+            openingMods = null;
+            updateControls();
+            if (!tree.equals(selectedTree)) return;
+            if (failure != null) showMessage(message(failure), true);
+            else if (!FolderPicker.openInFiles(this, folder, BROWSE_MODS))
+                showMessage("Open this location with your file manager.", true);
+        }));
+    }
+
     private static String successMessage(String action) {
         switch (action) {
-            case "install": return "Mod added. Sync mods or tap Play to apply.";
-            case "sync": return "Mods synced.";
+            case "install": return "Mod added. Tap Play to apply.";
             case "delete": return "Mod deleted.";
             case "reorder": return "Mod order saved. Applies on next launch.";
             default: return "Changes apply on next launch.";

@@ -35,7 +35,6 @@ final class ModStore {
             this.action = action;
             switch (action) {
                 case "install": status = "Copying mod archive…"; break;
-                case "sync":
                 case "prepare": status = "Syncing mods…"; break;
                 case "delete": status = "Deleting mod…"; break;
                 case "reorder": status = "Saving mod order…"; break;
@@ -71,6 +70,20 @@ final class ModStore {
                         : new Listing(tree.treeUri(), tree.folderModsList());
                 lastListing = listing;
                 return listing;
+            } catch (SecurityException e) {
+                throw lostAccess(e);
+            } catch (IOException e) {
+                throw new CompletionException(e);
+            }
+        }, IO);
+    }
+
+    static CompletableFuture<Uri> modsFolder(Context context, Uri tree) {
+        Context app = context.getApplicationContext();
+        return CompletableFuture.supplyAsync(() -> {
+            // modsFolder can recreate the directory if it was removed in Files.
+            try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
+                return new PlayerDataTree(app.getContentResolver(), tree).modsFolder();
             } catch (SecurityException e) {
                 throw lostAccess(e);
             } catch (IOException e) {
@@ -121,11 +134,9 @@ final class ModStore {
             case "delete":
                 playerTree(app).deleteFolderMod(key);
                 return "";
-            case "sync":
             case "prepare":
                 GameImport.deleteTree(files.toPath().resolve(".mod-upload"));
                 playerTree(app).syncMods(files);
-                if (op.action.equals("sync")) return "";
                 op.status = "Preparing game files…";
                 System.loadLibrary("nv_android_settings");
                 return request(files.toString(), op.action, "", 0);

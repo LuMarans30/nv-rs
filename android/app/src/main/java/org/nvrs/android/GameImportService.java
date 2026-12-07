@@ -26,7 +26,8 @@ public final class GameImportService extends Service {
     static final class Job {
         final Uri tree;
         final GameImport.Progress progress = new GameImport.Progress();
-        final CompletableFuture<Void> future = new CompletableFuture<>();
+        // False means the source was unavailable and the existing import was kept.
+        final CompletableFuture<Boolean> future = new CompletableFuture<>();
 
         Job(Uri tree) {
             this.tree = tree;
@@ -46,16 +47,17 @@ public final class GameImportService extends Service {
         return lastJob == null || lastJob.future.isDone() ? null : lastJob;
     }
 
-    static void start(Context context, Uri tree) {
-        if (activeJob() != null) return;
+    static Job start(Context context, Uri tree) {
+        if (activeJob() != null) return null;
         Job job = new Job(tree);
         lastJob = job;
         Intent request = new Intent(context, GameImportService.class).setData(tree);
         try {
             context.startForegroundService(request);
         } catch (RuntimeException e) {
-            job.future.completeExceptionally(new IOException("Could not start the background sync. Try Sync folder again.", e));
+            job.future.completeExceptionally(new IOException("Could not start the background sync. Try Play again.", e));
         }
+        return job;
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -77,18 +79,18 @@ public final class GameImportService extends Service {
             return START_NOT_STICKY;
         }
         running = true;
-        CompletableFuture.runAsync(() -> copy(tree, job.progress))
-                .whenComplete((unused, failure) -> main.post(() -> {
+        CompletableFuture.supplyAsync(() -> copy(tree, job.progress))
+                .whenComplete((synced, failure) -> main.post(() -> {
                     running = false;
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
-                    if (failure == null) job.future.complete(null);
+                    if (failure == null) job.future.complete(synced);
                     else job.future.completeExceptionally(failure);
                 }));
         return START_NOT_STICKY;
     }
 
-    private void copy(Uri tree, GameImport.Progress progress) {
+    private boolean copy(Uri tree, GameImport.Progress progress) {
         // A foreground service alone does not keep the CPU awake when the screen turns off.
         PowerManager.WakeLock wakeLock = getSystemService(PowerManager.class)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nv-rs:game-import");
@@ -97,8 +99,13 @@ public final class GameImportService extends Service {
         try {
             GameImport.recoverInterruptedSwap(getFilesDir());
             GameDocumentTree source = new GameDocumentTree(getContentResolver(), tree);
+            if (!source.rootAvailable()) {
+                if (GameImport.isInstalled(getFilesDir())) return false;
+                throw new IOException("The game folder is unavailable. Use Choose folder in Settings to select it again.");
+            }
             GameImport.install(getFilesDir(), source, source.rootId, source.displayPath(), progress);
-            GameFolder.markSynced(this, tree);
+            if (!GameFolder.wasSynced(this, tree)) GameFolder.markSynced(this, tree);
+            return true;
         } catch (SecurityException e) {
             throw new CompletionException(new IOException("Cannot read the selected folder. "
                     + "Use Choose folder to grant access again.", e));
@@ -113,13 +120,13 @@ public final class GameImportService extends Service {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Game import",
                 NotificationManager.IMPORTANCE_LOW));
-        Intent settings = new Intent(this, SettingsActivity.class)
+        Intent home = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent open = PendingIntent.getActivity(this, 0, settings, PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, 0, home, PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("Syncing game files")
-                .setContentText("Open nv-rs Settings to see progress.")
+                .setContentText("Open nv-rs to see progress.")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .build();

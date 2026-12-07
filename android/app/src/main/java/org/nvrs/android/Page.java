@@ -516,8 +516,39 @@ abstract class Page extends Activity {
         return addButton(text, click, false);
     }
 
+    final class ImportProgress {
+        private final ProgressBar bar;
+        private final TextView amount;
+
+        ImportProgress() {
+            bar = new ProgressBar(Page.this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            bar.setContentDescription("Game import progress");
+            styleTransferBar(Page.this, bar);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(14));
+            params.topMargin = dp(6);
+            body.addView(bar, params);
+            amount = transferText();
+            show(null);
+        }
+
+        void show(GameImport.Progress progress) {
+            bar.setVisibility(progress == null ? View.GONE : View.VISIBLE);
+            long total = progress == null ? GameImport.Progress.CHECKING : progress.totalBytes;
+            if (total == GameImport.Progress.CHECKING || total == 0) {
+                bar.setIndeterminate(true);
+                amount.setVisibility(View.GONE);
+                return;
+            }
+            long copied = progress.copiedBytes;
+            bar.setIndeterminate(total < 0);
+            if (total > 0) bar.setProgress((int) Math.min(1000, copied * 1000.0 / total));
+            showStatus(amount, GameImport.transfer(total, copied));
+        }
+    }
+
     /** Amber transfer readout: monospace so live counters don't jitter as digits change. */
-    TextView transferText() {
+    private TextView transferText() {
         TextView value = label("");
         value.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         value.setTextColor(AMBER);

@@ -1,6 +1,7 @@
 package org.nvrs.android;
 
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,10 +17,11 @@ import java.util.concurrent.CompletionException;
 public final class MainActivity extends Page {
     private Button play;
     private TextView playHint, profileError;
-    private boolean profileReady, preparingPlay, resumed, recoveringGame;
+    private ImportProgress importProgress;
+    private boolean preparingPlay, launchRequested, resumed, recoveringGame;
     private boolean checkPlayerDataOnResume, checkingPlayerData;
-    private String recoveryError, preparingHint, folderError;
-    private boolean wasSyncing;
+    private String recoveryError, folderError;
+    private int launchState;
     private final Handler syncUpdates = new Handler(Looper.getMainLooper());
     private final Runnable updateSync = this::refreshLaunchState;
 
@@ -37,10 +39,10 @@ public final class MainActivity extends Page {
         playHint = label("");
         playHint.setPadding(0, dp(8), 0, 0);
         playHint.setVisibility(View.GONE);
-        profileError = label("");
+        importProgress = new ImportProgress();
+        profileError = statusLabel();
         profileError.setTextColor(ERROR_INK);
         profileError.setPadding(0, dp(6), 0, 0);
-        profileError.setVisibility(View.GONE);
     }
 
     @Override
@@ -54,20 +56,14 @@ public final class MainActivity extends Page {
 
     @Override protected void onPause() {
         resumed = false;
+        launchRequested = false; // Let a running sync finish, but require a new tap to launch.
         syncUpdates.removeCallbacks(updateSync);
         super.onPause();
     }
 
-    private void beginPreparingPlay() {
-        preparingPlay = true;
-        play.setEnabled(false);
-        preparingHint = "Opening player data folder…";
-        playHint.setText(preparingHint);
-        playHint.setVisibility(View.VISIBLE);
-    }
-
     private void play() {
-        if (preparingPlay || recoveringGame || checkPlayerDataOnResume || checkingPlayerData) return;
+        if (!resumed || !play.isEnabled() || preparingPlay || recoveringGame
+                || checkPlayerDataOnResume || checkingPlayerData) return;
         if (GameImportService.activeJob() != null || ModStore.activeOperation() != null) {
             refreshLaunchState();
             return;
@@ -75,44 +71,70 @@ public final class MainActivity extends Page {
         if (PlayerData.location(this).tree == null) {
             startActivity(new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true));
         } else {
-            beginPreparingPlay();
-            PlayerData.prepare(this, this::finishPreparingPlay);
+            preparingPlay = launchRequested = true;
+            refreshLaunchState();
+            PlayerData.prepare(this, this::afterPlayerDataPrepared);
         }
     }
 
-    private void finishPreparingPlay(String error) {
-        if (!resumed || isFinishing() || isDestroyed()) {
-            preparingPlay = false;
+    private boolean canContinuePlay() {
+        return launchRequested && resumed && !isFinishing() && !isDestroyed();
+    }
+
+    private void endPlayPreparation() {
+        preparingPlay = launchRequested = false;
+        if (resumed && !isFinishing() && !isDestroyed()) refreshLaunchState();
+    }
+
+    private void afterPlayerDataPrepared(String error) {
+        if (!canContinuePlay()) {
+            endPlayPreparation();
             return;
         }
-        if (error == null) {
-            ModStore.Operation op = GameImportService.activeJob() == null
-                    ? ModStore.start(this, "prepare", "", null) : null;
-            if (op == null) {
-                preparingPlay = false;
-                refreshLaunchState();
-                return;
-            }
-            preparingHint = "Preparing game files…";
-            refreshLaunchState();
-            op.future.whenComplete((profile, failure) -> syncUpdates.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                preparingPlay = false;
-                if (!resumed) return;
-                refreshLaunchState();
-                if (failure == null) launchGame("mods".equals(profile));
-                else showDialog(this, dialogBuilder(this, "Could not prepare game files")
-                        .setMessage(ModManagerActivity.message(failure)).setPositiveButton("OK", null));
-            }));
-        } else {
-            preparingPlay = false;
-            refreshLaunchState();
+        if (error != null) {
+            endPlayPreparation();
             showDialog(this, dialogBuilder(this, "Could not open player data")
                     .setMessage(error)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Choose folder", (dialog, which) -> startActivity(
                             new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true))));
+            return;
         }
+
+        folderError = null;
+        Uri source = GameFolder.selected(this);
+        if (!GameFolder.canRead(this, source)) {
+            prepareMods(); // An existing installation can still be played without its source.
+            return;
+        }
+        GameImportService.Job job = GameImportService.start(this, source);
+        if (job == null) {
+            endPlayPreparation();
+            return;
+        }
+        refreshLaunchState();
+        job.future.whenComplete((synced, failure) -> syncUpdates.post(() -> {
+            if (failure == null && canContinuePlay()) prepareMods();
+            else endPlayPreparation(); // refreshLaunchState surfaces the retained import error.
+        }));
+    }
+
+    private void prepareMods() {
+        ModStore.Operation op = GameImport.isInstalled(getFilesDir()) && GameImportService.activeJob() == null
+                ? ModStore.start(this, "prepare", "", null) : null;
+        if (op == null) {
+            endPlayPreparation();
+            return;
+        }
+        refreshLaunchState();
+        op.future.whenComplete((profile, failure) -> syncUpdates.post(() -> {
+            boolean continuePlay = canContinuePlay();
+            endPlayPreparation();
+            if (!continuePlay) return;
+            if (failure == null) launchGame("mods".equals(profile));
+            else showDialog(this, dialogBuilder(this, "Could not prepare game files")
+                    .setMessage(ModManagerActivity.message(failure)).setPositiveButton("OK", null));
+        }));
     }
 
     private void launchGame(boolean modded) {
@@ -142,21 +164,18 @@ public final class MainActivity extends Page {
                 Throwable cause = failure.getCause() == null ? failure : failure.getCause();
                 recoveryError = "Could not restore the previous game files: " + cause.getMessage();
             }
-            refreshLaunchState();
+            if (resumed) refreshLaunchState();
         }));
     }
 
     private void refreshLaunchState() {
+        int state = ++launchState;
         syncUpdates.removeCallbacks(updateSync);
         GameImportService.Job sync = GameImportService.activeJob();
+        importProgress.show(sync == null ? null : sync.progress);
         if (sync != null) {
-            wasSyncing = true;
             showBusy(GameImport.syncStatus(sync.progress.totalBytes));
             return;
-        }
-        if (wasSyncing) {
-            wasSyncing = false;
-            recoveryError = null;
         }
 
         ModStore.Operation modOp = ModStore.activeOperation();
@@ -186,36 +205,38 @@ public final class MainActivity extends Page {
             showProfileError(null);
             return;
         }
-        if (!GameImport.isInstalled(files)) {
-            profileReady = false;
-            play.setEnabled(false);
-            playHint.setText("Import your game folder in Settings to play.");
-            playHint.setVisibility(recoveryError == null ? View.VISIBLE : View.GONE);
-            showProfileError(recoveryError != null ? recoveryError : folderError);
-            return;
+        Uri source = GameFolder.selected(this);
+        boolean installed = GameImport.isInstalled(files);
+        boolean readable = GameFolder.canRead(this, source);
+        boolean hasGame = installed || readable;
+        boolean hasPlayerData = PlayerData.location(this).tree != null;
+        showStatus(playHint, preparingPlay ? "Opening player data folder…"
+                : !hasGame ? "Choose a game folder in Settings to play."
+                : !hasPlayerData ? "Choose a Player data folder in Settings." : "");
+        play.setEnabled(!preparingPlay && recoveryError == null && hasGame && hasPlayerData);
+        String importError = preparingPlay || (installed && !readable) ? null : gameSyncError(source);
+        String problem = recoveryError != null ? recoveryError : importError != null ? importError : folderError;
+        showProfileError(problem);
+        if (problem == null && installed && hasPlayerData && !preparingPlay) {
+            Profile.request(this, -1, -1, (values, error) -> {
+                if (resumed && state == launchState) showProfileError(error);
+            });
         }
+    }
 
-        boolean needsFolder = PlayerData.location(this).tree == null;
-        playHint.setText(preparingPlay ? preparingHint
-                : needsFolder ? "Choose a Player data folder in Settings." : "");
-        playHint.setVisibility(preparingPlay || needsFolder ? View.VISIBLE : View.GONE);
-        play.setEnabled(profileReady && !preparingPlay && !needsFolder);
-        if (folderError != null) showProfileError(folderError);
-        Profile.request(this, -1, -1, (values, error) -> {
-            if (!resumed || isFinishing() || isDestroyed() || checkingPlayerData || checkPlayerDataOnResume) return;
-            if (GameImportService.activeJob() != null || ModStore.activeOperation() != null) {
-                refreshLaunchState();
-                return;
-            }
-            showProfileError(folderError != null ? folderError : error);
-            profileReady = true;
-            play.setEnabled(!preparingPlay && !needsFolder && !recoveringGame && GameImport.isInstalled(getFilesDir()));
-        });
+    private static String gameSyncError(Uri source) {
+        GameImportService.Job last = GameImportService.lastJob();
+        if (last == null || !last.tree.equals(source) || !last.future.isCompletedExceptionally()) return null;
+        try {
+            last.future.join();
+            return null;
+        } catch (CompletionException failure) {
+            return "Could not sync game files: " + ModManagerActivity.message(failure);
+        }
     }
 
     private void showProfileError(String error) {
-        profileError.setText(error);
-        profileError.setVisibility(error == null ? View.GONE : View.VISIBLE);
+        showStatus(profileError, error == null ? "" : error);
     }
 
     private void showBusy(String message) {

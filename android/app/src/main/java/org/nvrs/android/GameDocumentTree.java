@@ -67,6 +67,18 @@ final class GameDocumentTree implements GameImport.Source {
         return rootId == null || rootId.isEmpty() ? "Selected folder" : rootId;
     }
 
+    /** A persisted grant can outlive the directory it points to. */
+    boolean rootAvailable() throws IOException {
+        Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, rootId);
+        try (Cursor cursor = resolver.query(doc, new String[] { Document.COLUMN_DOCUMENT_ID }, null, null, null)) {
+            if (cursor == null) return false;
+            requireLoaded(cursor);
+            return cursor.moveToFirst();
+        } catch (SecurityException e) {
+            return false;
+        }
+    }
+
     @Override public String identity() {
         return tree.toString();
     }
@@ -75,12 +87,7 @@ final class GameDocumentTree implements GameImport.Source {
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
         try (Cursor cursor = resolver.query(children, COLUMNS, null, null, null)) {
             if (cursor == null) throw new IOException("Could not read the selected folder.");
-            Bundle extras = cursor.getExtras();
-            if (extras != null && extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
-                throw new IOException("The folder is still loading. Make it available offline and try again.");
-            }
-            String error = extras == null ? null : extras.getString(DocumentsContract.EXTRA_ERROR);
-            if (error != null) throw new IOException(error);
+            requireLoaded(cursor);
             int docId = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
             int name = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
             int mime = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
@@ -96,6 +103,15 @@ final class GameDocumentTree implements GameImport.Source {
             }
             return result;
         }
+    }
+
+    private static void requireLoaded(Cursor cursor) throws IOException {
+        Bundle extras = cursor.getExtras();
+        if (extras != null && extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
+            throw new IOException("The folder is still loading. Make it available offline and try again.");
+        }
+        String error = extras == null ? null : extras.getString(DocumentsContract.EXTRA_ERROR);
+        if (error != null) throw new IOException(error);
     }
 
     @Override public InputStream open(String id) throws IOException {
