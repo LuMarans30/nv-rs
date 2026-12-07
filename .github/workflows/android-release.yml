@@ -2,43 +2,27 @@ name: Android APK release
 
 on:
   push:
-    branches: [feat/android-port]
+    tags: ['android-preview-*']
 
 permissions:
   contents: read
+
+# Serialize upload/publish attempts for a given tag without cancelling a build.
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  tag:
-    if: github.repository == 'LuMarans30/nv-rs'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Tag the commit before building
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          # Tag the pushed commit before a later push can change its workflow files.
-          ref="refs/tags/android-build-$GITHUB_RUN_ID"
-          if ! tagged_sha=$(gh api "repos/$GH_REPO/git/ref/${ref#refs/}" -q '.object.sha' 2>/dev/null); then
-            tagged_sha=$(gh api --method POST "repos/$GH_REPO/git/refs" \
-              -f ref="$ref" -f sha="$GITHUB_SHA" -q '.object.sha')
-          fi
-          if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::$ref points to $tagged_sha, expected $GITHUB_SHA. Not moving the tag."
-            exit 1
-          fi
-
   build:
-    if: github.repository == 'LuMarans30/nv-rs'
-    needs: tag
+    if: github.repository == 'LuMarans30/nv-rs' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      commit: ${{ steps.revision.outputs.commit }}
     env:
       ANDROID_NDK_VERSION: '27.0.12077973'
       ANDROID_BUILD_TOOLS: '35.0.0'
@@ -54,7 +38,11 @@ jobs:
           : "${KEYSTORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD as documented in android/RELEASING.md}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Record the checked-out commit
+        id: revision
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
         with:
           distribution: temurin
@@ -128,41 +116,60 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BUILD_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
-          tag="android-build-$GITHUB_RUN_ID"
-          draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          tag="$GITHUB_REF_NAME"
+          tag_ref=$(jq -rn --arg tag "$tag" '$tag | @uri')
+          # This may be a retry of an old push. Refuse to publish if the tag moved.
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$tag_ref" --jq '.object')
+          while [[ $(jq -r '.type' <<< "$object") == tag ]]; do
+            sha=$(jq -r '.sha' <<< "$object")
+            object=$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object')
+          done
+          if [[ $(jq -r '.sha' <<< "$object") != "$BUILD_COMMIT" ]]; then
+            echo "::error::Tag $tag no longer points to build commit $BUILD_COMMIT. Not publishing."
+            exit 1
+          fi
+
+          releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq '[.[][]]')
+          draft=$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag) | .draft)' <<< "$releases")
           if [[ "$draft" == false ]]; then
             echo "Release $tag is already published."
             exit 0
           fi
 
-          # Builds can finish out of order. Compare against the closest earlier
-          # run that has already published an Android release.
-          previous_tag=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
-            jq -r --argjson run "$GITHUB_RUN_ID" '
-              [.[][] | select(.draft == false and .published_at != null)
-                | .tag_name | select(test("^android-build-[0-9]+$"))
-                | {tag: ., run: (split("-")[-1] | tonumber)} | select(.run < $run)]
-              | max_by(.run).tag // empty
-            ')
+          # A newer preview can finish first. Only link to a published ancestor.
+          candidates=$(jq -r --arg tag "$tag" '
+            map(select(.draft == false and .published_at != null and .tag_name != $tag
+              and (.tag_name | startswith("android-preview-"))))
+            | sort_by(.published_at) | reverse | .[].tag_name | @uri
+          ' <<< "$releases")
+          previous_tag=
+          while IFS= read -r candidate && [[ -n "$candidate" ]]; do
+            if status=$(gh api "repos/$GH_REPO/compare/${candidate}...$BUILD_COMMIT?per_page=1" --jq '.status') &&
+              [[ "$status" == ahead ]]; then
+              previous_tag="$candidate"
+              break
+            fi
+          done <<< "$candidates"
           apk=release/nv-rs-android-arm64-v8a.apk
           notices=release/nv-rs-android-notices.zip
           notes="$RUNNER_TEMP/android-release-notes.md"
           {
-            echo "Automated Android arm64-v8a preview (Android 8.0+) from commit $GITHUB_SHA."
+            echo "Automated Android arm64-v8a preview (Android 8.0+) from commit $BUILD_COMMIT."
             echo 'No game files or GPU drivers are included.'
             echo
             echo 'To update, install this APK without uninstalling nv-rs.'
             if [[ -n "$previous_tag" ]]; then
               echo
-              echo "**Full Changelog**: $GITHUB_SERVER_URL/$GH_REPO/compare/$previous_tag...$tag"
+              echo "**Full Changelog**: $GITHUB_SERVER_URL/$GH_REPO/compare/$previous_tag...$tag_ref"
             fi
           } > "$notes"
           if [[ "$draft" == true ]]; then
             # Resume a previous attempt that stopped while uploading assets.
             gh release upload "$tag" "$apk" "$notices" --clobber
-            gh release edit "$tag" --draft=false --latest=false --notes-file "$notes"
+            gh release edit "$tag" --verify-tag --draft=false --prerelease --latest=false --notes-file "$notes"
           else
             gh release create "$tag" "$apk" "$notices" --verify-tag \
-              --prerelease --latest=false --title "Android preview (${GITHUB_SHA:0:12})" --notes-file "$notes"
+              --prerelease --latest=false --title "Android preview (${BUILD_COMMIT:0:12})" --notes-file "$notes"
           fi
