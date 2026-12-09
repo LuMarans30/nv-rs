@@ -97,7 +97,7 @@ final class ModStore {
         String profile = prepareOverlay(files.toString(), mods.hasEnabledMods,
                 mods.officialMasters, mods.pluginNames, mods.pluginHeaders);
         GameVfs.writePlugins(files, key, profile,
-                "mods".equals(profile) ? Files.size(pluginsFile(files, "mods")) : -1);
+                "mods".equals(profile) ? digestOf(pluginsFile(files, "mods")) : "-");
         return profile;
     }
 
@@ -114,12 +114,20 @@ final class ModStore {
             Files.deleteIfExists(mods);
             return true;
         }
-        return Files.exists(mods) && Files.size(mods) == cached.size;
+        return Files.exists(mods) && digestOf(mods).equals(cached.digest);
+    }
+
+    /** A file's bytes as hex: `plugins.txt` is a few hundred bytes, and a rewrite by anything
+     *  else is then seen however little it changes. */
+    private static String digestOf(java.nio.file.Path path) throws IOException {
+        StringBuilder digest = new StringBuilder();
+        appendHex(digest, Files.readAllBytes(path));
+        return digest.toString();
     }
 
     private static String pluginsKey(File files, String modsFingerprint, String baseFingerprint)
             throws IOException {
-        StringBuilder key = new StringBuilder("nv-rs plugins 1\n");
+        StringBuilder key = new StringBuilder("nv-rs plugins 2\n");
         String page = System.getenv("NV_CODE_PAGE");
         key.append(page == null ? "" : page).append('\n');
         key.append(modsFingerprint).append('\n').append(baseFingerprint).append('\n');

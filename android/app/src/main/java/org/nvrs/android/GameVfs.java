@@ -53,14 +53,14 @@ final class GameVfs {
         return Files.exists(dir.resolve(mods ? MODS : BASE));
     }
 
-    /** What `plugins.txt` generation answered last time, and that file's size then. */
+    /** What `plugins.txt` generation answered last time, and that file's content then. */
     static final class Plugins {
         final String profile;
-        final long size;
+        final String digest;
 
-        Plugins(String profile, long size) {
+        Plugins(String profile, String digest) {
             this.profile = profile;
-            this.size = size;
+            this.digest = digest;
         }
     }
 
@@ -72,20 +72,23 @@ final class GameVfs {
         String result = readText(dir.resolve(PLUGINS_RESULT));
         if (result == null) return null;
         String[] fields = result.split("\n", -1);
+        // An asset-only modpack generates an empty `plugins.txt`, whose digest is the empty string:
+        // still an answer, and pluginsStillMatch compares it against the file's own digest.
         if (fields.length != 2) return null;
-        try {
-            return new Plugins(fields[0], Long.parseLong(fields[1]));
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        return new Plugins(fields[0], fields[1]);
     }
 
-    static void writePlugins(File files, String key, String profile, long size) throws IOException {
+    /**
+     * @param digest the generated `plugins.txt`'s content, as {@code ModStore} writes it: its size
+     *               alone would not notice a same-size rewrite by anything but the launcher.
+     */
+    static void writePlugins(File files, String key, String profile, String digest)
+            throws IOException {
         Path dir = directory(files).toPath();
         Files.createDirectories(dir);
         writeAtomically(dir.resolve(PLUGINS_KEY), key.getBytes(StandardCharsets.UTF_8));
         writeAtomically(dir.resolve(PLUGINS_RESULT),
-                (profile + "\n" + size).getBytes(StandardCharsets.UTF_8));
+                (profile + "\n" + digest).getBytes(StandardCharsets.UTF_8));
     }
 
     /** The payload the launcher last published, for the game process that loads it. */
