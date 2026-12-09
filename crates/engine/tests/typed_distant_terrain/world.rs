@@ -1,5 +1,5 @@
 use engine_core::prelude::*;
-use engine_typed::distant_terrain::calls::{LIST_APPEND, LIST_REMOVE_ITEM, NI_OPERATOR_NEW};
+use engine_typed::distant_terrain::calls::{LIST_APPEND, LIST_REMOVE_ITEM};
 use engine_typed::distant_terrain::layout::*;
 
 pub const GET_CURRENT_THREAD_ID: u32 = 0x00fd_f1d0;
@@ -19,10 +19,63 @@ const GET_WORLD_NAME: u32 = 0x0301_1008;
 const FREE_FIXTURE_ARRAY: u32 = 0x0301_100c;
 const NOT_NODE: u32 = 0x0301_1010;
 const ALLOCATE_FIXTURE_ARRAY: u32 = 0x0301_1014;
+const CRT_FLS_GETTER: u32 = 0x0301_1018;
 const WORLD_NAME: u32 = 0x0301_2000;
 
 pub const TREE_ID: u32 = 0x459;
+/// The formats of a chunk's diffuse and normal map paths.
+pub const DIFFUSE_PATH: u32 = 0x0106_e100;
+pub const NORMAL_MAP_PATH: u32 = 0x0106_e140;
 pub const APPEND_WORD: u32 = 0x007c_b2e0;
+
+/// The C runtime's thread block in the C locale, for the crt natives that read it (`sprintf`,
+/// `_ismbblead`): the FLS getter in the TLS slot hands it out, and `GetLastError` and
+/// `SetLastError` keep nothing. Its locale info is the global one with `sprintf`'s state table
+/// ([`super::printf_fixture::install_printf`]), and its multibyte info the global one, whose table
+/// has no lead byte, so `_LocaleUpdate` brings neither up to date. Each of `formats` is written at
+/// its address.
+pub fn crt_thread(e: &mut Engine, formats: &[(u32, &[u8])]) {
+    const GET_LAST_ERROR: u32 = 0x00fd_f094;
+    const SET_LAST_ERROR: u32 = 0x00fd_f1dc;
+    const TLS_GET_VALUE: u32 = 0x00fd_f044;
+    const GLOBAL_MBC_INFO: u32 = 0x011c_2218;
+    e.map(0x011c_1000, 0x1000);
+    let thread = e.mem.alloc(0x214);
+    super::printf_fixture::install_printf(e, thread);
+    let mbc = e.mem.alloc(0x220);
+    e.mem.set_u32(thread + 0x68, mbc);
+    e.mem.set_u32(GLOBAL_MBC_INFO, mbc);
+    e.register(GET_LAST_ERROR, |_, _| Ret::default());
+    e.register(SET_LAST_ERROR, |_, _| Ret::default());
+    e.register(TLS_GET_VALUE, |_, _| CRT_FLS_GETTER.into_ret());
+    e.register_double(CRT_FLS_GETTER, move |_, _| thread.into_ret());
+    for &(at, text) in formats {
+        e.map(at, text.len() as u32 + 1);
+        e.mem.set_cstr(at, text);
+    }
+}
+
+/// The reference `00aa13e0` (native in `crt`) reads its allocator through, and where its stand-in
+/// allocate (vtable +4, `thiscall(size*, align*, kind, kind, 0, -1, 0)`) is registered.
+const NI_ALLOCATOR_REFERENCE: u32 = 0x011f_6080;
+pub const NI_ALLOCATOR_ALLOCATE: u32 = 0x0ff0_0004;
+
+/// Puts an allocator behind `00aa13e0` whose allocate answers `answer(e, size)`, so the native
+/// and the translated `00aa13e0` both run and reach the same stand-in.
+pub fn ni_allocator(e: &mut Engine, answer: impl Fn(&mut Engine, u32) -> u32 + 'static) {
+    let holder = e.mem.alloc(4);
+    let allocator = e.mem.alloc(4);
+    let vtable = e.mem.alloc(0xc);
+    e.map(NI_ALLOCATOR_REFERENCE, 4);
+    e.mem.set_u32(NI_ALLOCATOR_REFERENCE, holder);
+    e.mem.set_u32(holder, allocator);
+    e.mem.set_u32(allocator, vtable);
+    e.mem.set_u32(vtable + 4, NI_ALLOCATOR_ALLOCATE);
+    e.register_double(NI_ALLOCATOR_ALLOCATE, move |e, a| {
+        let size = e.mem.u32(a[1]);
+        answer(e, size).into_ret()
+    });
+}
 
 pub fn storage(e: &mut Engine, size: u32) -> u32 {
     let at = e.mem.alloc(size);
@@ -559,7 +612,7 @@ fn install_services(e: &mut Engine) {
         old.into_ret()
     });
     e.register(MEMORY_MANAGER_ALLOCATE, |e, a| storage(e, a[1]).into_ret());
-    e.register(NI_OPERATOR_NEW, |e, a| storage(e, a[0]).into_ret());
+    ni_allocator(e, storage);
     e.register(LIST_APPEND, |e, a| {
         append_list(e, a[0], e.mem.u32(a[1]));
         Ret::default()

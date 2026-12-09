@@ -32,6 +32,7 @@
 //! word it sets around it). Comparisons are of the values the exe compares.
 
 use super::{tesform, FAMILY};
+use crate::scene;
 use crate::{cell_refs, crt, extra_data};
 use engine_core::typed::leaf;
 use engine_core::x87::{fistp_chop, x87_div, x87_mul, x87_quiet};
@@ -46,7 +47,6 @@ const EXTRA_LIST_CLEAR_A: u32 = 0x0041_aeb0;
 const EXTRA_LIST_CLEAR_B: u32 = 0x0041_af50;
 const TLS_FLAG_ONE_SET: u32 = 0x0046_23f0;
 const CREATE_FORM_OF_TYPE: u32 = 0x0046_5110;
-const CHAINED_CONTAINER_DESTRUCT: u32 = 0x0046_ffb0;
 const TES_CONTAINER_CONSTRUCT: u32 = 0x0048_1610;
 const TES_CONTAINER_DESTRUCT: u32 = 0x0048_1680;
 const TES_CONTAINER_SIZE: u32 = 0x0c;
@@ -71,10 +71,8 @@ const TEXT_LOAD_OVERRUN_FORM: u32 = 0x0101_5588;
 const TEXT_LOAD_UNDERRUN_PLAIN: u32 = 0x0101_5440;
 const TEXT_LOAD_UNDERRUN_FORM: u32 = 0x0101_5500;
 const LEVEL_SOURCE_OBJECT: u32 = 0x011d_ea3c;
-const ACTOR_TEMPLATE_BLOCKED: u32 = 0x0056_afc0;
 const BUILD_TEMPLATE_CONTAINER: u32 = 0x0048_8350;
 const CLEAR_ACTOR_PROCESS_FLAGS: u32 = 0x0088_4f80;
-const APPLY_TEMPLATE_FORM: u32 = 0x0056_b020;
 const SET_OBJECT_REFERENCE: u32 = 0x0057_5690;
 const GET_INVENTORY_CHANGES: u32 = 0x004b_f220;
 const INVENTORY_CHANGES_STEP_A: u32 = 0x004d_1440;
@@ -227,7 +225,7 @@ fn node_item(e: &mut Engine, node: u32) -> u32 {
 }
 
 /// The node after `node`.
-fn node_next(e: &mut Engine, node: u32) -> u32 {
+pub(super) fn node_next(e: &mut Engine, node: u32) -> u32 {
     typed_call!(leaf::FAMILY, 0x0072_6070, leaf::word_at_4(e, node))
 }
 
@@ -317,7 +315,11 @@ pub fn karma(e: &mut Engine, this: u32) -> f32 {
 pub fn destructor(e: &mut Engine, this: u32) {
     e.mem.set_u32(this, TES_ACTOR_BASE_DATA_VTABLE);
     typed_call!(FAMILY, 0x0047_c9b0, clear_data_component(e, this));
-    e.call(CHAINED_CONTAINER_DESTRUCT, &args![at(this, FACTION_LIST)]);
+    typed_call!(
+        scene::FAMILY,
+        0x0046_ffb0,
+        scene::containers::list_destruct(e, Ptr::new(at(this, FACTION_LIST)))
+    );
 }
 
 // Typed from 0047c8e0
@@ -528,7 +530,11 @@ fn template_component_of_type(e: &mut Engine, this: u32, kind: u32) -> Option<u3
 pub fn apply_template(e: &mut Engine, this: u32, actor: u32) {
     if actor == 0
         || !typed_call!(FAMILY, 0x0047_cdb0, has_actor_template_again(e, this))
-        || e.call(ACTOR_TEMPLATE_BLOCKED, &args![actor]).bool()
+        || typed_call!(
+            cell_refs::FAMILY,
+            0x0056_afc0,
+            cell_refs::refr_members::has_leveled_creature(e, actor)
+        ) != 0
     {
         return;
     }
@@ -590,9 +596,10 @@ pub fn apply_template(e: &mut Engine, this: u32, actor: u32) {
             0x0047_d130,
             create_template_actor_base(e, saved_form, first_entry_word)
         );
-        e.call(
-            APPLY_TEMPLATE_FORM,
-            &args![actor, saved_form, first_entry_word],
+        typed_call!(
+            cell_refs::FAMILY,
+            0x0056_b020,
+            cell_refs::refr_members::set_leveled_creature(e, actor, saved_form, first_entry_word)
         );
         e.call(SET_OBJECT_REFERENCE, &args![actor, template_base]);
         typed_call!(

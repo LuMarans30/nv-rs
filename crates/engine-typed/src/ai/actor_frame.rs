@@ -36,7 +36,7 @@
 
 use super::middle_low_process::{calendar_day, current_package, procedure};
 use super::{movement, FAMILY};
-use crate::{dispatch, extra_data, forms, slot_target};
+use crate::{cell_refs, dispatch, extra_data, forms, slot_target};
 use engine_core::ptr::Ptr;
 use engine_core::typed::leaf;
 use engine_core::x87::{fistp_chop, fistp_chop64, x87_add, x87_mul, x87_quiet_bits};
@@ -671,7 +671,11 @@ fn move_out_of_cell(e: &mut Engine, actor: u32) {
         e.call(0x0055_0200, &args![cell, at]).bool()
     });
     if !inside {
-        let world_space = e.call(0x0054_ddd0, &args![cell]).u32();
+        let world_space = typed_call!(
+            cell_refs::FAMILY,
+            0x0054_ddd0,
+            cell_refs::cell_members::world_space(e, cell)
+        );
         e.call(0x0057_3800, &args![actor, 0u32, world_space]);
     }
 }
@@ -843,7 +847,11 @@ fn reset_merchant_container(e: &mut Engine, actor: u32) {
         extra_data::followers::merchant_container(e, actor.wrapping_add(0x44))
     );
     if merchant != 0 {
-        let flag = e.call(0x0056_ae60, &args![merchant]).bool();
+        let flag = typed_call!(
+            cell_refs::FAMILY,
+            0x0056_ae60,
+            cell_refs::refr_members::base_respawns(e, merchant)
+        );
         e.vcall(merchant, 0x208, &args![u32::from(!flag)]);
     }
 }

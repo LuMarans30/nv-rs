@@ -61,6 +61,8 @@
 //! game's settings parser and timers never make one).
 
 use super::{aim, controls, frame, image_space, player_steps, readers, FAMILY};
+use crate::magic::{self, magic_target};
+use crate::scene;
 use crate::{ai, cell_refs, dispatch, draw_f, extra_data, forms, interface, multibound, pathing};
 use engine_core::ptr::Ptr;
 use engine_core::typed::leaf;
@@ -265,7 +267,6 @@ const SOUND_HANDLE_FADE_OUT_AND_RELEASE: u32 = 0x00ad_8da0;
 const AUDIO_GET_SOUND_HANDLE_BY_NAME: u32 = 0x00ad_7550;
 /// The simple list's constructor and destructor, an `NiPointer`'s assignment.
 const LIST_CONSTRUCT: u32 = 0x0096_a2d0;
-const LIST_DESTRUCT: u32 = 0x0046_ffb0;
 const NI_POINTER_ASSIGN: u32 = 0x0066_b0d0;
 
 /// The update's emulated frame: 0x600 bytes, the exe's locals at negative offsets from +0x560
@@ -1557,7 +1558,11 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
                                     allow = false;
                                 }
                             }
-                            e.call(LIST_DESTRUCT, &args![list]);
+                            typed_call!(
+                                scene::FAMILY,
+                                0x0046_ffb0,
+                                scene::containers::list_destruct(e, list)
+                            );
                         });
                     } else {
                         activated = true;
@@ -2582,12 +2587,12 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
                                     show_text(e, WAIT_MESSAGE_BUSY, icon);
                                 } else {
                                     let player = e.mem.u32(PLAYER_SINGLETON);
-                                    if e.call(
+                                    let target = Ptr::new(player.wrapping_add(MAGIC_TARGET_BASE));
+                                    if typed_call!(
+                                        magic::FAMILY,
                                         0x0082_2e00,
-                                        &args![player.wrapping_add(MAGIC_TARGET_BASE)],
-                                    )
-                                    .bool()
-                                    {
+                                        magic_target::loses_health(e, target)
+                                    ) {
                                         show_text(e, WAIT_MESSAGE_MAGIC, icon);
                                     } else {
                                         typed_call!(
@@ -3049,7 +3054,11 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
                                     }
                                 }
                             }
-                            e.call(LIST_DESTRUCT, &args![list]);
+                            typed_call!(
+                                scene::FAMILY,
+                                0x0046_ffb0,
+                                scene::containers::list_destruct(e, list)
+                            );
                         });
                     } else {
                         activated = true;

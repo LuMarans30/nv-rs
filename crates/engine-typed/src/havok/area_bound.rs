@@ -3,7 +3,7 @@
 
 use super::{filter, keyframe, maths, FAMILY};
 use crate::multibound::GridCellArray;
-use crate::{collision, dispatch, extra_data, game_update, image, multibound, scene};
+use crate::{cell_refs, collision, dispatch, extra_data, game_update, image, multibound, scene};
 use engine_core::ptr::Ptr;
 use engine_core::sse::{maxps, minps, mulps};
 use engine_core::typed::leaf;
@@ -39,24 +39,20 @@ const MAP_REMOVE: u32 = 0x0040_5430;
 const SIMPLE_ARRAY_CONSTRUCT: u32 = 0x0062_9fd0;
 const SIMPLE_ARRAY_ADD: u32 = 0x007c_b2e0;
 const SIMPLE_ARRAY_DESTRUCT: u32 = 0x0062_a000;
-/// `bhkAabbPhantom`: its construction info's constructor and destructor, its size and constructor,
-/// and what adds it to a `bhkWorld`.
+/// `bhkAabbPhantom`: its construction info's constructor and destructor, its size and constructor.
 const INFO_CONSTRUCT: u32 = 0x0056_e4e0;
 const INFO_DESTRUCT: u32 = 0x0056_d730;
 const PHANTOM_SIZE: u32 = 0x18;
 const PHANTOM_CONSTRUCT: u32 = 0x0056_e550;
-const WORLD_ADD: u32 = 0x0056_d2c0;
 /// The collision filter's next system group, and a filter word's constructor (layer, group, flags).
 const NEXT_SYSTEM_GROUP: u32 = 0x005d_be10;
 const FILTER_CONSTRUCT: u32 = 0x0062_2290;
-const NI_ALLOCATE: u32 = 0x00aa_13e0;
 /// `bhkWorld`'s `hkpWorld`, an island's bodies and a world's broad phase.
 const WORLD_HAVOK: u32 = 0x0054_1c80;
 const ISLAND_BODIES: u32 = 0x0062_4700;
 const WORLD_BROAD_PHASE: u32 = 0x0062_86d0;
 /// A cell's `CellMopp`, a `bhkRigidBody`'s `bhkShape` and an `hkTransform`'s constructor.
 const CELL_MOPP: u32 = 0x0053_7b30;
-const BODY_SHAPE: u32 = 0x004a_e6a0;
 const TRANSFORM_CONSTRUCT: u32 = 0x0056_ded0;
 /// A phantom's overlapped collidables, whether there are none (an `hkBool`), and an `hkBool`'s value.
 const PHANTOM_OVERLAPS: u32 = 0x0045_c650;
@@ -609,7 +605,11 @@ pub fn build_walls(e: &mut Engine, this: Ptr<LoadedAreaBound>, cell: u32, bounds
             let word = e.call(FILTER_CONSTRUCT, &args![filter_word, 0u32, group, 0u32]);
             let word = e.mem.u32(word.u32());
             e.mem.set_u32(info, word);
-            let memory = e.call(NI_ALLOCATE, &args![PHANTOM_SIZE]).u32();
+            let memory = typed_call!(
+                crate::crt::FAMILY,
+                0x00aa_13e0,
+                crate::crt::ni_file::allocate(e, PHANTOM_SIZE)
+            );
             let phantom = if memory == 0 {
                 0
             } else {
@@ -617,7 +617,11 @@ pub fn build_walls(e: &mut Engine, this: Ptr<LoadedAreaBound>, cell: u32, bounds
             };
             assign(e, pointer, phantom);
             let phantom = e.mem.u32(pointer);
-            e.call(WORLD_ADD, &args![world, phantom]);
+            typed_call!(
+                cell_refs::FAMILY,
+                0x0056_d2c0,
+                cell_refs::havok_members::world_add(e, Ptr::new(world), Ptr::new(phantom))
+            );
             e.call(INFO_DESTRUCT, &args![info]);
         }
     });
@@ -776,7 +780,11 @@ fn mopp_boxes(e: &mut Engine, world: u32, cell: u32, boxes: Boxes) {
                 let wrapper = body(e, index);
                 e.vcall(wrapper, SLOT_TRANSFORM, &args![boxes.transform]);
                 let wrapper = body(e, index);
-                let shape = e.call(BODY_SHAPE, &args![wrapper]).u32();
+                let shape = typed_call!(
+                    scene::FAMILY,
+                    0x004a_e6a0,
+                    scene::containers::proxy_list_count(e, Ptr::new(wrapper))
+                );
                 let shape = Ptr::new(wrapped(e, shape));
                 let tolerance = x87_quiet(e.global::<f32>(SHAPE_TOLERANCE));
                 typed_call!(
