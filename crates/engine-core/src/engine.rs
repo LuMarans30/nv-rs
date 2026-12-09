@@ -637,10 +637,16 @@ impl Engine {
     /// [`Engine::new`] with the data sections of the player's FalloutNV.exe
     /// mapped ([`crate::exe::map_data_sections`]).
     pub fn with_exe(exe: &Path) -> Result<Self, String> {
-        let mut e = Self::new();
-        crate::exe::map_data_sections(&mut e.mem, exe)?;
         let file = std::fs::read(exe).map_err(|err| format!("{}: {err}", exe.display()))?;
-        e.register_imports(&crate::exe::imports(&file)?);
+        Self::with_exe_bytes(exe, &file)
+    }
+
+    /// [`Engine::with_exe`] on bytes the caller already read (Android reads them from the
+    /// game's SAF folder, never from a copy).
+    pub fn with_exe_bytes(exe: &Path, file: &[u8]) -> Result<Self, String> {
+        let mut e = Self::new();
+        crate::exe::map_data_sections_from_bytes(&mut e.mem, exe, file)?;
+        e.register_imports(&crate::exe::imports(file)?);
         // The process starts in the executable's folder (where Steam starts
         // the game): `GetCurrentDirectoryA` reports it.
         // Off Windows, as the game names this system's folders: on drive Z:.

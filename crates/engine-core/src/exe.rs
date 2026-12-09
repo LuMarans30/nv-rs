@@ -243,14 +243,24 @@ pub fn checked_sections(exe: &Path, file: &[u8]) -> Result<Vec<Section>, String>
 /// the startup check of an installation's executable.
 pub fn verify(exe: &Path) -> Result<(), String> {
     let file = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-    checked_sections(exe, &file).map(|_| ())
+    verify_bytes(exe, &file)
+}
+
+/// [`verify`] on bytes the caller already read (Android reads them from the game's SAF folder).
+pub fn verify_bytes(exe: &Path, file: &[u8]) -> Result<(), String> {
+    checked_sections(exe, file).map(|_| ())
 }
 
 /// Maps `.rdata`, `.data`, `.tls` and `CONST` of `exe` (the installed
 /// FalloutNV.exe, packed or unpacked) after checking each against 1.4.0.525.
 pub fn map_data_sections(mem: &mut Mem, exe: &Path) -> Result<(), String> {
     let file = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-    let secs = checked_sections(exe, &file)?;
+    map_data_sections_from_bytes(mem, exe, &file)
+}
+
+/// [`map_data_sections`] on bytes the caller already read.
+pub fn map_data_sections_from_bytes(mem: &mut Mem, exe: &Path, file: &[u8]) -> Result<(), String> {
+    let secs = checked_sections(exe, file)?;
     for (name, va, vsize, _) in SECTIONS {
         let s = secs.iter().find(|s| s.name == name).expect("checked above");
         mem.map(va, vsize.max(s.raw.len() as u32));
