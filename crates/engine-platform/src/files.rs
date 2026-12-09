@@ -176,7 +176,7 @@ fn file_size(e: &Engine, k: &[u8]) -> u64 {
         .disk
         .player
         .get(k)
-        .and_then(|p| match super::profile_io::describe(p, false) {
+        .and_then(|p| match describe_host(p, false) {
             Some(found) => found.ok()?.first().map(|m| m.size),
             None => std::fs::metadata(p).ok().map(|m| m.len()),
         })
@@ -223,9 +223,7 @@ fn read_range(
     let file = match kept {
         Some(file) => file,
         None => {
-            let file = std::sync::Arc::new(
-                super::profile_io::open(&path).map_err(|err| host_error(&err))?,
-            );
+            let file = std::sync::Arc::new(open_host(&path).map_err(|err| host_error(&err))?);
             if let Some(open) = open_file(e, handle) {
                 open.kept = Kept(Some(file.clone()));
             }
@@ -379,9 +377,55 @@ fn real_path(path: &[u8]) -> std::path::PathBuf {
 /// `CafÃ©.esp` is listed as `43 61 66 C3 A9 2E ...`, which as UTF-8 is `Café.esp`) opens.
 #[cfg(not(windows))]
 fn real_path(path: &[u8]) -> std::path::PathBuf {
-    super::host_paths::host_path(&chosen_text(path, &|text| {
+    let text = chosen_text(path, &|text| {
+        if super::game_io::routed_text(text) {
+            return super::game_io::exists_text(text);
+        }
         std::fs::symlink_metadata(super::host_paths::host_path(text)).is_ok()
-    }))
+    });
+    if let Some(resolved) = super::game_io::resolve_text(&text) {
+        return resolved;
+    }
+    super::host_paths::host_path(&text)
+}
+
+/// Android's virtual trees answer metadata, reads and opens in memory: the player's files
+/// (`profile_io`) and the game's and mods' files (`game_io`). A path in neither is a host file.
+fn describe_host(
+    path: &std::path::Path,
+    list: bool,
+) -> Option<std::io::Result<Vec<super::profile_io::Document>>> {
+    if super::game_io::routed(path) {
+        return super::game_io::describe(path, list);
+    }
+    super::profile_io::describe(path, list)
+}
+
+fn open_host(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if super::game_io::routed(path) {
+        return super::game_io::open(path)
+            .unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into()));
+    }
+    super::profile_io::open(path)
+}
+
+fn read_host(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    match super::game_io::read(path) {
+        Some(result) => result,
+        None => super::profile_io::read(path),
+    }
+}
+
+#[cfg(target_os = "android")]
+fn routed_host(path: &std::path::Path) -> bool {
+    super::profile_io::routed(path) || super::game_io::routed(path)
+}
+
+fn is_file_host(path: &std::path::Path) -> bool {
+    if super::game_io::routed(path) {
+        return super::game_io::is_file(path);
+    }
+    super::profile_io::is_file(path)
 }
 
 /// The text of the game's path `path` with each part read as [`real_path`] reads it: ASCII as it
@@ -461,11 +505,14 @@ fn real_folders(path: &[u8]) -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "android")]
     {
         let real = real_path(path);
-        if super::profile_io::routed(&real) {
+        if routed_host(&real) {
             return vec![real];
         }
     }
     super::host_paths::host_folders(&chosen_text(path, &|text| {
+        if super::game_io::routed_text(text) {
+            return super::game_io::exists_text(text);
+        }
         std::fs::symlink_metadata(super::host_paths::host_path(text)).is_ok()
     }))
 }
@@ -832,7 +879,7 @@ pub(crate) fn folder_entries(e: &Engine, path: &[u8]) -> Vec<(Vec<u8>, bool)> {
 pub(crate) fn host_entries(hosts: &[std::path::PathBuf]) -> Vec<(Vec<u8>, bool)> {
     let mut out = Vec::new();
     for host in hosts {
-        if let Some(entries) = super::profile_io::describe(host, true) {
+        if let Some(entries) = describe_host(host, true) {
             out.extend(entries.unwrap_or_default().into_iter().map(|doc| {
                 (
                     host_name_bytes(std::ffi::OsStr::new(&doc.name)),
@@ -928,7 +975,8 @@ pub fn read_whole_or_error(e: &Engine, path: &[u8]) -> Result<Vec<u8>, u32> {
     if state_ref!(e).disk.deleted.contains(&k) {
         return Err(ERROR_FILE_NOT_FOUND);
     }
-    super::profile_io::read(&real_path(path)).map_err(|err| host_error(&err))
+    let real = real_path(path);
+    read_host(&real).map_err(|err| host_error(&err))
 }
 
 /// The first `max` bytes of [`read_whole_or_error`]'s file, with its answers; only those bytes
@@ -947,7 +995,7 @@ pub fn read_head_or_error(e: &Engine, path: &[u8], max: usize) -> Result<Vec<u8>
 /// The first `max` bytes of the host file `path` (a folder fails, as `std::fs::read` does).
 pub fn read_head_of(path: &std::path::Path, max: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
-    let file = super::profile_io::open(path)?;
+    let file = open_host(path)?;
     let mut bytes = Vec::new();
     file.take(max as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -995,7 +1043,7 @@ pub fn attributes(e: &Engine, path: &[u8]) -> Option<u32> {
         return None;
     }
     let real = real_path(path);
-    if let Some(found) = super::profile_io::describe(&real, false) {
+    if let Some(found) = describe_host(&real, false) {
         return found
             .ok()?
             .first()
@@ -1411,7 +1459,8 @@ fn parent_of(path: &[u8]) -> Option<&[u8]> {
 
 /// Whether the host has a folder at the full path `parent`.
 fn host_folder(parent: &[u8]) -> bool {
-    super::profile_io::is_dir(&real_path(parent))
+    let real = real_path(parent);
+    super::profile_io::is_dir(&real) || super::game_io::is_dir(&real)
 }
 
 /// What the host's file system answered for a read-only open of a file the run does not hold
@@ -1431,12 +1480,12 @@ enum HostOpen {
 /// kernel lock given back.
 fn ask_host(name: &[u8], folder: bool) -> HostOpen {
     let real = real_path(name);
-    if super::profile_io::is_file(&real) {
+    if is_file_host(&real) {
         // The host file is opened now, as Windows opens it at this call: one the player may
         // not read, or another program holds without sharing, fails here with Windows'
         // answer (5, 32; measured) instead of at the first read. The handle keeps it
         // ([`Kept`]).
-        return match super::profile_io::open(&real) {
+        return match open_host(&real) {
             Ok(file) => HostOpen::Opened(real, file),
             Err(err) => HostOpen::Refused(host_error(&err)),
         };
@@ -1503,7 +1552,7 @@ pub fn find_first_file_a(e: &mut Engine, name: Ptr, data: Ptr) -> u32 {
     }
     let real = real_path(&path);
     let trailing = path.ends_with(b"\\") || path.ends_with(b"/");
-    if let Some(found) = super::profile_io::describe(&real, false) {
+    if let Some(found) = describe_host(&real, false) {
         let Some(doc) = found
             .ok()
             .and_then(|docs| docs.into_iter().next())
@@ -2753,7 +2802,7 @@ fn listing_of(
     let mut seen_folders: Vec<(u64, u64)> = Vec::new();
     let mut names_before: std::collections::HashSet<Vec<u16>> = Default::default();
     for folder in folders {
-        if let Some(result) = super::profile_io::describe(folder, true) {
+        if let Some(result) = describe_host(folder, true) {
             let docs = result.map_err(|err| {
                 if err.kind() == std::io::ErrorKind::NotFound {
                     ERROR_PATH_NOT_FOUND
@@ -2761,6 +2810,34 @@ fn listing_of(
                     host_error(&err)
                 }
             })?;
+            // `game_io` answers from memory, where `.` and `..` have no host entry behind
+            // them: describe them here (a `Followed` look at the nonexistent virtual path
+            // would fail the whole search).
+            if listed.is_empty() && super::game_io::routed(folder) {
+                let directory = super::game_io::describe(folder, false)
+                    .and_then(Result::ok)
+                    .and_then(|docs| docs.into_iter().next())
+                    .map(|doc| document_listing(&doc))
+                    .unwrap_or(Listed {
+                        attributes: FILE_ATTRIBUTE_DIRECTORY,
+                        size: 0,
+                        created: 0,
+                        accessed: 0,
+                        written: 0,
+                        tag: 0,
+                    });
+                for special in [".", ".."] {
+                    if search_finds(pattern, special, shown) {
+                        found.push(Found::Disk {
+                            path: folder.join(special),
+                            name: special.to_string(),
+                            short: String::new(),
+                            directory: true,
+                            listed: Some(directory.clone()),
+                        });
+                    }
+                }
+            }
             for doc in docs {
                 if super::host_paths::windows_cannot_hold(&doc.name) {
                     continue;
@@ -2919,7 +2996,7 @@ fn player_entry(path: &[u8]) -> Option<Entry> {
     #[cfg(not(windows))]
     {
         let real = real_path(path);
-        if let Some(found) = super::profile_io::describe(&real, false) {
+        if let Some(found) = describe_host(&real, false) {
             let doc = found.ok()?.into_iter().next()?;
             let listed = document_listing(&doc);
             return Some(Entry {
@@ -3368,7 +3445,7 @@ fn open_or_make(
     let players = not_the_runs(e) && host_said.is_none() && {
         #[cfg(test)]
         tests_open_outside_lock::host_asked(e);
-        super::profile_io::is_file(&real_path(&name))
+        is_file_host(&real_path(&name))
     };
     let exists = state!(e).disk.files.contains_key(&path) || players;
     let fail = |e: &mut Engine, code: u32| {
@@ -3513,8 +3590,7 @@ fn made(e: &mut Engine, name: &[u8], k: &[u8]) {
 pub fn write_whole(e: &mut Engine, path: &[u8], bytes: Vec<u8>) -> Result<(), u32> {
     let k = key(path);
     if !state!(e).disk.files.contains_key(&k) {
-        let players =
-            !state!(e).disk.deleted.contains(&k) && super::profile_io::is_file(&real_path(path));
+        let players = !state!(e).disk.deleted.contains(&k) && is_file_host(&real_path(path));
         if players {
             adopt(e, path, &k, false)?;
         } else if directory_exists(e, path) {
