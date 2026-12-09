@@ -6,12 +6,9 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -21,7 +18,6 @@ import android.widget.*;
 import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletionException;
 
 public final class SettingsActivity extends Page {
     @Override
@@ -44,13 +40,9 @@ public final class SettingsActivity extends Page {
     private static final int BROWSE_PLAYER_DATA = 12;
     private static final int BROWSE_GAME = 13;
     static final String CHOOSE_PLAYER_DATA = "choosePlayerData";
-    private final Handler importUpdates = new Handler(Looper.getMainLooper());
-    private final Runnable updateImport = this::updateGameImport;
     private final Runnable workListener = this::refreshUi;
-    private GameImportService.Job shownImportResult;
     private DriverStore drivers;
     private TextView currentGameFolder, gameFolderHint, importStatus, driverSummary, driverStatus;
-    private ImportProgress importProgress;
     private Button chooseGame, openGame, importDriver, selectDriver, debugDriver, removeDriver;
     private TextView playerLocation, playerStatus;
     private Button choosePlayer, openPlayer;
@@ -70,7 +62,7 @@ public final class SettingsActivity extends Page {
 
     private void gameSection() {
         section("Game files");
-        label("Choose your Fallout: New Vegas folder. Play imports it and applies changes automatically.");
+        label("Choose your Fallout: New Vegas folder. Play reads directly from this folder without copying.");
         currentGameFolder = label("");
         currentGameFolder.setTextColor(AMBER);
         currentGameFolder.setPadding(0, dp(8), 0, dp(2));
@@ -82,7 +74,6 @@ public final class SettingsActivity extends Page {
         openGame.setContentDescription("Open game folder in Files");
         importStatus = statusLabel();
         importStatus.setPadding(0, dp(8), 0, 0);
-        importProgress = new ImportProgress();
     }
 
     private void playerDataSection() {
@@ -246,58 +237,21 @@ public final class SettingsActivity extends Page {
     private void refreshGameImport() {
         Uri selected = GameFolder.selected(this);
         boolean readable = GameFolder.canRead(this, selected);
-        String installed = GameImport.currentFolder(getFilesDir());
-        boolean synced = installed != null && selected != null && GameFolder.wasSynced(this, selected);
-        String folder = selected == null || synced ? installed : GameFolder.label(this);
-        currentGameFolder.setText("Current game folder: " + (folder == null ? "None" : folder));
+        String folder = selected == null ? "None" : GameFolder.label(this);
+        currentGameFolder.setText("Current game folder: " + folder);
         boolean idle = LauncherWork.active() == null;
         chooseGame.setEnabled(idle);
         openGame.setVisibility(readable ? View.VISIBLE : View.GONE);
         openGame.setEnabled(idle && readable);
-        String hint = "";
-        if (idle && selected != null) {
-            if (!readable) {
-                hint = installed == null ? "Folder access was lost. Use Choose folder to restore it."
-                        : "Play uses the imported copy. Choose a folder again to apply updates.";
-            } else if (!synced) {
-                hint = "Ready to import when you tap Play.";
-            }
-        } else if (idle && installed != null) {
-            hint = "Play uses the imported copy. Choose a folder to apply updates.";
-        }
+        String hint = idle && selected != null && !readable
+                ? "Folder access was lost. Use Choose folder to restore it."
+                : "";
         showStatus(gameFolderHint, hint);
     }
 
     private void setGameStatus(String message, boolean error) {
         importStatus.setTextColor(error ? ERROR_INK : AMBER_DIM);
         showStatus(importStatus, message);
-    }
-
-    private void updateGameImport() {
-        importUpdates.removeCallbacks(updateImport);
-        GameImportService.Job job = GameImportService.lastJob();
-        if (job == null || shownImportResult == job || job.future.isDone()) importProgress.show(null);
-        if (job == null || shownImportResult == job) return;
-        if (job.future.isDone()) {
-            shownImportResult = job;
-            if (!job.tree.equals(GameFolder.selected(this))) return;
-            try {
-                setGameStatus(job.future.join() ? "Game files are up to date."
-                        : "Source folder unavailable. Play uses the imported copy.", false);
-            } catch (CompletionException failure) {
-                Throwable cause = failure.getCause() == null ? failure : failure.getCause();
-                Log.w("nv-rs", "Game folder import failed", cause);
-                setGameStatus("Import failed: "
-                        + (cause.getMessage() == null ? cause.toString() : cause.getMessage()), true);
-            }
-            return;
-        }
-        chooseGame.setEnabled(false);
-        openGame.setEnabled(false);
-        showStatus(gameFolderHint, "");
-        importProgress.show(job.progress);
-        setGameStatus(GameImport.syncStatus(job.progress.totalBytes), false);
-        importUpdates.postDelayed(updateImport, 200);
     }
 
     private void loadDisplay() {
@@ -371,7 +325,6 @@ public final class SettingsActivity extends Page {
     protected void onPause() {
         resumed = false;
         LauncherWork.removeListener(workListener);
-        importUpdates.removeCallbacks(updateImport);
         displayRead++;
         displayNeedsReload |= refreshingDisplay;
         refreshingDisplay = false;
@@ -386,7 +339,6 @@ public final class SettingsActivity extends Page {
         PlayerData.Location location = PlayerData.location(this);
         refreshPlayerData(location, busy);
         refreshGameImport();
-        updateGameImport();
 
         LauncherWork.Operation<Void> player = PlayerData.CHOICES.take();
         if (player != null) player.future.whenComplete((unused, failure) -> {

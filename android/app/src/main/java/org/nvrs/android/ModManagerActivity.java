@@ -91,7 +91,6 @@ public final class ModManagerActivity extends Page {
     private int dragFrom, dragTo;
     private final int[] rowsLocation = new int[2], scrollLocation = new int[2];
     private final Runnable autoScroll = this::scrollDrag;
-    private final Runnable pollOperation = this::showOperationPhase;
     private final Runnable workListener = this::onWorkChanged;
 
     @Override Tab activeTab() { return Tab.MODS; }
@@ -145,7 +144,6 @@ public final class ModManagerActivity extends Page {
         LauncherWork.removeListener(workListener);
         watchedWork = null;
         openingMods = null;
-        MAIN.removeCallbacks(pollOperation);
         refreshId++;
         viewToken = new Object();
         finishDrag(false);
@@ -285,12 +283,9 @@ public final class ModManagerActivity extends Page {
     }
 
     private void showOperationPhase() {
-        MAIN.removeCallbacks(pollOperation);
         LauncherWork.Operation<?> work = LauncherWork.active();
         if (active != this || work == null) return;
-        GameImport.Progress progress = work.progress;
-        showMessage(progress == null ? work.status : GameImport.syncStatus(progress.totalBytes), false);
-        if (progress != null) MAIN.postDelayed(pollOperation, 200);
+        showMessage(work.status, false);
     }
 
     private static void observe(LauncherWork.Operation<Void> op, String action, Object origin) {
@@ -303,7 +298,6 @@ public final class ModManagerActivity extends Page {
             else if (outcome == null) outcome = new Outcome(success, false);
             ModManagerActivity page = active;
             if (page == null || page.isFinishing() || page.isDestroyed()) return;
-            MAIN.removeCallbacks(page.pollOperation);
             LauncherWork.Operation<?> next = LauncherWork.active();
             if (next != null) {
                 page.watchWork(next);

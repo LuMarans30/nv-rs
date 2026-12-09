@@ -1,16 +1,14 @@
 package org.nvrs.android;
 
 import android.content.Context;
-import android.net.Uri;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.concurrent.CompletionException;
 
 /** Play keeps the launcher slot from profile validation through the launch decision. */
 final class PlayOperation {
     static final LauncherWork.Results<String> RESULTS = new LauncherWork.Results<>();
-    static final LauncherWork.Results<Void> RECOVERY = new LauncherWork.Results<>();
+    static final LauncherWork.Results<Void> CLEANUP = new LauncherWork.Results<>();
 
     static final class PlayerDataFailure extends IOException {
         PlayerDataFailure(Throwable cause) {
@@ -19,46 +17,84 @@ final class PlayOperation {
         }
     }
 
-    // The service retains the actual sync error for Home and Settings.
-    static final class ImportFailure extends IOException {
-        ImportFailure(Throwable cause) { super(cause); }
-    }
-
     static LauncherWork.Operation<String> start(Context context) {
         Context app = context.getApplicationContext();
         return RESULTS.keep(LauncherWork.start(LauncherWork.Kind.PLAY, "Opening Player data folder…", op -> {
             File files = app.getFilesDir();
-            LaunchLog.stage("Play: opening Player data folder");
-            PlayerDataTree player;
+            // One session for the whole Play: a Play while the game holds the profile fails here
+            // at once, instead of after a walk that changed nothing, and everything below reads
+            // and writes one profile. Every call in here must stay aware that the lock is held
+            // (ProfileSession is not reentrant: `GameImport.cleanupLegacyStorageLocked`).
             try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                player = PlayerData.prepareLocked(app);
-            } catch (IOException | RuntimeException e) {
-                LaunchLog.line("Play: could not open Player data: " + e);
-                throw new PlayerDataFailure(e);
-            }
-            PlayerData.clearCheckError();
-            LaunchLog.stage("Play: Player data ready");
-
-            Uri source = GameFolder.selected(app);
-            if (GameFolder.canRead(app, source)) {
-                LaunchLog.stage("Play: syncing game files");
-                GameImportService.Job job = GameImportService.start(app, source);
-                if (job == null) throw new IOException("Game import is already running.");
-                op.phase(GameImport.syncStatus(job.progress.totalBytes), job.progress);
-                // The foreground service has its own worker, independent of this launcher queue.
+                LaunchLog.stage("Play: opening Player data folder");
+                PlayerDataTree player;
                 try {
-                    job.future.join();
-                } catch (CompletionException e) {
-                    throw new ImportFailure(LauncherWork.cause(e));
+                    player = PlayerData.prepareLocked(app);
+                } catch (IOException | RuntimeException e) {
+                    LaunchLog.line("Play: could not open Player data: " + e);
+                    throw new PlayerDataFailure(e);
                 }
-                LaunchLog.stage("Play: game files synced");
-            }
+                PlayerData.clearCheckError();
+                LaunchLog.stage("Play: Player data ready");
 
-            op.phase("Syncing mods…", null);
-            LaunchLog.stage("Play: syncing mods");
-            if (!GameImport.isInstalled(files)) throw new IOException("No game installation found.");
-            try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                String profile = ModStore.prepareForPlay(files, player, op);
+                op.phase("Checking game folder…");
+                LaunchLog.stage("Play: checking game folder");
+                GameDocumentTree game = GameDocumentTree.granted(() -> {
+                    GameDocumentTree opened = GameFolder.open(app);
+                    if (opened == null) {
+                        throw new IOException("Choose a game folder in Settings to play.");
+                    }
+                    opened.validateGame();
+                    return opened;
+                });
+                LaunchLog.stage("Play: game folder ready");
+
+                if (GameImport.hasLegacyStorage(files)) {
+                    op.phase("Removing old copied game files…");
+                    LaunchLog.stage("Play: cleaning up legacy copied files");
+                    GameImport.cleanupLegacyStorageLocked(files);
+                }
+
+                // Both trees are indexed here, in the launcher: walking SAF blocks
+                // `NativeActivity.onStart` on the Java UI thread inside the game process for longer
+                // than Android's unresponsive-window watchdog allows, so the game starts from these
+                // packed rows and its own start-up draws at once. A fingerprint of the few roots
+                // whose change can alter the index lets a repeated Play keep the packed rows it
+                // already has, without reading or rewriting them.
+                long fingerprinted = android.os.SystemClock.elapsedRealtime();
+                String baseFingerprint = GameDocumentTree.granted(game::fingerprint);
+                LaunchLog.line("Play: game fingerprint took "
+                        + (android.os.SystemClock.elapsedRealtime() - fingerprinted) + " ms");
+                byte[] base = null;
+                if (!GameVfs.current(files, false, baseFingerprint)) {
+                    op.phase("Indexing game files…");
+                    LaunchLog.stage("Play: indexing game files");
+                    base = GameDocumentTree.granted(game::snapshot);
+                }
+                GameVfs.writeBase(files, baseFingerprint, base);
+
+                op.phase("Preparing mods…");
+                LaunchLog.stage("Play: preparing mods");
+                // Reclaim abandoned uploads first: their staging names would otherwise look like
+                // a change to the fingerprint, and a stale one would look like no change.
+                player.prepareModsFolder();
+                long modsStarted = android.os.SystemClock.elapsedRealtime();
+                String modsFingerprint = player.modsFingerprint();
+                LaunchLog.line("Play: mods fingerprint took "
+                        + (android.os.SystemClock.elapsedRealtime() - modsStarted) + " ms");
+                String profile = ModStore.prepareForPlay(files, player, game, op,
+                        modsFingerprint, baseFingerprint);
+                if ("mods".equals(profile)) {
+                    byte[] mods = null;
+                    if (!GameVfs.current(files, true, modsFingerprint)) {
+                        op.phase("Indexing mod files…");
+                        LaunchLog.stage("Play: indexing mod files");
+                        mods = player.snapshotEnabledMods();
+                    }
+                    GameVfs.writeMods(files, modsFingerprint, mods);
+                } else {
+                    GameVfs.removeMods(files);
+                }
                 LaunchLog.stage("Play: ready for " + profile);
                 return profile;
             } catch (SecurityException e) {
@@ -67,11 +103,13 @@ final class PlayOperation {
         }));
     }
 
-    static LauncherWork.Operation<Void> recover(File files) {
-        return RECOVERY.keep(LauncherWork.start(LauncherWork.Kind.RECOVERY, "Restoring previous game files…", op -> {
-            LaunchLog.stage("Play: restoring previous game files");
-            GameImport.recoverInterruptedSwap(files);
-            return null;
-        }));
+    /** Home's background reclaim of the storage older releases used for their copies. */
+    static LauncherWork.Operation<Void> cleanupLegacy(File files) {
+        return CLEANUP.keep(LauncherWork.start(LauncherWork.Kind.RECOVERY,
+                "Removing old copied game files…", op -> {
+                    LaunchLog.stage("Cleanup: removing legacy copied game files");
+                    GameImport.cleanupLegacyStorage(files);
+                    return null;
+                }));
     }
 }

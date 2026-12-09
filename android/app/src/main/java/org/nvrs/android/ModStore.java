@@ -12,6 +12,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -20,6 +21,8 @@ import java.util.concurrent.CompletionException;
 final class ModStore {
     private static volatile Listing lastListing;
     private static native String request(String files, String action, String argument, long room) throws IOException;
+    private static native String prepareOverlay(String files, boolean hasEnabledMods,
+            String[] officialMasters, String[] pluginNames, byte[][] pluginHeaders) throws IOException;
 
     static final class Listing {
         final Uri tree;
@@ -66,14 +69,78 @@ final class ModStore {
         });
     }
 
-    /** Called under Play's launcher slot and the profile lock, not as a second operation. */
-    static String prepareForPlay(File files, PlayerDataTree tree, LauncherWork.Operation<String> op)
+    /**
+     * Called under Play's launcher slot and the profile lock, not as a second operation.
+     *
+     * <p>Reading every enabled mod's plugin headers for `plugins.txt` costs a SAF query per mod,
+     * so the answer is cached against the same fingerprint as the packed mod rows, the game's own
+     * `Data`, the base profile's list and the code page: a repeated Play that changed none of
+     * them writes nothing and reads no mod folder.
+     */
+    static String prepareForPlay(File files, PlayerDataTree player, GameDocumentTree game,
+            LauncherWork.Operation<String> op, String modsFingerprint, String baseFingerprint)
             throws IOException {
         GameImport.deleteTree(files.toPath().resolve(".mod-upload"));
-        tree.syncMods(files);
-        op.phase("Preparing game files…", null);
+        String key = pluginsKey(files, modsFingerprint, baseFingerprint);
+        GameVfs.Plugins cached = GameVfs.readPlugins(files, key);
+        if (cached != null && pluginsStillMatch(files, cached)) {
+            op.phase("Preparing the game profile…");
+            return cached.profile;
+        }
+        op.phase("Checking mods…");
+        // Only plugin headers and names cross into Rust; no mod or game file is copied.
+        List<String> officialMasters = GameDocumentTree.granted(game::officialMastersInData);
+        PlayerDataTree.EnabledModsPlugins mods =
+                player.collectEnabledModsPlugins(officialMasters);
+        op.phase("Preparing the game profile…");
         System.loadLibrary("nv_android_settings");
-        return request(files.toString(), "prepare", "", 0);
+        String profile = prepareOverlay(files.toString(), mods.hasEnabledMods,
+                mods.officialMasters, mods.pluginNames, mods.pluginHeaders);
+        GameVfs.writePlugins(files, key, profile,
+                "mods".equals(profile) ? Files.size(pluginsFile(files, "mods")) : -1);
+        return profile;
+    }
+
+    /** `plugins.txt` as the game reads it for a profile: its local AppData on internal storage. */
+    private static java.nio.file.Path pluginsFile(File files, String profile) {
+        return files.toPath().resolve(".local/share/nv-rs").resolve(profile)
+                .resolve("AppData/Local/FalloutNV/plugins.txt");
+    }
+
+    private static boolean pluginsStillMatch(File files, GameVfs.Plugins cached) throws IOException {
+        java.nio.file.Path mods = pluginsFile(files, "mods");
+        if (!"mods".equals(cached.profile)) {
+            // The last mod was disabled or removed: its list must not stay behind.
+            Files.deleteIfExists(mods);
+            return true;
+        }
+        return Files.exists(mods) && Files.size(mods) == cached.size;
+    }
+
+    private static String pluginsKey(File files, String modsFingerprint, String baseFingerprint)
+            throws IOException {
+        StringBuilder key = new StringBuilder("nv-rs plugins 1\n");
+        String page = System.getenv("NV_CODE_PAGE");
+        key.append(page == null ? "" : page).append('\n');
+        key.append(modsFingerprint).append('\n').append(baseFingerprint).append('\n');
+        // The player's base list is rewritten by the game, so its content, not its time, is what
+        // matters: an identical rewrite keeps the cache.
+        byte[] base;
+        try {
+            base = Files.readAllBytes(pluginsFile(files, "game"));
+        } catch (java.nio.file.NoSuchFileException e) {
+            base = null;
+        }
+        key.append(base == null ? "absent " : "present ");
+        if (base != null) appendHex(key, base);
+        return key.toString();
+    }
+
+    private static void appendHex(StringBuilder out, byte[] bytes) {
+        for (byte b : bytes) {
+            out.append(Character.forDigit((b >> 4) & 0xf, 16))
+                    .append(Character.forDigit(b & 0xf, 16));
+        }
     }
 
     static LauncherWork.Operation<Void> start(Context context, String action, String key, Uri archive) {
@@ -88,7 +155,14 @@ final class ModStore {
         return LauncherWork.start(LauncherWork.Kind.MOD_CHANGE, status, op -> {
             File files = app.getFilesDir();
             try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                mutate(app, files, op, action, key, archive);
+                try {
+                    mutate(app, files, op, action, key, archive);
+                } finally {
+                    // A change that ran, even one that failed part way, means the next Play must
+                    // walk the mods folder again. A lock that was never acquired changed nothing,
+                    // so the walk it already paid for stays.
+                    GameVfs.invalidateMods(files);
+                }
             } catch (SecurityException e) {
                 throw lostAccess(e);
             }
@@ -153,10 +227,10 @@ final class ModStore {
                     out.write(buffer, 0, n);
                 }
             }
-            op.phase("Extracting mod archive…", null);
+            op.phase("Extracting mod archive…");
             String displayName = request(stage.toString(), "install", name, room(files));
             Files.delete(temp.toPath()); // Free the archive's space before the SAF copy.
-            op.phase("Saving mod to Player data…", null);
+            op.phase("Saving mod to Player data…");
             tree.publishMod(mods, stage.toPath().resolve("extracted"), displayName);
         } finally { GameImport.deleteTree(stage.toPath()); }
     }

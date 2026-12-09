@@ -33,7 +33,7 @@ final class PlayerDataTree {
     private static final String PREVIOUS = PlayerDataPaths.TEMP_PREFIX + "previous-";
     private final ContentResolver resolver;
     private final Uri tree, root;
-    private final Map<Uri, Listing> listings = new java.util.LinkedHashMap<>();
+    private final Map<Uri, Listing> listings = new java.util.concurrent.ConcurrentHashMap<>();
     private Runnable onWriteFailure;
     private boolean warned;
 
@@ -200,9 +200,259 @@ final class PlayerDataTree {
         return mods;
     }
 
-    void syncMods(java.io.File files) throws IOException {
+    /**
+     * A plugin's `TES4` record and the masters it names: kilobytes, not the megabyte a flat cap
+     * charges every plugin in a modpack. 64 KiB of masters is far past any real load order.
+     */
+    private static final int MAX_PLUGIN_HEADER_BYTES = 64 * 1024;
+    /** Every header together, so a pathological modpack cannot climb past the heap either. */
+    private static final int MAX_HEADERS_BYTES = 24 * 1024 * 1024;
+
+    private static final Set<String> OFFICIAL_MASTERS = new HashSet<>(java.util.Arrays.asList(
+            "deadmoney.esm",
+            "honesthearts.esm",
+            "oldworldblues.esm",
+            "lonesomeroad.esm",
+            "gunrunnersarsenal.esm",
+            "classicpack.esm",
+            "mercenarypack.esm",
+            "tribalpack.esm",
+            "caravanpack.esm"
+    ));
+    /** No open is accepted for a document the mod snapshot did not index. */
+    private volatile Set<String> allowedModDocIds = Collections.emptySet();
+
+    /** What `ModStore.prepareForPlay` needs to generate the modded `plugins.txt`. */
+    static final class EnabledModsPlugins {
+        /** True even when the enabled mods have no plugin at all (textures, meshes, BSAs). */
+        final boolean hasEnabledMods;
+        final String[] officialMasters;
+        final String[] pluginNames;
+        final byte[][] pluginHeaders;
+
+        EnabledModsPlugins(boolean hasEnabledMods, String[] officialMasters,
+                String[] pluginNames, byte[][] pluginHeaders) {
+            this.hasEnabledMods = hasEnabledMods;
+            this.officialMasters = officialMasters;
+            this.pluginNames = pluginNames;
+            this.pluginHeaders = pluginHeaders;
+        }
+    }
+
+    /** Enabled mod folders in `.nv-rs-order` priority order, never creating the mods folder. */
+    private List<Item> orderedEnabledModFolders(Uri mods) throws IOException {
+        List<Item> items = children(mods);
+        Map<String, Item> folders = modFolders(items);
+        if (folders.size() > GameImport.MAX_MODS) {
+            throw new IOException("The mods folder has too many mods.");
+        }
+        List<String> order = GameImport.orderModNames(modNames(folders), readOrder(items));
+        List<Item> enabled = new ArrayList<>();
+        for (String name : order) {
+            Item mod = folders.get(GameImport.modKey(name));
+            if (mod != null && modMetadata(mod.uri, GameImport.MOD_DISABLED) == null) {
+                enabled.add(mod);
+            }
+        }
+        return enabled;
+    }
+
+    /**
+     * Reads only the enabled mods' top-level plugin headers (and the official masters they
+     * carry) for `plugins.txt`; no mod file is copied into app storage.
+     */
+    EnabledModsPlugins collectEnabledModsPlugins(List<String> baseOfficialMasters) throws IOException {
         Uri mods = prepareModsFolder();
-        GameImport.syncModsLocked(files, new GameDocumentTree(resolver, tree), DocumentsContract.getDocumentId(mods));
+        List<Item> enabled = orderedEnabledModFolders(mods);
+        if (enabled.isEmpty()) {
+            return new EnabledModsPlugins(false, new String[0], new String[0], new byte[0][]);
+        }
+        Set<String> presentOfficial = new HashSet<>(baseOfficialMasters);
+        // Priority order: a later enabled mod's plugin of the same name replaces an earlier one.
+        Map<String, Item> pluginsByKey = new java.util.LinkedHashMap<>();
+        for (Item mod : enabled) {
+            List<Item> top = children(contentRoot(mod));
+            Set<String> namesInMod = new HashSet<>();
+            for (Item item : top) {
+                GameImport.checkedModName(item.name);
+                if (item.name.startsWith(".") || GameImport.isLeftOut(item.name, item.directory)) continue;
+                String key = GameImport.modKey(item.name);
+                if (!namesInMod.add(key)) {
+                    throw new IOException("Conflicting names in mod folder: " + mod.name + "/" + item.name + ".");
+                }
+                if (!item.directory) {
+                    if (OFFICIAL_MASTERS.contains(key)) presentOfficial.add(key);
+                    if (key.endsWith(".esm") || key.endsWith(".esp")) {
+                        pluginsByKey.put(key, item);
+                    }
+                }
+            }
+        }
+        List<String> names = new ArrayList<>(pluginsByKey.size());
+        List<byte[]> headers = new ArrayList<>(pluginsByKey.size());
+        byte[] buffer = new byte[16 * 1024];
+        int budget = MAX_HEADERS_BYTES;
+        for (Item plugin : pluginsByKey.values()) {
+            byte[] header = readHeader(plugin.uri, buffer);
+            if ((budget -= header.length) < 0) {
+                throw new IOException("Too many plugin headers to read: the enabled mods' plugins "
+                        + "are larger than " + (MAX_HEADERS_BYTES / (1024 * 1024)) + " MiB together.");
+            }
+            names.add(plugin.name);
+            headers.add(header);
+        }
+        return new EnabledModsPlugins(
+                true,
+                presentOfficial.toArray(new String[0]),
+                names.toArray(new String[0]),
+                headers.toArray(new byte[0][])
+        );
+    }
+
+    /**
+     * The `TES4` record header (24 bytes) and the record it sizes, and nothing else. The record
+     * says how long it is, so a modpack pays for its masters rather than a megabyte per plugin.
+     */
+    private byte[] readHeader(Uri uri, byte[] buffer) throws IOException {
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) throw new IOException("Cannot open mod plugin.");
+            byte[] head = readAtMost(in, buffer, 24);
+            if (head.length < 24 || head[0] != 'T' || head[1] != 'E' || head[2] != 'S' || head[3] != '4') {
+                return head; // Not a TES4 plugin: nothing in it names a master.
+            }
+            long size = (head[4] & 0xffL) | (head[5] & 0xffL) << 8 | (head[6] & 0xffL) << 16
+                    | (head[7] & 0xffL) << 24;
+            byte[] rest = readAtMost(in, buffer,
+                    (int) Math.min(size, MAX_PLUGIN_HEADER_BYTES - 24));
+            byte[] header = new byte[24 + rest.length];
+            System.arraycopy(head, 0, header, 0, 24);
+            System.arraycopy(rest, 0, header, 24, rest.length);
+            return header;
+        }
+    }
+
+    private static byte[] readAtMost(InputStream in, byte[] buffer, int limit) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(Math.min(limit, 4096));
+        int remaining = limit;
+        while (remaining > 0) {
+            int n = in.read(buffer, 0, Math.min(buffer.length, remaining));
+            if (n == -1) break;
+            out.write(buffer, 0, n);
+            remaining -= n;
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * Packs the enabled mods in priority order under `Data/` for the native in-memory VFS: a
+     * later mod's file replaces an earlier one's and the base game's, and the folders merge.
+     *
+     * <p>Mods are walked in priority order (the order is meaningful), but each mod's folders are
+     * listed on a small pool of threads ({@link SnapshotWalk}): a modpack with a thousand folders
+     * otherwise spends half a minute in SAF queries before the game's window can draw.
+     */
+    byte[] snapshotEnabledMods() throws IOException {
+        Uri mods = folder(new String[] {MODS_FOLDER}, 1, false);
+        Set<String> allowed = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        if (mods == null) {
+            allowedModDocIds = Collections.emptySet();
+            return SnapshotCodec.encode(Collections.emptyList());
+        }
+        List<Item> enabled = orderedEnabledModFolders(mods);
+        List<SnapshotCodec.SnapshotRow> rows = new ArrayList<>();
+        for (Item mod : enabled) {
+            String root = contentRootId(mod);
+            rows.addAll(SnapshotWalk.walk(this::entries, root, GameImport.DATA, true,
+                    GameImport.MAX_MOD_ENTRIES - rows.size(), allowed));
+        }
+        allowedModDocIds = Collections.unmodifiableSet(allowed);
+        return SnapshotCodec.encode(rows);
+    }
+
+    /** The folder whose children are a mod's content: its `Data/`, else the mod folder. */
+    private Uri contentRoot(Item mod) throws IOException {
+        List<Item> contents = children(mod.uri);
+        Item data = findIn(contents, GameImport.DATA);
+        return data != null && data.directory ? data.uri : mod.uri;
+    }
+
+    private String contentRootId(Item mod) throws IOException {
+        return DocumentsContract.getDocumentId(contentRoot(mod));
+    }
+
+    /**
+     * A cheap listing of what the mod snapshot depends on: the mods folder (mod folders, the
+     * order file, staging entries) and, for each enabled mod, its own folder and its `Data/`
+     * folder. Equal fingerprints mean the packed rows and the generated `plugins.txt` can be
+     * reused. Each folder is listed once here; a disabled mod's root is listed to see its marker,
+     * but nothing below it.
+     */
+    String modsFingerprint() throws IOException {
+        StringBuilder out = new StringBuilder("nv-rs vfs 1\n");
+        out.append(tree).append('\n');
+        Uri mods = folder(new String[] {MODS_FOLDER}, 1, false);
+        if (mods == null) {
+            out.append("no mods\n");
+            return out.toString();
+        }
+        List<Item> items = children(mods);
+        GameDocumentTree.appendListing(out, entriesOf(items));
+        Map<String, Item> folders = modFolders(items);
+        List<String> order = GameImport.orderModNames(modNames(folders), readOrder(items));
+        // The order file decides both `plugins.txt` and whose file wins in the overlay, and the
+        // listing above only carries its name, size and time: name the order itself here, so the
+        // fingerprint states everything it depends on, not just what the entries happen to imply.
+        out.append("order\n");
+        for (String name : order) out.append(name).append('\n');
+        for (String name : order) {
+            Item mod = folders.get(GameImport.modKey(name));
+            if (mod == null) continue;
+            List<Item> root = children(mod.uri);
+            GameDocumentTree.appendListing(out, entriesOf(root));
+            if (findIn(root, GameImport.MOD_DISABLED) != null) continue;
+            Item data = findIn(root, GameImport.DATA);
+            if (data != null && data.directory) {
+                GameDocumentTree.appendListing(out, entriesOf(children(data.uri)));
+            }
+        }
+        return out.toString();
+    }
+
+    private static List<SnapshotCodec.Entry> entriesOf(List<Item> items) {
+        List<SnapshotCodec.Entry> entries = new ArrayList<>(items.size());
+        for (Item item : items) {
+            entries.add(new SnapshotCodec.Entry(DocumentsContract.getDocumentId(item.uri),
+                    item.name, item.directory, item.size, item.modified));
+        }
+        return entries;
+    }
+
+    /** One folder's entries by document ID, as {@link SnapshotWalk} lists them. */
+    private List<SnapshotCodec.Entry> entries(String docId) throws IOException {
+        Uri uri = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+        List<SnapshotCodec.Entry> entries = new ArrayList<>();
+        for (Item item : children(uri)) {
+            entries.add(new SnapshotCodec.Entry(DocumentsContract.getDocumentId(item.uri),
+                    item.name, item.directory, item.size, item.modified));
+        }
+        return entries;
+    }
+
+    /** Restricts opens to the files the launcher's packed rows name. */
+    void adoptSnapshot(byte[] payload) throws IOException {
+        allowedModDocIds = SnapshotCodec.docIds(payload);
+    }
+
+    /** Called concurrently from native threads via JNI; must NOT synchronize on this tree. */
+    int openDocumentFd(String docId) throws IOException {
+        if (docId == null || !allowedModDocIds.contains(docId)) {
+            throw new IOException("Unauthorized mod document ID.");
+        }
+        Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+        try (ParcelFileDescriptor fd = resolver.openFileDescriptor(doc, "r")) {
+            if (fd == null) throw new IOException("Cannot open mod document.");
+            return fd.detachFd(); // Ownership passes to the native File.
+        }
     }
 
     private static Map<String, Item> modFolders(List<Item> items) throws IOException {

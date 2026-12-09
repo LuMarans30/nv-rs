@@ -43,11 +43,24 @@ pub extern "C" fn android_main(app: AndroidApp) {
         ));
         host::end_process(1);
     }
+    logcat::stage("opening the game files folder");
+    // The installation and (when the mod profile is on) the enabled mods, read in place from the
+    // selected SAF trees: the launcher's packed index and the trees' Java handles.
+    if let Err(e) = engine_platform::game_io::install(&app, files.join("game"), modded) {
+        logcat::warn(&format!(
+            "nv-rs: could not open the selected game folder: {e}"
+        ));
+        host::end_process(1);
+    }
     configure_environment(&files, &documents);
 
-    let folder = files.join(if modded { "modgame" } else { "game" });
+    // One virtual root for both profiles: `game_io` already holds the mod overlay in priority
+    // order when `modded`, so the paths below are the same either way.
+    let folder = files.join("game");
     let data = folder.join("Data");
-    if !data.join("FalloutNV.esm").is_file() || !host::game_exe(&data).is_file() {
+    if !engine_platform::game_io::is_file(&data.join("FalloutNV.esm"))
+        || !engine_platform::game_io::is_file(&host::game_exe(&data))
+    {
         logcat::warn(&format!(
             "nv-rs: no game yet: put FalloutNV.exe and Data/ in {}",
             folder.display()
@@ -55,14 +68,11 @@ pub extern "C" fn android_main(app: AndroidApp) {
         logcat::stage("no game installation: first light");
         return first_light::run(app);
     }
-    logcat::stage("preparing the game's settings");
-    let ini = documents.join("Fallout.ini");
-    if let Err(e) = profile::prepare(&ini, &folder.join("Fallout_default.ini")) {
-        logcat::warn(&format!("nv-rs: could not prepare Fallout.ini: {e}"));
-    }
-    let console_allowed = profile::console_allowed(&ini);
-    logcat::stage("starting the game");
-    host::run_on_main_thread(Box::new(move || run_game(data, console_allowed)));
+    logcat::stage("starting the game thread");
+    // Nothing here may touch SAF: `NativeActivity.onStart` blocks the Java UI thread until this
+    // thread reaches the window layer, and a slow walk is what Android calls unresponsive. The
+    // launcher indexed both trees; the INI is prepared on the game's own thread, below.
+    host::run_on_main_thread(Box::new(move || run_game(data, documents, folder)));
 }
 
 fn configure_environment(files: &Path, documents: &Path) {
@@ -84,7 +94,13 @@ fn configure_environment(files: &Path, documents: &Path) {
 /// Suspended frames are paced by the renderer (250 ms); parking immediately resumes unpaused.
 const FRAMES_BEFORE_PARK: u32 = 6;
 
-fn run_game(data: PathBuf, console_allowed: bool) -> ! {
+fn run_game(data: PathBuf, documents: PathBuf, folder: PathBuf) -> ! {
+    logcat::stage("preparing the game's settings");
+    let ini = documents.join("Fallout.ini");
+    if let Err(e) = profile::prepare(&ini, &folder.join("Fallout_default.ini")) {
+        logcat::warn(&format!("nv-rs: could not prepare Fallout.ini: {e}"));
+    }
+    let console_allowed = profile::console_allowed(&ini);
     logcat::stage("checking the game installation");
     let game = host::check_installation(&data).and_then(|lines| {
         for line in lines {

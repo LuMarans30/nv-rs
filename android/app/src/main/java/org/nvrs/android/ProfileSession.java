@@ -7,7 +7,14 @@ import java.nio.channels.FileChannel;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.Semaphore;
 
-/** Serializes launcher writes with the game process. */
+/**
+ * Serializes launcher writes with the game process.
+ *
+ * <p>The lock is <b>not reentrant</b>: a second {@link #open} on the same thread fails at once with
+ * "The profile is busy", it does not wait. Code that runs under a session must therefore call the
+ * `*Locked` form of anything that might otherwise open one (for example
+ * {@link GameImport#cleanupLegacyStorageLocked}).
+ */
 final class ProfileSession implements Closeable {
     // On POSIX, closing a second descriptor for the lock file can release the first lock.
     private static final Semaphore LOCAL = new Semaphore(1);

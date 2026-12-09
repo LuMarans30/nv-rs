@@ -32,7 +32,6 @@ final class LauncherWork {
         final CompletableFuture<T> future = new CompletableFuture<>();
         private long sequence;
         volatile String status;
-        volatile GameImport.Progress progress;
         // Play's optional, main-thread-only launch decision. Detach when the requesting page pauses.
         Consumer<T> onReady;
 
@@ -44,9 +43,8 @@ final class LauncherWork {
         // A recreated Home must not launch a prepared game after a newer operation altered it.
         boolean isLatest() { return sequence == STARTED.get(); }
 
-        void phase(String status, GameImport.Progress progress) {
+        void phase(String status) {
             this.status = status;
-            this.progress = progress;
             notifyListeners();
         }
 

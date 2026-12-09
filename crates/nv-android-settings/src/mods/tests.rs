@@ -1,5 +1,6 @@
 use super::*;
 use std::io::Write;
+use std::path::PathBuf;
 
 fn archive(path: &Path, entries: &[(&str, &[u8])]) {
     let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
@@ -13,6 +14,20 @@ fn archive(path: &Path, entries: &[(&str, &[u8])]) {
         zip.write_all(body).unwrap();
     }
     zip.finish().unwrap();
+}
+
+fn workspace(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nv-android-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn plugins_path(dir: &Path) -> PathBuf {
+    dir.join(".local/share/nv-rs/mods/AppData/Local/FalloutNV/plugins.txt")
+}
+
+fn base_path(dir: &Path) -> PathBuf {
+    dir.join(".local/share/nv-rs/game/AppData/Local/FalloutNV/plugins.txt")
 }
 
 #[test]
@@ -47,119 +62,101 @@ fn extracts_plain_archives_for_saf_publication() {
 }
 
 #[test]
-fn synced_folders_respect_order_and_flags_without_changing_the_synced_game() {
-    let dir = std::env::temp_dir().join(format!("nv-android-synced-mods-{}", std::process::id()));
-    let data = dir.join("game/Data");
-    fs::create_dir_all(&data).unwrap();
-    fs::write(data.join("FalloutNV.esm"), b"base").unwrap();
-    fs::write(dir.join("game/.game-source"), b"Synced game").unwrap();
-    assert_eq!(prepare(&dir, None).unwrap(), "game");
+fn no_enabled_mods_removes_the_stale_modded_list() {
+    let dir = workspace("no-mods");
+    let plugins = plugins_path(&dir);
+    fs::create_dir_all(plugins.parent().unwrap()).unwrap();
+    fs::write(&plugins, b"Old.esp\r\n").unwrap();
 
-    let early = dir.join(FOLDER_MODS).join("Earlier");
-    let late = dir.join(FOLDER_MODS).join("later");
-    for (folder, data) in [(&early, b"early"), (&late, b"later")] {
-        fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join("Test.esp"), data).unwrap();
-    }
-    fs::write(early.join("One.esp"), b"another plugin").unwrap();
-    let plugin = dir.join("modgame/Data/Test.esp");
-    let plugins = dir.join(".local/share/nv-rs/mods/AppData/Local/FalloutNV/plugins.txt");
-    let prepare_mods = || assert_eq!(prepare(&dir, None).unwrap(), "mods");
-    prepare_mods();
-    assert_eq!(fs::read(&plugin).unwrap(), b"later");
-    assert!(fs::read_to_string(&plugins).unwrap().contains("One.esp"));
     assert_eq!(
-        fs::read(dir.join("modgame/.game-source")).unwrap(),
-        b"Synced game"
+        prepare_overlay(&dir, false, Vec::new(), Vec::new(), None).unwrap(),
+        "game"
     );
-    #[cfg(unix)]
-    assert!(fs::symlink_metadata(&plugin).unwrap().is_symlink());
+    assert!(!plugins.exists());
+    // Nothing was copied into the app's storage for the game or the mods.
+    assert!(!dir.join("game").exists());
+    assert!(!dir.join("folder mods").exists());
+    assert!(!dir.join("modgame").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
 
-    let order = dir.join(FOLDER_MODS).join(ORDER);
-    // Ignore stale/duplicate lines (including paths): only real folder names can be ranked.
-    fs::write(&order, b"../game\r\nlater\r\nEarlier\r\nlater\r\n").unwrap();
-    prepare_mods();
-    assert_eq!(fs::read(&plugin).unwrap(), b"early");
-    fs::write(early.join(DISABLED), []).unwrap();
-    prepare_mods();
-    assert_eq!(fs::read(&plugin).unwrap(), b"later");
-    assert!(!fs::read_to_string(&plugins).unwrap().contains("One.esp"));
-    fs::remove_file(early.join(DISABLED)).unwrap();
-
-    // Folders not yet in the manifest come after listed folders.
-    fs::write(&order, b"Earlier").unwrap();
-    prepare_mods();
-    assert_eq!(fs::read(&plugin).unwrap(), b"later");
-    fs::write(late.join(DISABLED), []).unwrap();
-    prepare_mods();
-    assert_eq!(fs::read(&plugin).unwrap(), b"early");
-    fs::remove_dir_all(dir.join(FOLDER_MODS)).unwrap();
-    assert_eq!(prepare(&dir, None).unwrap(), "game");
-    assert!(!plugin.exists());
-    assert_eq!(fs::read(data.join("FalloutNV.esm")).unwrap(), b"base");
-    assert!(!data.join("Test.esp").exists());
+#[test]
+fn asset_only_mods_still_start_the_mod_profile() {
+    // A texture or mesh mod has no plugin at all: the profile must still be "mods", or the game
+    // would start with none of its files in the overlay.
+    let dir = workspace("asset-only");
+    assert_eq!(
+        prepare_overlay(&dir, true, Vec::new(), Vec::new(), None).unwrap(),
+        "mods"
+    );
+    assert_eq!(fs::read(plugins_path(&dir)).unwrap(), b"");
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn modded_launch_keeps_the_base_profiles_enabled_plugins() {
-    let dir = std::env::temp_dir().join(format!("nv-android-base-plugins-{}", std::process::id()));
-    let data = dir.join("game/Data");
-    fs::create_dir_all(&data).unwrap();
-    for plugin in ["FalloutNV.esm", "Café.esp", "Unlisted.esp"] {
-        fs::write(data.join(plugin), b"base").unwrap();
-    }
-    let layer = dir.join(FOLDER_MODS).join("Example");
-    fs::create_dir_all(&layer).unwrap();
-    fs::write(layer.join("Test.esp"), b"mod").unwrap();
-    fs::write(layer.join("Café.esp"), b"mod").unwrap();
-    let profiles = dir.join(".local/share/nv-rs");
-    let relative = Path::new("AppData/Local/FalloutNV/plugins.txt");
-    let base_list = profiles.join("game").join(relative);
-    let modded_list = profiles.join("mods").join(relative);
+    let dir = workspace("base-plugins");
+    let base_list = base_path(&dir);
+    let modded_list = plugins_path(&dir);
     fs::create_dir_all(base_list.parent().unwrap()).unwrap();
+    let plugin = |name: &str| {
+        (
+            name.to_string(),
+            b"TES4\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec(),
+        )
+    };
+    let plugins = vec![plugin("Test.esp"), plugin("Café.esp")];
+    let official = vec!["deadmoney.esm".to_string()];
+
     for original in [
         b"# Caf\xe9\nfalloutnv.ESM\r\nCaf\xe9.esp".as_slice(),
         b"# Caf\xe9\nfalloutnv.ESM\r\nCAF\xc9.ESP".as_slice(),
     ] {
         fs::write(&base_list, original).unwrap();
-        assert_eq!(prepare(&dir, None).unwrap(), "mods");
+        assert_eq!(
+            prepare_overlay(&dir, true, official.clone(), plugins.clone(), None).unwrap(),
+            "mods"
+        );
+        // The base list is kept verbatim; only the names it lacks are appended.
         assert_eq!(fs::read(&base_list).unwrap(), original);
         assert_eq!(
             fs::read(&modded_list).unwrap(),
-            [original, b"\r\nTest.esp\r\n"].concat()
+            [original, b"\r\nDeadMoney.esm\r\nTest.esp\r\n"].concat()
         );
     }
-    assert!(dir.join("modgame/Data/Unlisted.esp").is_file());
 
-    fs::write(&base_list, b"Unlisted.esp\n").unwrap();
-    assert_eq!(prepare(&dir, None).unwrap(), "mods");
-    assert_eq!(fs::read(&base_list).unwrap(), b"Unlisted.esp\n");
+    // A name case-folded the same way is not added twice; a new name is.
+    fs::write(&base_list, b"Test.esp\n").unwrap();
+    assert_eq!(
+        prepare_overlay(&dir, true, official, plugins, None).unwrap(),
+        "mods"
+    );
+    assert_eq!(fs::read(&base_list).unwrap(), b"Test.esp\n");
     assert_eq!(
         fs::read(&modded_list).unwrap(),
-        b"Unlisted.esp\nCaf\xe9.esp\r\nTest.esp\r\n"
+        b"Test.esp\nDeadMoney.esm\r\nCaf\xe9.esp\r\n"
     );
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn generated_plugins_use_the_selected_code_page_without_a_base_list() {
-    let dir = std::env::temp_dir().join(format!(
-        "nv-android-plugin-code-page-{}",
-        std::process::id()
-    ));
-    let data = dir.join("game/Data");
-    fs::create_dir_all(&data).unwrap();
-    fs::write(data.join("FalloutNV.esm"), b"base").unwrap();
-    let layer = dir.join(FOLDER_MODS).join("Example");
-    fs::create_dir_all(&layer).unwrap();
-    fs::write(layer.join("Ж.esp"), b"mod").unwrap();
-    let modded = dir.join(".local/share/nv-rs/mods/AppData/Local/FalloutNV/plugins.txt");
+    let dir = workspace("plugin-code-page");
+    let modded = plugins_path(&dir);
+    let plugin = vec![(
+        "Ж.esp".to_string(),
+        b"TES4\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec(),
+    )];
 
-    let error = prepare(&dir, None).unwrap_err().to_string();
+    let error = prepare_overlay(&dir, true, Vec::new(), plugin.clone(), None)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("Ж.esp") && error.contains("1252"), "{error}");
     assert!(!modded.exists());
-    assert_eq!(prepare(&dir, Some("1251")).unwrap(), "mods");
+    assert_eq!(
+        prepare_overlay(&dir, true, Vec::new(), plugin, Some("1251")).unwrap(),
+        "mods"
+    );
     assert_eq!(fs::read(&modded).unwrap(), b"\xc6.esp\r\n");
     fs::remove_dir_all(dir).unwrap();
 }

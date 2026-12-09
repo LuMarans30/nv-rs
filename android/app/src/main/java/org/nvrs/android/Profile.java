@@ -23,10 +23,12 @@ final class Profile {
 
     static void clearCache() { cached = null; }
 
-    private static native String update(String files, PlayerDataTree tree, int showFps, long limit) throws IOException;
+    private static native String update(String files, PlayerDataTree tree, GameDocumentTree game,
+            int showFps, long limit) throws IOException;
 
-    private static Values updateValues(String path, PlayerDataTree tree, int fps, long limit) throws IOException {
-        return new Values(tree == null ? null : tree.treeUri(), update(path, tree, fps, limit));
+    private static Values updateValues(String path, PlayerDataTree tree, GameDocumentTree game,
+            int fps, long limit) throws IOException {
+        return new Values(tree == null ? null : tree.treeUri(), update(path, tree, game, fps, limit));
     }
 
     interface Result { void done(Values values, String error); }
@@ -49,7 +51,8 @@ final class Profile {
             String error = null;
             try {
                 System.loadLibrary("nv_android_settings");
-                values = updateValues(app.getFilesDir().getAbsolutePath(), PlayerData.open(app), -1, -1);
+                values = updateValues(app.getFilesDir().getAbsolutePath(),
+                        PlayerData.open(app), GameFolder.open(app), -1, -1);
                 cached = values;
             } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
                 error = LauncherWork.message(e);
@@ -77,7 +80,8 @@ final class Profile {
                     tree.checkWritable();
                     tree.ensureProfileDirectories();
                 }
-                values = updateValues(app.getFilesDir().getAbsolutePath(), tree, fps, limit);
+                values = updateValues(app.getFilesDir().getAbsolutePath(), tree,
+                        GameFolder.open(app), fps, limit);
             }
             cached = values;
             return values;
