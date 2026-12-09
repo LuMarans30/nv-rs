@@ -170,7 +170,10 @@ public final class SnapshotTest {
             String modsKey = "nv-rs vfs 1\nmods";
             GameVfs.writeBase(files, baseKey, new byte[] {1});
             GameVfs.writeMods(files, modsKey, new byte[] {2});
-            GameVfs.writePlugins(files, "nv-rs plugins 1", "mods", 3);
+            GameVfs.writePlugins(files, "nv-rs plugins 1", "mods", "abcd");
+            GameVfs.writePlugins(files, "nv-rs plugins 2", "mods", "");
+            check(GameVfs.readPlugins(files, "nv-rs plugins 2") != null,
+                    "An asset-only modpack's empty plugins.txt is still a cached answer");
 
             GameVfs.invalidateMods(files);
             check(GameVfs.current(files, false, baseKey),
@@ -196,7 +199,7 @@ public final class SnapshotTest {
             File files = root.toFile();
             GameVfs.writeBase(files, "nv-rs vfs 1\nbase", new byte[] {1});
             GameVfs.writeMods(files, "nv-rs vfs 1\nmods", new byte[] {2});
-            GameVfs.writePlugins(files, "nv-rs plugins 1", "mods", 3);
+            GameVfs.writePlugins(files, "nv-rs plugins 1", "mods", "abcd");
 
             GameVfs.invalidateGame(files);
             check(!GameVfs.current(files, false, "nv-rs vfs 1\nbase"),
