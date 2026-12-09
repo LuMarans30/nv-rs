@@ -28,16 +28,20 @@ final class PlayOperation {
         Context app = context.getApplicationContext();
         return RESULTS.keep(LauncherWork.start(LauncherWork.Kind.PLAY, "Opening Player data folder…", op -> {
             File files = app.getFilesDir();
+            LaunchLog.stage("Play: opening Player data folder");
             PlayerDataTree player;
             try (ProfileSession ignored = ProfileSession.open(files, false)) {
                 player = PlayerData.prepareLocked(app);
             } catch (IOException | RuntimeException e) {
+                LaunchLog.line("Play: could not open Player data: " + e);
                 throw new PlayerDataFailure(e);
             }
             PlayerData.clearCheckError();
+            LaunchLog.stage("Play: Player data ready");
 
             Uri source = GameFolder.selected(app);
             if (GameFolder.canRead(app, source)) {
+                LaunchLog.stage("Play: syncing game files");
                 GameImportService.Job job = GameImportService.start(app, source);
                 if (job == null) throw new IOException("Game import is already running.");
                 op.phase(GameImport.syncStatus(job.progress.totalBytes), job.progress);
@@ -47,12 +51,16 @@ final class PlayOperation {
                 } catch (CompletionException e) {
                     throw new ImportFailure(LauncherWork.cause(e));
                 }
+                LaunchLog.stage("Play: game files synced");
             }
 
             op.phase("Syncing mods…", null);
+            LaunchLog.stage("Play: syncing mods");
             if (!GameImport.isInstalled(files)) throw new IOException("No game installation found.");
             try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                return ModStore.prepareForPlay(files, player, op);
+                String profile = ModStore.prepareForPlay(files, player, op);
+                LaunchLog.stage("Play: ready for " + profile);
+                return profile;
             } catch (SecurityException e) {
                 throw new IOException("Android lost access to Player data. Select the folder again.", e);
             }
@@ -61,6 +69,7 @@ final class PlayOperation {
 
     static LauncherWork.Operation<Void> recover(File files) {
         return RECOVERY.keep(LauncherWork.start(LauncherWork.Kind.RECOVERY, "Restoring previous game files…", op -> {
+            LaunchLog.stage("Play: restoring previous game files");
             GameImport.recoverInterruptedSwap(files);
             return null;
         }));

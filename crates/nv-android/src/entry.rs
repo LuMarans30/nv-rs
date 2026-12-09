@@ -13,6 +13,8 @@ use crate::{first_light, logcat, profile};
 #[allow(improper_ctypes_definitions)]
 #[no_mangle]
 pub extern "C" fn android_main(app: AndroidApp) {
+    logcat::redirect_stdout_to_launch_log();
+    logcat::stage("android_main");
     let files = app.internal_data_path();
     logcat::info(&format!(
         "nv-rs: android_main, SDK {}, inner data {}",
@@ -26,6 +28,7 @@ pub extern "C" fn android_main(app: AndroidApp) {
         logcat::warn("nv-rs: no app files directory; showing first light");
         return first_light::run(app);
     };
+    logcat::stage("opening the player data folder");
     // Play prepared this overlay under the session lock. Both virtual Documents paths are
     // routed to the user's same SAF folder; the mod profile has its own generated plugins.txt.
     let profile = engine_platform::machine_table::profile();
@@ -49,13 +52,16 @@ pub extern "C" fn android_main(app: AndroidApp) {
             "nv-rs: no game yet: put FalloutNV.exe and Data/ in {}",
             folder.display()
         ));
+        logcat::stage("no game installation: first light");
         return first_light::run(app);
     }
+    logcat::stage("preparing the game's settings");
     let ini = documents.join("Fallout.ini");
     if let Err(e) = profile::prepare(&ini, &folder.join("Fallout_default.ini")) {
         logcat::warn(&format!("nv-rs: could not prepare Fallout.ini: {e}"));
     }
     let console_allowed = profile::console_allowed(&ini);
+    logcat::stage("starting the game");
     host::run_on_main_thread(Box::new(move || run_game(data, console_allowed)));
 }
 
@@ -79,6 +85,7 @@ fn configure_environment(files: &Path, documents: &Path) {
 const FRAMES_BEFORE_PARK: u32 = 6;
 
 fn run_game(data: PathBuf, console_allowed: bool) -> ! {
+    logcat::stage("checking the game installation");
     let game = host::check_installation(&data).and_then(|lines| {
         for line in lines {
             logcat::info(&format!("nv-rs: {line}"));
@@ -90,6 +97,7 @@ fn run_game(data: PathBuf, console_allowed: bool) -> ! {
         host::end_process(host::error_status(&e))
     });
     logcat::info(&format!("nv-rs: {}", game.describe()));
+    logcat::stage("game loop running");
     game.at_main_end = Some(Box::new(|_: &host::Host, end| {
         host::run_exit_hooks();
         logcat::info(&format!("nv-rs: the game's main ended ({})", end.status()));

@@ -88,6 +88,8 @@ bBackgroundLoadLipFiles=1
 
 ## Reporting a problem
 
+On Home, open **View last launch** to read or copy the latest launch log, or share it with another app. **Report issue** opens a new GitHub issue with the device, build, commit, GPU driver, and last startup stage filled in; add what you saw and paste or attach the log there. The log stays in app-private storage and is never uploaded automatically.
+
 Include the preview tag or commit from the release page, device model/GPU, Android version, stock or custom driver (with version), and the steps that reproduce it. For stutter, note whether it happens the first time through a scene or again on a second visit. If you have `adb`, start this before tapping "Play" and include the relevant lines:
 
 ```sh
