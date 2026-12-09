@@ -13,6 +13,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +63,22 @@ final class GameImport {
 
     private GameImport() {
     }
+
+    /**
+     * The official masters the Ultimate Edition ships, lower case: a plugin list names the ones
+     * the installation's `Data` has, and a mod's own copies of them count as present too.
+     */
+    static final Set<String> OFFICIAL_MASTERS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "deadmoney.esm",
+            "honesthearts.esm",
+            "oldworldblues.esm",
+            "lonesomeroad.esm",
+            "gunrunnersarsenal.esm",
+            "classicpack.esm",
+            "mercenarypack.esm",
+            "tribalpack.esm",
+            "caravanpack.esm"
+    )));
 
     /** Whether any copy an older release made is still there (checked before taking the lock). */
     static boolean hasLegacyStorage(File files) {

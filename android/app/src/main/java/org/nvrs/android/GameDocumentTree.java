@@ -20,10 +20,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -45,18 +43,6 @@ final class GameDocumentTree {
     };
     private static final int MAX_ENTRIES = 500_000;
     private static final int MAX_SMALL_FILE = 256 * 1024;
-    private static final Set<String> OFFICIAL_MASTERS = new HashSet<>(Arrays.asList(
-            "deadmoney.esm",
-            "honesthearts.esm",
-            "oldworldblues.esm",
-            "lonesomeroad.esm",
-            "gunrunnersarsenal.esm",
-            "classicpack.esm",
-            "mercenarypack.esm",
-            "tribalpack.esm",
-            "caravanpack.esm"
-    ));
-
     private final ContentResolver resolver;
     private final Uri tree;
     final String rootId;
@@ -281,7 +267,7 @@ final class GameDocumentTree {
         for (SnapshotCodec.Entry entry : children(data.id)) {
             if (!entry.directory && entry.name != null) {
                 String lower = entry.name.toLowerCase(Locale.ROOT);
-                if (OFFICIAL_MASTERS.contains(lower)) present.add(lower);
+                if (GameImport.OFFICIAL_MASTERS.contains(lower)) present.add(lower);
             }
         }
         return present;
