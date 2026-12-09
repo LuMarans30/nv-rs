@@ -347,19 +347,25 @@ fn host_text(text: &str) -> Option<PathBuf> {
 fn decode_snapshot(bytes: &[u8]) -> io::Result<Vec<SnapshotEntry>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Truncated game snapshot");
     let mut at = 0usize;
+    // A length comes from the payload, so `at + len` is checked: a 32-bit build would panic on
+    // overflow instead of answering the truncated-payload error.
+    let take = |at: usize, len: usize| -> io::Result<&[u8]> {
+        let end = at.checked_add(len).ok_or_else(invalid)?;
+        bytes.get(at..end).ok_or_else(invalid)
+    };
     let read_u32 = |at: &mut usize| -> io::Result<u32> {
-        let slice = bytes.get(*at..*at + 4).ok_or_else(invalid)?;
+        let slice = take(*at, 4)?;
         *at += 4;
         Ok(u32::from_be_bytes(slice.try_into().expect("four bytes")))
     };
     let read_i64 = |at: &mut usize| -> io::Result<i64> {
-        let slice = bytes.get(*at..*at + 8).ok_or_else(invalid)?;
+        let slice = take(*at, 8)?;
         *at += 8;
         Ok(i64::from_be_bytes(slice.try_into().expect("eight bytes")))
     };
     let read_text = |at: &mut usize| -> io::Result<String> {
         let len = read_u32(at)? as usize;
-        let slice = bytes.get(*at..*at + len).ok_or_else(invalid)?;
+        let slice = take(*at, len)?;
         *at += len;
         std::str::from_utf8(slice)
             .map(str::to_owned)
