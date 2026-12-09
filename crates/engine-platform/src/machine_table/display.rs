@@ -186,22 +186,19 @@ pub struct Card {
     /// format of the multisampled family, the back buffer's and the occlusion count's agree).
     pub sample_counts: Vec<u32>,
     /// Whether the card takes block-compressed textures (`TEXTURE_COMPRESSION_BC`): the game's
-    /// textures are DXT, so without it the start is refused.
+    /// textures are DXT, and `d3d9-wgpu` decodes them itself for a card without them.
     pub bc: bool,
     /// Whether the card blends 32-bit float targets (`FLOAT32_BLENDABLE`).
     pub float32_blendable: bool,
 }
 
 impl Card {
-    /// Why the game cannot draw on this card, if it cannot.
+    /// Why the game cannot draw on this card, if it cannot. A card without block-compressed
+    /// textures is not one: the renderer decodes the game's DXT textures as they are uploaded
+    /// ([`d3d9_wgpu::format::Upload::DecodeBc`]), which costs memory and upload time but keeps
+    /// the game's own texture formats, so the device still refuses them the same way.
     pub fn refusal(&self) -> Option<String> {
-        (!self.bc).then(|| {
-            format!(
-                "the graphics card {} has no block-compressed (DXT) textures in its Vulkan driver, \
-                 and every texture of the game is one",
-                self.name
-            )
-        })
+        None
     }
 }
 
@@ -419,10 +416,17 @@ pub fn driver_name(identifier: &[u8]) -> String {
     String::from_utf8_lossy(&field[..end]).into_owned()
 }
 
-/// The start's log line naming the real card and the driver name the game is given.
+/// The start's log line naming the real card and the driver name the game is given, and saying
+/// when its DXT textures are decoded here ([`Card::refusal`]).
 pub fn driver_note(card: &Card) -> String {
+    let bc = if card.bc {
+        ""
+    } else {
+        "; no block-compressed (DXT) textures in its Vulkan driver: decoding them to uncompressed \
+         RGBA8 as they are uploaded"
+    };
     format!(
-        "graphics card: {} (vendor {:04x}, device {:04x}, driver {:?}); the game is told its \
+        "graphics card: {} (vendor {:04x}, device {:04x}, driver {:?}){bc}; the game is told its \
          driver is {DRIVER_NAME_FOR_GAME} (NVIDIA's) for the shader level and package Windows \
          runs drew with",
         card.name, card.vendor, card.device, card.driver
@@ -652,13 +656,16 @@ mod tests {
         assert_eq!(crate::d3d9::system_metric(&mut e, 1), Some(1080));
     }
 
-    /// The card's refusal (no DXT textures) and the 32-bit float blending query.
+    /// A card without DXT textures is not refused (the renderer decodes them, and says so), and
+    /// the 32-bit float blending query follows the card.
     #[test]
-    fn a_card_without_dxt_is_refused_and_float_blending_follows_the_card() {
+    fn a_card_without_dxt_is_not_refused_and_float_blending_follows_the_card() {
         let mut c = card();
         assert_eq!(c.refusal(), None);
+        assert!(!driver_note(&c).contains("decoding"));
         c.bc = false;
-        assert!(c.refusal().unwrap().contains("DXT"));
+        assert_eq!(c.refusal(), None);
+        assert!(driver_note(&c).contains("decoding them to uncompressed RGBA8"));
         assert_eq!(honour_blending(CARD, true), CARD.replace("\r\n", "\n"));
         let no = honour_blending(CARD, false);
         let row = |t: &str| {

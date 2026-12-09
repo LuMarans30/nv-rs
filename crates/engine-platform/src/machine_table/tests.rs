@@ -742,23 +742,37 @@ fn a_missing_part_is_named_and_the_rest_is_made() {
     assert!(why.contains("GetAdapterDisplayMode"), "{why}");
 }
 
-/// A card without block-compressed textures: the start is refused with one plain line.
+/// A card without block-compressed textures (a Mali's Vulkan driver): the start goes on, and its
+/// line says the renderer decodes the game's DXT textures itself.
 #[test]
-fn a_card_without_dxt_textures_refuses_the_start() {
-    let (_, _, refusal) = display_part(&DisplayInputs {
+fn a_card_without_dxt_textures_does_not_refuse_the_start() {
+    let card = Card {
+        name: "Mali-G68".into(),
+        vendor: 0x13b5,
+        device: 0,
+        driver: String::new(),
+        driver_info: String::new(),
+        sample_counts: vec![1],
+        bc: false,
+        float32_blendable: false,
+    };
+    let (_, problems, refusal) = display_part(&DisplayInputs {
         monitors: Err("x".into()),
-        card: Ok(Card {
-            name: "llvmpipe".into(),
-            vendor: 0x10005,
-            device: 0,
-            driver: String::new(),
-            driver_info: String::new(),
-            sample_counts: vec![1],
-            bc: false,
-            float32_blendable: false,
-        }),
+        card: Ok(card.clone()),
     });
-    assert!(refusal.unwrap().contains("llvmpipe"));
+    assert_eq!(refusal, None);
+    assert!(problems
+        .iter()
+        .any(|p| p.contains("decoding them to uncompressed")));
+    assert_eq!(problems[0], display::driver_note(&card));
+    // The card's table is still made (the game keeps its own texture formats, and the renderer
+    // decodes what it uploads).
+    assert!(display_part(&DisplayInputs {
+        monitors: Ok(Vec::new()),
+        card: Ok(card)
+    })
+    .0
+    .contains("CheckDeviceFormat"));
 }
 
 /// The fixed Windows answers hold nothing personal: no user folder, no adapter, no NVIDIA lines,
