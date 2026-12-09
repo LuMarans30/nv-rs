@@ -691,6 +691,30 @@ mod tests {
     }
 
     #[test]
+    fn the_launchers_fixture_decodes() {
+        // `android/tests/SnapshotTest.java` encodes these rows with `SnapshotCodec.encode`: one
+        // checked-in file ties the launcher's writer to this decoder, so a change to either that
+        // the other does not follow fails here (and in that test).
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/snapshot-v1.bin"
+        ));
+        let entries = decode_snapshot(bytes).unwrap();
+        assert_eq!(entries.len(), 5);
+        assert!(!entries[0].directory);
+        assert_eq!(entries[0].rel_path, "FalloutNV.exe");
+        assert_eq!(entries[0].size, 1_234_567);
+        assert_eq!(entries[0].modified_ms, 1_700_000_000_123);
+        assert_eq!(entries[0].doc_id, "primary:nv/FalloutNV.exe");
+        assert!(entries[1].directory);
+        assert_eq!(entries[1].rel_path, "Data");
+        assert_eq!(entries[3].rel_path, "Data/Caf\u{e9}.esp");
+        assert_eq!(entries[3].size, 7);
+        assert_eq!(entries[3].modified_ms, 0);
+        assert_eq!(entries[4].rel_path, "Data/Textures");
+    }
+
+    #[test]
     fn only_the_host_drive_maps_to_this_system() {
         // The game's own paths start on `Z:`; another drive is a drive this system does not
         // have, as `host_paths` answers, so it is never routed into the game's tree.
