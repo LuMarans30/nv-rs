@@ -85,10 +85,16 @@ public final class ModManagerActivity extends Page {
     private int refreshId;
     private Object viewToken = new Object();
 
+    /** How long the handle must be held before the row starts following the finger. */
+    private static final long DRAG_HOLD_MS = 150;
+
     private Mod dragged;
+    /** Touched, lit up, not yet a drag: a hold of {@link #DRAG_HOLD_MS} makes it one. */
+    private boolean armed;
     private boolean dragging;
     private float dragStartY, dragY, grabOffset;
     private int dragFrom, dragTo;
+    private final Runnable holdElapsed = this::beginDrag;
     private final int[] rowsLocation = new int[2], scrollLocation = new int[2];
     private final Runnable autoScroll = this::scrollDrag;
     private final Runnable workListener = this::onWorkChanged;
@@ -494,14 +500,22 @@ public final class ModManagerActivity extends Page {
                 folderRows.getLocationOnScreen(rowsLocation);
                 grabOffset = dragY - rowsLocation[1] - mod.row.getTop();
                 scroll.requestDisallowInterceptTouchEvent(true);
+                // The row lights up first and only follows the finger once the touch is held:
+                // a scroll that starts on the handle must not reorder anything.
+                armed = true;
+                mod.row.setBackground(box(this, INPUT_BG, AMBER_DIM, 2));
+                mod.handle.setPressed(true);
+                MAIN.postDelayed(holdElapsed, DRAG_HOLD_MS);
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (dragged != mod) return false;
                 dragY = event.getRawY();
-                if (!dragging && Math.abs(dragY - dragStartY) > ViewConfiguration.get(this).getScaledTouchSlop()) {
-                    dragging = true;
-                    mod.row.setTranslationZ(dp(6));
-                    mod.row.setBackground(box(this, INPUT_BG, AMBER, 2));
+                if (armed) {
+                    // Moved before the hold was up: that was a scroll or a swipe, not a drag.
+                    if (Math.abs(dragY - dragStartY) > ViewConfiguration.get(this).getScaledTouchSlop()) {
+                        finishDrag(false);
+                    }
+                    return true;
                 }
                 if (dragging) {
                     previewDrag();
@@ -523,6 +537,16 @@ public final class ModManagerActivity extends Page {
             default:
                 return dragged == mod;
         }
+    }
+
+    /** The touch was held: the lit row becomes the drag. */
+    private void beginDrag() {
+        if (!armed || dragged == null) return;
+        armed = false;
+        dragging = true;
+        dragged.row.setTranslationZ(dp(6));
+        dragged.row.setBackground(box(this, INPUT_BG, AMBER, 2));
+        previewDrag();
     }
 
     private void previewDrag() {
@@ -581,7 +605,10 @@ public final class ModManagerActivity extends Page {
         Mod mod = dragged;
         int to = dragTo;
         dragged = null;
+        armed = false;
         dragging = false;
+        MAIN.removeCallbacks(holdElapsed);
+        mod.handle.setPressed(false);
         scroll.removeCallbacks(autoScroll);
         scroll.requestDisallowInterceptTouchEvent(false);
         for (int i = Math.min(dragFrom, to); i <= Math.max(dragFrom, to); i++) {
