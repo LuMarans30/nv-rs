@@ -445,16 +445,27 @@ abstract class Page extends Activity {
     }
 
     void section(String title) {
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setBackground(new PipBoyPanelDrawable(getResources().getDisplayMetrics().density));
+        section(title, null);
+    }
+
+    /**
+     * A section whose heading is a control when `onFold` is given: it starts folded, the views
+     * added afterwards (with {@link #label}, {@link #buttonRow} and `body`) stay hidden until the
+     * heading is tapped, and `onFold` hears each change. A null `onFold` leaves it plain.
+     */
+    void section(String title, java.util.function.Consumer<Boolean> onFold) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(new PipBoyPanelDrawable(getResources().getDisplayMetrics().density));
         int pad = dp(14);
-        body.setPadding(pad, pad, pad, pad);
+        panel.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
         placement.topMargin = dp(12);
-        root.addView(body, placement);
+        root.addView(panel, placement);
 
-        TextView heading = label("[ " + title.toUpperCase(Locale.ROOT) + " ]");
+        body = panel;
+        String shown = title.toUpperCase(Locale.ROOT);
+        TextView heading = label("[ " + shown + " ]");
         heading.setTextSize(14);
         heading.setTextColor(AMBER);
         heading.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -469,6 +480,30 @@ abstract class Page extends Activity {
         LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, dp(5));
         divParams.bottomMargin = dp(8);
         body.addView(divider, divParams);
+
+        if (onFold == null) return;
+        LinearLayout contents = new LinearLayout(this);
+        contents.setOrientation(LinearLayout.VERTICAL);
+        contents.setVisibility(View.GONE);
+        panel.addView(contents, new LinearLayout.LayoutParams(-1, -2));
+        // The rest of the section is added to `body`, as everywhere else.
+        body = contents;
+        boolean[] open = {false};
+        Runnable show = () -> {
+            heading.setText("[ " + (open[0] ? "\u25be" : "\u25b8") + " " + shown + " ]");
+            heading.setContentDescription((open[0] ? "Hide " : "Show ")
+                    + title.toLowerCase(Locale.ROOT));
+            contents.setVisibility(open[0] ? View.VISIBLE : View.GONE);
+        };
+        heading.setPadding(0, dp(6), 0, dp(6));
+        heading.setClickable(true);
+        heading.setFocusable(true);
+        heading.setOnClickListener(v -> {
+            open[0] = !open[0];
+            show.run();
+            onFold.accept(open[0]);
+        });
+        show.run();
     }
 
     TextView label(String text) {

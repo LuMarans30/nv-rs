@@ -35,6 +35,7 @@ public final class MainActivity extends Page {
     private TextView playHint, profileError, logView, logPath;
     private LogScrollView logScroll;
     private boolean resumed, launching, checkPlayerDataOnResume, pendingAutoScroll = true;
+    private boolean troubleshootingOpen;
     private boolean pendingForceScroll;
     private LauncherWork.Operation<String> requestedPlay;
     private String cleanupError;
@@ -47,7 +48,7 @@ public final class MainActivity extends Page {
     private final Runnable logListener = () -> scheduleLogRefresh(false);
     private final Runnable logPoll = new Runnable() {
         @Override public void run() {
-            if (!resumed || isFinishing() || isDestroyed()) return;
+            if (!resumed || !troubleshootingOpen || isFinishing() || isDestroyed()) return;
             scheduleLogRefresh(false);
             syncUpdates.postDelayed(this, LOG_POLL_MS);
         }
@@ -83,7 +84,16 @@ public final class MainActivity extends Page {
     }
 
     private void troubleshootingSection() {
-        section("Troubleshooting");
+        // Folded until asked for: the log is a diagnostic, not something to read on every launch.
+        section("Troubleshooting", open -> {
+            troubleshootingOpen = open;
+            // The poll only runs while the log is on screen: unfolding starts it, folding stops it.
+            syncUpdates.removeCallbacks(logPoll);
+            if (open) {
+                scheduleLogRefresh(true);
+                syncUpdates.postDelayed(logPoll, LOG_POLL_MS);
+            }
+        });
 
         logScroll = new LogScrollView(this);
         logScroll.setBackground(box(this, INPUT_BG, BORDER, 2));
@@ -155,7 +165,6 @@ public final class MainActivity extends Page {
         LaunchLog.addListener(logListener);
         refreshLaunchState();
         scheduleLogRefresh(false);
-        syncUpdates.postDelayed(logPoll, LOG_POLL_MS);
     }
 
     @Override protected void onPause() {
@@ -200,7 +209,7 @@ public final class MainActivity extends Page {
     }
 
     private void scheduleLogRefresh(boolean forceScroll) {
-        if (!resumed || isFinishing() || isDestroyed()) return;
+        if (!resumed || !troubleshootingOpen || isFinishing() || isDestroyed()) return;
         pendingForceScroll |= forceScroll;
         int readId = logReadId;
         File prevFile = shownLogFile;
