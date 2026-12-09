@@ -426,6 +426,9 @@ abstract class Page extends Activity {
     }
 
     void page(String title, boolean centered) {
+        // Every page is the launcher process: the first one to open starts the log, whether the
+        // process was restored on Home, Settings or the Mod Manager.
+        LaunchLog.beginLauncher(this);
         styleWindow(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);

@@ -4,6 +4,17 @@ def nativeLibs = layout.buildDirectory.dir('rust-libs')
 def hookLibs = layout.buildDirectory.dir('driver-hooks/libs')
 def hookNotices = layout.buildDirectory.dir('driver-hooks/assets')
 def ciBuildNumber = providers.gradleProperty('androidCiBuildNumber').map { it.toInteger() }.getOrElse(0)
+def gitCommit = 'unknown'
+try {
+    gitCommit = providers.exec {
+        workingDir = file('../..')
+        commandLine 'git', 'rev-parse', '--short=12', 'HEAD'
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+} catch (Exception ignored) {
+    // A source archive without .git still builds; the issue just says "unknown".
+}
+if (!gitCommit) gitCommit = 'unknown'
 android {
     namespace 'org.nvrs.android'
     compileSdk 36
@@ -14,8 +25,10 @@ android {
         // Keep local builds above cargo-apk 0.1.0; CI previews increase with the workflow run number.
         versionCode(16777473 + ciBuildNumber)
         versionName '0.1.1-dev'
+        buildConfigField 'String', 'GIT_COMMIT', "\"${gitCommit}\""
         ndk { abiFilters 'arm64-v8a' }
     }
+    buildFeatures { buildConfig true }
     sourceSets.main {
         jniLibs.srcDir nativeLibs
     }

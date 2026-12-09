@@ -7,7 +7,6 @@ import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -48,8 +47,12 @@ public final class GameActivity extends NativeActivity {
     @Override public void onCreate(Bundle state) {
         if (!prepared) {
             try {
+                android.system.Os.setenv("NV_RS_LAUNCH_LOG", LaunchLog.nativePath(this), true);
+                LaunchLog.beginGame(this);
+                LaunchLog.stage("opening profile");
                 android.system.Os.setenv("NV_RS_PROFILE", getIntent().getBooleanExtra(MODDED, false) ? "mods" : "game", true);
                 profileInUse = ProfileSession.open(getFilesDir(), true);
+                LaunchLog.stage("opening player data");
                 playerData = PlayerData.open(this);
                 if (playerData == null) throw new IOException("No player data folder selected");
                 Context app = getApplicationContext();
@@ -58,14 +61,19 @@ public final class GameActivity extends NativeActivity {
                         "Couldn't write player data. Check your selected folder before quitting.",
                         Toast.LENGTH_LONG).show()));
             } catch (IOException | android.system.ErrnoException e) {
+                LaunchLog.line("could not open the game's profile: " + e);
                 throw new IllegalStateException("Could not open the game's profile", e);
             }
+            LaunchLog.stage("preparing GPU driver");
             driverInUse = new DriverStore(this).prepareGame();
+            LaunchLog.line("gpu driver: " + LaunchLog.driverSummary(this));
             prepared = true;
         }
         // NativeActivity opens the library for ANativeActivity_onCreate; register it with ART
         // as well so the dialog's Java native methods resolve in this activity's class loader.
+        LaunchLog.stage("loading native library");
         System.loadLibrary("nv_android");
+        LaunchLog.stage("creating native activity");
         super.onCreate(state);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
     }
@@ -73,12 +81,14 @@ public final class GameActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        LaunchLog.line("game resumed");
         showGameTextEditor();
-        Log.i("nv-rs", MediaOutput.describe(getSystemService(AudioManager.class)).replace('\n', ';'));
+        LaunchLog.line("audio: " + MediaOutput.describe(getSystemService(AudioManager.class)).replace('\n', ';'));
     }
 
     @Override protected void onPause() {
         resumed = false;
+        LaunchLog.line("game paused");
         nativeCloseConsoleEditor();
         dismissConsoleEditor();
         if (textDialog != null) textDialog.hide(); // Keep the draft for this same prompt on resume.
@@ -86,6 +96,7 @@ public final class GameActivity extends NativeActivity {
     }
 
     @Override protected void onDestroy() {
+        LaunchLog.line("game activity destroyed");
         dismissGameTextEditor();
         super.onDestroy();
     }
