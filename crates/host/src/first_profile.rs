@@ -272,11 +272,23 @@ pub fn table_facts(table: &str) -> Facts {
 /// A file as a first start reads it: its bytes, `None` when it is not there, or why it could not
 /// be read (any error but "not found": such a file is never replaced, as Play.exe does).
 fn read_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
-    match engine_platform::profile_io::read(path) {
+    // Android's game files are the selected SAF folder, indexed in `game_io`; the profile is
+    // the Player data tree (`profile_io`). Everywhere else this is a host file.
+    let found = match engine_platform::game_io::read(path) {
+        Some(result) => result,
+        None => engine_platform::profile_io::read(path),
+    };
+    match found {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// [`read_file`]'s bytes when the file is there (the installation's own INIs), an error or a
+/// missing file answering `None`: those only shape the first profile, they never stop it.
+fn read_game_asset(path: &std::path::Path) -> Option<Vec<u8>> {
+    read_file(path).ok().flatten()
 }
 
 /// How [`first_start_with`] writes a file (the bytes to the path) and moves `settings.ini`.
@@ -312,8 +324,8 @@ pub fn first_start_with(
     let outcome = prepare(&Inputs {
         ini: read(&ini),
         prefs: read(&prefs),
-        default_ini: std::fs::read(game_folder.join("Fallout_default.ini")).ok(),
-        high_ini: std::fs::read(game_folder.join("high.ini")).ok(),
+        default_ini: read_game_asset(&game_folder.join("Fallout_default.ini")),
+        high_ini: read_game_asset(&game_folder.join("high.ini")),
         pending: pending.as_ref(),
         // Ignore zero dimensions if the Android surface is not ready yet.
         desktop: facts.desktop.filter(|&(w, h)| w != 0 && h != 0),

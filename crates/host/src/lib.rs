@@ -156,7 +156,7 @@ impl Host {
     /// game's first frame.
     pub fn start_with(data: &Path, choice: &fixes::Choice) -> Result<Host, String> {
         let exe = game_exe(data);
-        if !exe.is_file() {
+        if !is_game_file(&exe) {
             return Err(format!(
                 "{}: not found. nv-rs reads the game's own FalloutNV.exe (version \
                  1.4.0.525) from the installation whose Data folder it is given.",
@@ -167,7 +167,7 @@ impl Host {
         // version is checked first, so a wrong FalloutNV.exe is said as such (status 1, a report
         // asked) and not as the expected stop (review of #631, round 5).
         #[cfg(not(windows))]
-        stop_off_windows(&exe, &engine::exe::verify)?;
+        stop_off_windows(&exe, &verify_exe)?;
         // Linux and macOS: the game's code page, chosen before anything turns a name or a text
         // (the exe's own path, the save guard, the mod files, the INIs the extenders read, the
         // machine table's `GetACP`), so the whole run has one page.
@@ -179,7 +179,8 @@ impl Host {
         // Off Windows the save guard's look at the player's folders starts now, off the frames
         // (nothing on Windows).
         save_out::prepare(data);
-        let mut engine = Box::new(Engine::with_exe(&exe)?);
+        let exe_bytes = read_game_bytes(&exe)?;
+        let mut engine = Box::new(Engine::with_exe_bytes(&exe, &exe_bytes)?);
         // Mods' own files (JIP's INI and file commands) kept beside the saves, never
         // in the game's folder (`mod_files`).
         engine_platform::mod_files::set_folder(&mut engine, mod_files::folder(data));
@@ -601,9 +602,15 @@ fn not_provided_on(arch: &str, os: &str) -> Result<(), String> {
 /// ([`engine::exe::installed_exe`]). Off Windows its name is matched without case by the game's
 /// own path rule (`engine_platform::host_paths::stored_name`: the exact name when there, else the
 /// first that differs only in case), as the finder and play.sh take a `Data` folder in any case:
-/// a copy whose exe was lower-cased (`falloutnv.exe`) is found.
+/// a copy whose exe was lower-cased (`falloutnv.exe`) is found. On Android the game's files are
+/// the selected SAF folder's (`engine_platform::game_io`), indexed in memory.
 pub fn game_exe(data: &Path) -> PathBuf {
     let exe = engine::exe::installed_exe(data);
+    #[cfg(not(windows))]
+    if let (Some(name), Some(folder)) = (engine_platform::game_io::stored_name(&exe), exe.parent())
+    {
+        return folder.join(name);
+    }
     #[cfg(not(windows))]
     if let (Some(name), Some(folder)) =
         (engine_platform::host_paths::stored_name(&exe), exe.parent())
@@ -613,21 +620,46 @@ pub fn game_exe(data: &Path) -> PathBuf {
     exe
 }
 
+/// Whether the installation file `path` is there: on the host disk, or in the Android game VFS.
+fn is_game_file(path: &Path) -> bool {
+    if engine_platform::game_io::routed(path) {
+        engine_platform::game_io::is_file(path)
+    } else {
+        path.is_file()
+    }
+}
+
+/// The bytes of a game file: from the Android SAF tree when it is routed there, else the disk.
+fn read_game_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    if let Some(result) = engine_platform::game_io::read(path) {
+        result.map_err(|e| format!("{}: {e}", path.display()))
+    } else {
+        std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// [`engine::exe::verify`] on the bytes [`read_game_bytes`] answers, so Android checks its SAF
+/// copy without writing one.
+fn verify_exe(exe: &Path) -> Result<(), String> {
+    let bytes = read_game_bytes(exe)?;
+    engine::exe::verify_bytes(exe, &bytes)
+}
+
 /// What `nv-viewer --check` reports for the installation whose `Data` folder is `data`, without
 /// starting anything: an error when its `FalloutNV.exe` is missing or is not 1.4.0.525
 /// ([`engine::exe::verify`]), else a line for each thing that decides how the run will go.
 pub fn check_installation(data: &Path) -> Result<Vec<String>, String> {
     let exe = game_exe(data);
-    if !exe.is_file() {
+    if !is_game_file(&exe) {
         return Err(format!("{}: not found", exe.display()));
     }
     // Linux and macOS: the game cannot start there yet, so the check says so, after the exe was
     // found and its version checked (a wrong build is said first); `--check` then ends with
     // [`NOT_PROVIDED_STATUS`] ([`error_status`]), which play.sh says is expected.
     #[cfg(not(windows))]
-    stop_off_windows(&exe, &engine::exe::verify)?;
+    stop_off_windows(&exe, &verify_exe)?;
     #[cfg(windows)]
-    engine::exe::verify(&exe)?;
+    verify_exe(&exe)?;
     // Off Windows, where the start goes on: the code page the start will take (an unsupported
     // `NV_CODE_PAGE` stops here as it stops the start) and what this build is.
     #[cfg(not(windows))]
