@@ -139,6 +139,31 @@ pub fn plugin_list(present: &BTreeSet<String>, plugins: &[(String, Vec<u8>)]) ->
     out
 }
 
+/// Android's modded `plugins.txt` from what the launcher read out of the selected SAF trees:
+/// the official masters present in the installation's and mods' Data folders
+/// (`present_official`, lower case) and each enabled mod's plugin header, in priority order (a
+/// later mod's plugin of the same name replaces an earlier one's). The base profile's list is
+/// kept verbatim and the plugins it does not name are appended, as the copied overlay did.
+pub fn android_plugins_txt(
+    present_official: &BTreeSet<String>,
+    plugins: &[(String, Vec<u8>)],
+    base_plugins_txt: &Path,
+    code_page_setting: Option<&str>,
+) -> Result<Vec<u8>, ModError> {
+    let number = game_code_page::chosen(code_page_setting).map_err(|step| ModError {
+        kind: Failure::Other,
+        step,
+    })?;
+    let page = game_code_page::page(number).expect("a provided code page");
+    let base = match std::fs::read(base_plugins_txt) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(describe("reading", base_plugins_txt, e)),
+    };
+    let generated = plugin_list(present_official, plugins);
+    merge_base_plugins(base, &generated, page)
+}
+
 /// What building the folder did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Built {
