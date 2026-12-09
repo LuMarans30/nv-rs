@@ -163,11 +163,14 @@ impl Host {
                 exe.display()
             ));
         }
+        // Read once: the version check and the engine both work on these bytes (on Android the
+        // read is a SAF open and a whole-file read, so a second one is not free).
+        let exe_bytes = read_game_bytes(&exe)?;
         // Linux and macOS: the program builds there, but the game does not run yet. The exe's
         // version is checked first, so a wrong FalloutNV.exe is said as such (status 1, a report
         // asked) and not as the expected stop (review of #631, round 5).
         #[cfg(not(windows))]
-        stop_off_windows(&exe, &verify_exe)?;
+        stop_off_windows(&exe, &|path| engine::exe::verify_bytes(path, &exe_bytes))?;
         // Linux and macOS: the game's code page, chosen before anything turns a name or a text
         // (the exe's own path, the save guard, the mod files, the INIs the extenders read, the
         // machine table's `GetACP`), so the whole run has one page.
@@ -179,7 +182,6 @@ impl Host {
         // Off Windows the save guard's look at the player's folders starts now, off the frames
         // (nothing on Windows).
         save_out::prepare(data);
-        let exe_bytes = read_game_bytes(&exe)?;
         let mut engine = Box::new(Engine::with_exe_bytes(&exe, &exe_bytes)?);
         // Mods' own files (JIP's INI and file commands) kept beside the saves, never
         // in the game's folder (`mod_files`).
