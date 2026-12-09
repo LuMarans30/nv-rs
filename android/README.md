@@ -8,28 +8,30 @@ To update, download and install the newer preview APK without uninstalling nv-rs
 
 | Folder | Example | How nv-rs uses it |
 | --- | --- | --- |
-| Game installation | `Download/Fallout New Vegas/` | Copies the game into app-private storage. The source stays untouched. |
+| Game installation | `Download/Fallout New Vegas/` | Read in place. Nothing is copied into app storage. |
 | Player data | `Documents/nv-rs/` | Stores saves and settings directly, plus the source folders for mods. This folder survives uninstall. |
 
 1. Install the APK and open **nv-rs -> Settings -> Game files -> Choose folder**. In the system picker, choose the installation folder containing `FalloutNV.exe`, `Fallout_default.ini`, and `Data/`. Confirm "Use this folder".
 2. In **Settings -> Player data -> Choose folder**, create or select a dedicated local folder such as `Documents/nv-rs` and grant access.
-3. Tap **Home -> Play**. The first launch copies the whole `Data/` tree, the EXE, the default INI, and `high.ini` if present, so make sure you have enough free internal storage. You can leave while the copy runs. Check progress on Home, and tap **Play** again once it finishes if you left the screen.
+3. Tap **Home -> Play**. The game reads the installation and your enabled mods directly from the selected folders, so the first launch needs no copying and no extra internal storage. Both selected folders must stay available to nv-rs: if access is lost (for example the folder is moved or its grant is revoked), Play asks you to choose it again in Settings.
 
 ### Updating game files
 
-Use **Settings -> Game files -> Open in Files** to find the source installation. After editing it, tap **Play** to copy new or changed files and remove files no longer in the source. Finish editing the source before tapping Play. If the source folder is gone or its access was revoked, Play can still use the already imported copy.
+Use **Settings -> Game files -> Open in Files** to find the installation. Changes are read the next time you tap **Play**; there is no copy to refresh. New Vegas uses `.esm` and `.esp` modification times to determine plugin load order, and those times are read in place.
 
-Sync skips reading files whose size and modification time still match the last sync. If the folder provider omits either value, nv-rs compares the file contents instead. If your mod tools preserve timestamps when editing files, update the affected files' modification times before syncing.
+The index a repeated Play reuses covers the installation's top level (the exe, the INIs, `Data/` itself) and the top level of `Data/`, where the plugins are. A file added, removed or replaced there is read again on the next Play; a change deeper inside an existing folder (for example `Data/textures/fx/new.dds`) is read the next time one of those levels changes, as for an enabled mod's folder.
 
-New Vegas uses `.esm` and `.esp` modification times to determine plugin load order. Sync preserves those times when the folder provider reports them; otherwise, an updated plugin keeps its installed timestamp.
+Upgrading from an older release removes the copies it kept in app storage (`game/`, `folder mods/`, and `modgame/`) automatically when Home opens, or before Play, which reclaims that space immediately.
 
-You need free internal storage for the new and changed files while the old copy is still in place, not for a second copy of the whole installation.
+The game needs seekable local storage: `FalloutNV.exe`, the `.bsa` archives, and the plugins are opened with positional reads. A folder from a cloud or virtual document provider is refused with a message before the game starts.
 
 ## Local mods
 
 Use **Mod Manager -> Open in Files** to go straight to `mods/` and put one folder per mod there. This folder is created when you choose your Player data folder. For example, `mods/My Mod/MyMod.esp` and `mods/My Mod/Data/MyMod.esp` are both supported. If there's a `Data/` folder inside a mod, only its contents are used. You can also tap **Add mod** in **Mod Manager** to unpack a local ZIP or 7z into `mods/`. Archives that need an installer with choices or scripts aren't supported.
 
-**Play** syncs enabled mods into app-private storage automatically. Finish copying files in Files first. Sync leaves the source mods and the base game untouched and cleans up abandoned staging files.
+**Play** reads the enabled mods directly from this folder, layered over the base game in the order below. Nothing is copied into app-private storage. Finish copying files in Files first; abandoned staging files are cleaned up.
+
+The first Play after a change indexes the mods folder and the installation (a few seconds for a large modpack, with the phase shown on Home); later Plays reuse that index while the game folder, the mods folder, and every enabled mod's folder and its `Data/` are unchanged. Anything the Mod Manager changes always re-indexes, as do files added, removed or replaced at those levels. A file added deep inside an existing mod subfolder (for example `Data/textures/fx/new.dds`) is indexed the next time one of those folders changes.
 
 Drag a mod's handle (or tap its name for move actions) to set file priority. Lower enabled mods override matching files above them. This order is saved in `mods/.nv-rs-order`; new folders appear at the end in alphabetical order.
 
@@ -88,7 +90,7 @@ bBackgroundLoadLipFiles=1
 
 ## Reporting a problem
 
-On Home, open **View last launch** to read or copy the latest launch log, or share it with another app. **Report issue** opens a new GitHub issue with the device, build, commit, GPU driver, and last startup stage filled in; add what you saw and paste or attach the log there. The log stays in app-private storage and is never uploaded automatically.
+On Home, the **Troubleshooting** panel shows the latest launch log as it is written; tap into it to select text. **Copy logs** puts the whole log on the clipboard, and **Report issue** opens a new GitHub issue with the device, build, commit, GPU driver, and last startup stage filled in; add what you saw and paste the log there. The log stays in app-private storage and is never uploaded automatically.
 
 Include the preview tag or commit from the release page, device model/GPU, Android version, stock or custom driver (with version), and the steps that reproduce it. For stutter, note whether it happens the first time through a scene or again on a second visit. If you have `adb`, start this before tapping "Play" and include the relevant lines:
 
@@ -117,4 +119,4 @@ cargo test --locked -p nv-android -p nv-android-settings
 cargo check --locked --target aarch64-linux-android --workspace
 ```
 
-The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for game import, Player data paths, profile locking, and driver archives.
+The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for mod ordering and legacy cleanup, Player data paths, profile locking, and driver archives.
