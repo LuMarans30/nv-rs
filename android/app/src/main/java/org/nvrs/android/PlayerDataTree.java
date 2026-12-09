@@ -208,17 +208,6 @@ final class PlayerDataTree {
     /** Every header together, so a pathological modpack cannot climb past the heap either. */
     private static final int MAX_HEADERS_BYTES = 24 * 1024 * 1024;
 
-    private static final Set<String> OFFICIAL_MASTERS = new HashSet<>(java.util.Arrays.asList(
-            "deadmoney.esm",
-            "honesthearts.esm",
-            "oldworldblues.esm",
-            "lonesomeroad.esm",
-            "gunrunnersarsenal.esm",
-            "classicpack.esm",
-            "mercenarypack.esm",
-            "tribalpack.esm",
-            "caravanpack.esm"
-    ));
     /** No open is accepted for a document the mod snapshot did not index. */
     private volatile Set<String> allowedModDocIds = Collections.emptySet();
 
@@ -281,7 +270,7 @@ final class PlayerDataTree {
                     throw new IOException("Conflicting names in mod folder: " + mod.name + "/" + item.name + ".");
                 }
                 if (!item.directory) {
-                    if (OFFICIAL_MASTERS.contains(key)) presentOfficial.add(key);
+                    if (GameImport.OFFICIAL_MASTERS.contains(key)) presentOfficial.add(key);
                     if (key.endsWith(".esm") || key.endsWith(".esp")) {
                         pluginsByKey.put(key, item);
                     }
