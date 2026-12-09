@@ -58,6 +58,15 @@ jobs:
           sources=android/app/src/main/java/org/nvrs/android
           javac -d "$classes" "$sources/GameImport.java" "$sources/ProfileSession.java" "$sources/PlayerDataPaths.java" android/tests/GameImportTest.java
           java -cp "$classes" org.nvrs.android.GameImportTest
+      - name: Test the Android snapshot codec, walk and index on the host
+        run: |
+          classes=$(mktemp -d)
+          sources=android/app/src/main/java/org/nvrs/android
+          javac -d "$classes" "$sources/SnapshotCodec.java" "$sources/SnapshotWalk.java" \
+            "$sources/GameImport.java" "$sources/GameVfs.java" "$sources/PlayerDataPaths.java" \
+            "$sources/ProfileSession.java" android/tests/android/util/Log.java \
+            android/tests/SnapshotTest.java
+          java -cp "$classes" org.nvrs.android.SnapshotTest
       - name: Test Android player data paths on the host
         run: |
           classes=$(mktemp -d)
