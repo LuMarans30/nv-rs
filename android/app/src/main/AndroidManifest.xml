@@ -1,8 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application android:label="nv-rs" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
@@ -12,8 +9,7 @@
         </activity>
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".ModManagerActivity" android:exported="false" />
-        <service android:name=".GameImportService" android:exported="false" android:foregroundServiceType="dataSync" />
-        <activity android:name=".GameActivity" android:process=":game" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
+        <activity android:name=".GameActivity" android:process=":game" android:exported="false" android:theme="@style/GameTheme" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="nv_android" />
         </activity>
     </application>

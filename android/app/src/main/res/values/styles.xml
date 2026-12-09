@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The game process shows this background from the moment its window exists (the system's
+         starting window draws it), instead of the platform's grey. Nothing else can be drawn
+         there: a NativeActivity takes the window's surface, so its view hierarchy is never
+         drawn and the first frame comes from the native side. -->
+    <style name="GameTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nvrs_background</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+</resources>

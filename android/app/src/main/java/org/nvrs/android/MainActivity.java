@@ -23,7 +23,6 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -35,11 +34,10 @@ public final class MainActivity extends Page {
     private Button play;
     private TextView playHint, profileError, logView, logPath;
     private LogScrollView logScroll;
-    private ImportProgress importProgress;
     private boolean resumed, launching, checkPlayerDataOnResume, pendingAutoScroll = true;
     private boolean pendingForceScroll;
     private LauncherWork.Operation<String> requestedPlay;
-    private String recoveryError;
+    private String cleanupError;
     private int launchState, logReadId;
     private File shownLogFile;
     private long shownLogLength = -1L, shownLogModified = -1L, shownLogSeq = -1L;
@@ -77,7 +75,6 @@ public final class MainActivity extends Page {
         playHint = label("");
         playHint.setPadding(0, dp(8), 0, 0);
         playHint.setVisibility(View.GONE);
-        importProgress = new ImportProgress();
         profileError = statusLabel();
         profileError.setTextColor(ERROR_INK);
         profileError.setPadding(0, dp(6), 0, 0);
@@ -153,7 +150,7 @@ public final class MainActivity extends Page {
         if (requestedPlay != null && active == requestedPlay) attachLaunchDecision();
         checkPlayerDataOnResume = active == null || (active.kind != LauncherWork.Kind.PLAY
                 && active.kind != LauncherWork.Kind.PLAYER_CHECK);
-        recoveryError = null;
+        cleanupError = null;
         LauncherWork.addListener(updateSync);
         LaunchLog.addListener(logListener);
         refreshLaunchState();
@@ -278,7 +275,7 @@ public final class MainActivity extends Page {
                                 .putExtra(SettingsActivity.CHOOSE_PLAYER_DATA, true));
                     }));
         } else {
-            showDialog(this, dialogBuilder(this, "Could not prepare game files")
+            showDialog(this, dialogBuilder(this, "Could not start the game")
                     .setMessage(LauncherWork.message(error)).setPositiveButton("OK", null));
         }
     }
@@ -360,11 +357,8 @@ public final class MainActivity extends Page {
         if (launching) return;
 
         LauncherWork.Operation<?> active = LauncherWork.active();
-        GameImport.Progress progress = active == null ? null : active.progress;
-        importProgress.show(progress);
         if (active != null) {
-            showBusy(progress == null ? active.status : GameImport.syncStatus(progress.totalBytes));
-            if (progress != null) syncUpdates.postDelayed(updateSync, 200);
+            showBusy(active.status);
             return;
         }
 
@@ -377,19 +371,22 @@ public final class MainActivity extends Page {
                 String profile = finished.future.join();
                 if (shouldLaunch) launchGame(profile);
             } catch (RuntimeException failure) {
-                Throwable cause = LauncherWork.cause(failure);
-                if (!(cause instanceof PlayOperation.ImportFailure)) showPlayFailure(cause);
+                showPlayFailure(LauncherWork.cause(failure));
             }
             if (launching) return;
         }
-        LauncherWork.Operation<Void> recovery = PlayOperation.RECOVERY.take();
-        if (recovery != null) recovery.future.whenComplete((unused, failure) -> {
-            if (failure != null) recoveryError = "Could not restore the previous game files: " + LauncherWork.message(failure);
+        LauncherWork.Operation<Void> cleanup = PlayOperation.CLEANUP.take();
+        if (cleanup != null) cleanup.future.whenComplete((unused, failure) -> {
+            if (failure != null) {
+                cleanupError = "Could not remove the old copied game files: "
+                        + LauncherWork.message(failure);
+            }
         });
 
         File files = getFilesDir();
-        if (recoveryError == null && GameImport.hasInterruptedSwap(files) && PlayOperation.recover(files) != null) {
-            showBusy("Restoring previous game files…");
+        if (cleanupError == null && GameImport.hasLegacyStorage(files)
+                && PlayOperation.cleanupLegacy(files) != null) {
+            showBusy("Removing old copied game files…");
             return;
         }
         PlayerData.Location location = PlayerData.location(this);
@@ -401,32 +398,16 @@ public final class MainActivity extends Page {
                 return;
             }
         }
-        Uri source = GameFolder.selected(this);
-        boolean installed = GameImport.isInstalled(files);
-        boolean readable = GameFolder.canRead(this, source);
-        boolean hasGame = installed || readable;
+        boolean hasGame = GameFolder.canRead(this, GameFolder.selected(this));
         showStatus(playHint, !hasGame ? "Choose a game folder in Settings to play."
                 : !hasPlayerData ? "Choose a Player data folder in Settings." : "");
-        play.setEnabled(recoveryError == null && hasGame && hasPlayerData);
-        String importError = installed && !readable ? null : gameSyncError(source);
-        String problem = recoveryError != null ? recoveryError
-                : importError != null ? importError : PlayerData.checkError();
+        play.setEnabled(cleanupError == null && hasGame && hasPlayerData);
+        String problem = cleanupError != null ? cleanupError : PlayerData.checkError();
         showProfileError(problem);
-        if (problem == null && installed && hasPlayerData) {
+        if (problem == null && hasGame && hasPlayerData) {
             Profile.load(this, (values, error) -> {
                 if (resumed && state == launchState && LauncherWork.active() == null) showProfileError(error);
             });
-        }
-    }
-
-    private static String gameSyncError(Uri source) {
-        GameImportService.Job last = GameImportService.lastJob();
-        if (last == null || !last.tree.equals(source) || !last.future.isCompletedExceptionally()) return null;
-        try {
-            last.future.join();
-            return null;
-        } catch (CompletionException failure) {
-            return "Could not sync game files: " + LauncherWork.message(failure);
         }
     }
 

@@ -21,7 +21,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -290,33 +289,6 @@ abstract class Page extends Activity {
     }
 
     /** Square CRT frame: dark well inside a hairline border, no rounded Material track. */
-    private static GradientDrawable transferFrame(Activity activity) {
-        GradientDrawable frame = new GradientDrawable();
-        frame.setColor(Color.argb(190, 8, 6, 3));
-        frame.setStroke(dp(activity, 1), BORDER);
-        return frame;
-    }
-
-    /** Crisp rectangular progress fill for transfers; replaces the platform's rounded bar. */
-    static void styleTransferBar(Activity activity, ProgressBar bar) {
-        int inset = Math.max(1, dp(activity, 1));
-        GradientDrawable fill = new GradientDrawable();
-        fill.setColor(AMBER);
-        ClipDrawable clip = new ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL);
-        LayerDrawable determinate = new LayerDrawable(new Drawable[] { transferFrame(activity), clip });
-        determinate.setId(0, android.R.id.background);
-        determinate.setId(1, android.R.id.progress);
-        determinate.setLayerInset(1, inset, inset, inset, inset);
-        // Unknown sizes still copy, so show a lit amber well instead of a Material sweep.
-        GradientDrawable lit = new GradientDrawable();
-        lit.setColor(Color.argb(90, 255, 182, 66));
-        LayerDrawable indeterminate = new LayerDrawable(new Drawable[] { transferFrame(activity), lit });
-        indeterminate.setLayerInset(1, inset, inset, inset, inset);
-        bar.setProgressDrawable(determinate);
-        bar.setIndeterminateDrawable(indeterminate);
-        bar.setBackground(null);
-    }
-
     static void styleButton(Activity activity, Button btn, boolean primary) {
         int restFill = primary ? Color.argb(58, 255, 182, 66) : Color.argb(24, 255, 182, 66);
         int restBorder = primary ? AMBER : BORDER;
@@ -512,48 +484,6 @@ abstract class Page extends Activity {
 
     Button button(String text, Runnable click) {
         return addButton(text, click, false);
-    }
-
-    final class ImportProgress {
-        private final ProgressBar bar;
-        private final TextView amount;
-
-        ImportProgress() {
-            bar = new ProgressBar(Page.this, null, android.R.attr.progressBarStyleHorizontal);
-            bar.setMax(1000);
-            bar.setContentDescription("Game import progress");
-            styleTransferBar(Page.this, bar);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(14));
-            params.topMargin = dp(6);
-            body.addView(bar, params);
-            amount = transferText();
-            show(null);
-        }
-
-        void show(GameImport.Progress progress) {
-            bar.setVisibility(progress == null ? View.GONE : View.VISIBLE);
-            long total = progress == null ? GameImport.Progress.CHECKING : progress.totalBytes;
-            if (total == GameImport.Progress.CHECKING || total == 0) {
-                bar.setIndeterminate(true);
-                amount.setVisibility(View.GONE);
-                return;
-            }
-            long copied = progress.copiedBytes;
-            bar.setIndeterminate(total < 0);
-            if (total > 0) bar.setProgress((int) Math.min(1000, copied * 1000.0 / total));
-            showStatus(amount, GameImport.transfer(total, copied));
-        }
-    }
-
-    /** Amber transfer readout: monospace so live counters don't jitter as digits change. */
-    private TextView transferText() {
-        TextView value = label("");
-        value.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        value.setTextColor(AMBER);
-        value.setLetterSpacing(0.04f);
-        value.setPadding(0, dp(6), 0, 0);
-        phosphorGlow(value, true);
-        return value;
     }
 
     /** A status line that stays out of the layout until it has something to say. */

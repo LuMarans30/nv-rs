@@ -23,7 +23,17 @@ pub(super) fn prepare(ini: &Path, template: &Path) -> io::Result<()> {
     let source = fs::read(ini);
     let (bytes, existing) = match source {
         Ok(bytes) => (bytes, true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (fs::read(template)?, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Android: the template is in the selected game folder, not in a copy.
+            #[cfg(target_os = "android")]
+            let template_bytes = match engine_platform::game_io::read(template) {
+                Some(result) => result?,
+                None => fs::read(template)?,
+            };
+            #[cfg(not(target_os = "android"))]
+            let template_bytes = fs::read(template)?;
+            (template_bytes, false)
+        }
         Err(e) => return Err(e),
     };
     if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {

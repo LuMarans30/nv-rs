@@ -29,6 +29,7 @@ public final class GameActivity extends NativeActivity {
     private static DriverStore.Guard driverInUse;
     private static ProfileSession profileInUse;
     private static PlayerDataTree playerData;
+    private static GameDocumentTree gameFiles;
     private Dialog consoleDialog;
     private Dialog textDialog;
     private EditText gameText;
@@ -44,17 +45,30 @@ public final class GameActivity extends NativeActivity {
     /** Read by the native profile bridge once, before the game starts. */
     public PlayerDataTree playerData() { return playerData; }
 
+    /** Read by the native game VFS bridge once, before the game starts. */
+    public GameDocumentTree gameFiles() { return gameFiles; }
+
     @Override public void onCreate(Bundle state) {
+        boolean modded = getIntent().getBooleanExtra(MODDED, false);
         if (!prepared) {
             try {
                 android.system.Os.setenv("NV_RS_LAUNCH_LOG", LaunchLog.nativePath(this), true);
                 LaunchLog.beginGame(this);
                 LaunchLog.stage("opening profile");
-                android.system.Os.setenv("NV_RS_PROFILE", getIntent().getBooleanExtra(MODDED, false) ? "mods" : "game", true);
+                android.system.Os.setenv("NV_RS_PROFILE", modded ? "mods" : "game", true);
                 profileInUse = ProfileSession.open(getFilesDir(), true);
+                LaunchLog.stage("opening game folder");
+                gameFiles = GameFolder.open(this);
+                if (gameFiles == null) throw new IOException("No game folder selected");
                 LaunchLog.stage("opening player data");
                 playerData = PlayerData.open(this);
                 if (playerData == null) throw new IOException("No player data folder selected");
+                // The launcher indexed both trees; take only the document IDs from its payload,
+                // so an open stays restricted to the files the game was given.
+                LaunchLog.stage("adopting the launcher's index");
+                gameFiles.adoptSnapshot(GameVfs.readPacked(getFilesDir(), false));
+                if (modded) playerData.adoptSnapshot(GameVfs.readPacked(getFilesDir(), true));
+                LaunchLog.stage("launcher's index adopted");
                 Context app = getApplicationContext();
                 Handler main = new Handler(getMainLooper());
                 playerData.gameWrites(() -> main.post(() -> Toast.makeText(app,

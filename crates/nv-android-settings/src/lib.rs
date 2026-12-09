@@ -4,7 +4,7 @@
 mod mods;
 
 use game_profile::{game_ini, settings::ini_value};
-use std::{fs, io, path::Path};
+use std::io;
 
 const DISPLAY: &str = "nv-rs Display";
 const FPS: &str = "bShowFrameRate";
@@ -17,11 +17,13 @@ fn invalid(msg: &str) -> io::Error {
 enum Ini<'a> {
     Read,
     Write(&'a [u8]),
+    /// The game's `Fallout_default.ini`, asked only when the profile has no INI yet: on Android
+    /// the launcher reads it out of the selected SAF folder, never a copy.
+    Default,
 }
 
 /// The Java caller holds the exclusive profile lock for edits. Reads never write.
 fn settings_with(
-    files: &Path,
     fps: Option<bool>,
     limit: Option<u32>,
     mut access: impl FnMut(Ini<'_>) -> io::Result<Option<Vec<u8>>>,
@@ -30,8 +32,11 @@ fn settings_with(
         Some(b) => (b, true),
         None => (
             // Never install a settings-only INI in place of the game's full defaults.
-            fs::read(files.join("game/Fallout_default.ini")).map_err(|e| {
-                io::Error::new(e.kind(), format!("Import the game files (including Fallout_default.ini) to configure this profile: {e}"))
+            access(Ini::Default)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Select the game folder (including Fallout_default.ini) to configure this profile",
+                )
             })?,
             false,
         ),
@@ -80,16 +85,15 @@ mod bridge {
     pub extern "system" fn Java_org_nvrs_android_Profile_update<'a>(
         mut env: EnvUnowned<'a>,
         _: JClass<'a>,
-        path: JString<'a>,
+        _path: JString<'a>,
         tree: JObject<'a>,
+        game: JObject<'a>,
         fps: i32,
         limit: i64,
     ) -> JString<'a> {
         env.with_env(|env| -> jni::errors::Result<_> {
-            let path = path.try_to_string(env)?;
             let result = match (fps, limit) {
                 (-1..=1, -1..=4294967295) => settings_with(
-                    Path::new(&path),
                     (fps >= 0).then_some(fps == 1),
                     u32::try_from(limit).ok(),
                     |op| {
@@ -123,6 +127,24 @@ mod bridge {
                                     .v()?;
                                     Ok(None)
                                 }
+                                Ini::Default => {
+                                    if game.is_null() {
+                                        return Ok(None);
+                                    }
+                                    let bytes = env
+                                        .call_method(
+                                            &game,
+                                            jni_str!("readDefaultIni"),
+                                            jni_sig!("()[B"),
+                                            &[],
+                                        )?
+                                        .l()?;
+                                    if bytes.is_null() {
+                                        return Ok(None);
+                                    }
+                                    let bytes = JByteArray::cast_local(env, bytes)?;
+                                    Ok(Some(env.convert_byte_array(&bytes)?))
+                                }
                             }
                         };
                         let mut perform = perform;
@@ -151,13 +173,18 @@ mod bridge {
 mod tests {
     use super::*;
 
-    fn access(profile: &mut Option<Vec<u8>>, op: Ini<'_>) -> io::Result<Option<Vec<u8>>> {
+    fn access(
+        profile: &mut Option<Vec<u8>>,
+        default: &Option<Vec<u8>>,
+        op: Ini<'_>,
+    ) -> io::Result<Option<Vec<u8>>> {
         match op {
             Ini::Read => Ok(profile.clone()),
             Ini::Write(bytes) => {
                 *profile = Some(bytes.to_vec());
                 Ok(None)
             }
+            Ini::Default => Ok(default.clone()),
         }
     }
 
@@ -168,10 +195,9 @@ mod tests {
                 .as_bytes()
                 .to_vec(),
         );
-        let settings = settings_with(Path::new(""), Some(false), None, |op| {
-            access(&mut profile, op)
-        })
-        .unwrap();
+        let default = None;
+        let settings =
+            settings_with(Some(false), None, |op| access(&mut profile, &default, op)).unwrap();
         assert_eq!(settings, (false, 0));
         assert_eq!(
             profile.unwrap(),
@@ -180,25 +206,23 @@ mod tests {
     }
 
     #[test]
-    fn reads_do_not_write_and_first_edit_uses_game_defaults() {
-        let files =
-            std::env::temp_dir().join(format!("nv-launcher-settings-{}", std::process::id()));
-        fs::create_dir_all(files.join("game")).unwrap();
+    fn reads_do_not_write_and_first_edit_uses_the_game_defaults() {
+        // The launcher supplies these bytes from the selected SAF folder, never a copy.
+        let mut default_ini: Option<Vec<u8>> = None;
         let mut profile = None;
-        assert!(settings_with(&files, Some(true), None, |op| access(&mut profile, op)).is_err());
-        let template = b"[General]\r\nname=Jos\xe9\r\n";
-        fs::write(files.join("game/Fallout_default.ini"), template).unwrap();
-        let result = settings_with(&files, None, None, |op| access(&mut profile, op)).unwrap();
+        let run = |profile: &mut Option<Vec<u8>>, default_ini: &Option<Vec<u8>>, fps, limit| {
+            settings_with(fps, limit, |op| access(profile, default_ini, op))
+        };
+        assert!(run(&mut profile, &default_ini, Some(true), None).is_err());
+        let template = b"[General]\r\nname=Jos\xe9\r\n".to_vec();
+        default_ini = Some(template.clone());
+        let result = run(&mut profile, &default_ini, None, None).unwrap();
         assert_eq!(result, (false, 0));
         assert!(profile.is_none());
-        settings_with(&files, Some(false), Some(60), |op| access(&mut profile, op)).unwrap();
-        let result = settings_with(&files, None, None, |op| access(&mut profile, op)).unwrap();
+        run(&mut profile, &default_ini, Some(false), Some(60)).unwrap();
+        let result = run(&mut profile, &default_ini, None, None).unwrap();
         assert_eq!(result, (false, 60));
-        assert!(profile.unwrap().starts_with(template));
-        assert_eq!(
-            fs::read(files.join("game/Fallout_default.ini")).unwrap(),
-            template
-        );
-        fs::remove_dir_all(files).unwrap();
+        assert!(profile.unwrap().starts_with(&template));
+        assert_eq!(default_ini.unwrap(), template);
     }
 }

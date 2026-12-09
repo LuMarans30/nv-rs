@@ -1,19 +1,11 @@
-//! Local, plain Data archives and synced Player data mods. Callers hold ProfileSession for
-//! mutations and launch preparation.
+//! Local, plain Data archives and the plugin list of the enabled mods. Callers hold
+//! ProfileSession for mutations and launch preparation.
 use fomod::layout::{layout, Layout, Listing};
-use mod_install::{fsops, installs, overlay};
-use std::{
-    collections::HashMap,
-    fs, io,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use mod_install::{installs, overlay};
+use std::{fs, io, path::Path};
 
 // Shared with Android's GameImport.java. A disabled folder is never passed to the overlay.
 const DISABLED: &str = ".nv-rs-disabled";
-const FOLDER_MODS: &str = "folder mods";
-const ORDER: &str = ".nv-rs-order";
-const MAX_ORDER_BYTES: u64 = 2_000_000;
 
 /// Extract into a fresh private staging directory. Java owns cleanup and SAF publication.
 fn extract(staging: &Path, archive: &Path, filename: &str, room: u64) -> io::Result<String> {
@@ -65,81 +57,42 @@ fn extract(staging: &Path, archive: &Path, filename: &str, room: u64) -> io::Res
     Ok(name)
 }
 
-fn read_folder_order(root: &Path) -> io::Result<String> {
-    let path = root.join(ORDER);
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err(io::Error::other("Mod order is not a regular file.")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(e) => return Err(e),
-    }
-    let mut order = String::new();
-    fs::File::open(path)?
-        .take(MAX_ORDER_BYTES + 1)
-        .read_to_string(&mut order)?;
-    if order.len() as u64 > MAX_ORDER_BYTES {
-        return Err(io::Error::other("Mod order file is too large."));
-    }
-    Ok(order)
-}
+/// Android's modded `plugins.txt`, made from what the launcher read out of the selected SAF
+/// trees: whether any mod is enabled at all, the official masters present in the installation's
+/// and mods' Data folders, and each enabled mod's plugin header in priority order. No game file
+/// is copied: the native game reads them in place (`engine_platform::game_io`).
+fn prepare_overlay(
+    files: &Path,
+    has_enabled_mods: bool,
+    official_masters: Vec<String>,
+    plugins: Vec<(String, Vec<u8>)>,
+    code_page_setting: Option<&str>,
+) -> io::Result<String> {
+    let profiles = files.join(".local/share/nv-rs");
+    let relative = Path::new("AppData/Local/FalloutNV/plugins.txt");
+    let base_plugins = profiles.join("game").join(relative);
+    let mod_plugins = profiles.join("mods").join(relative);
 
-fn enabled_folder_mods(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let order = read_folder_order(root)?;
-    let mut priority = HashMap::new();
-    for (index, name) in order.lines().enumerate() {
-        priority.entry(name).or_insert(index);
-    }
-    let mut folders = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let file_name = entry.file_name();
-        let name = file_name.to_string_lossy();
-        if !name.starts_with('.') && fsops::valid_part(&name) && entry.file_type()?.is_dir() {
-            let folder = entry.path();
-            if !folder.join(DISABLED).try_exists()? {
-                // The manifest names are already reconciled to their exact spelling by Java.
-                // Rank actual directories only; never use manifest lines to construct paths.
-                let rank = priority.get(name.as_ref()).copied().unwrap_or(usize::MAX);
-                folders.push((rank, name.to_lowercase(), folder));
-            }
-        }
-    }
-    folders.sort_unstable();
-    Ok(folders.into_iter().map(|(_, _, folder)| folder).collect())
-}
-
-fn prepare(files: &Path, code_page_setting: Option<&str>) -> io::Result<String> {
-    let game = files.join("game");
-    let folder_mods = files.join(FOLDER_MODS);
-    let enabled = enabled_folder_mods(&folder_mods)?;
-    let target = files.join("modgame");
-    if enabled.is_empty() {
-        // Clear the overlay after disabling or removing the last mod.
-        let state = overlay::state_path(&target);
-        let guard =
-            fsops::Guard::new(&target, &[game, folder_mods], &[]).map_err(io::Error::other)?;
-        fsops::act(&guard, fsops::Op::RemoveTree(&target))?;
-        if state.try_exists()? {
-            fs::remove_file(state)?;
+    if !has_enabled_mods {
+        // Clear the list after disabling or removing the last mod.
+        if mod_plugins.try_exists()? {
+            fs::remove_file(&mod_plugins)?;
         }
         return Ok("game".into());
     }
-    let profiles = files.join(".local/share/nv-rs");
-    let plugins = Path::new("AppData/Local/FalloutNV/plugins.txt");
-    overlay::build_for_android(
-        &game,
-        &enabled,
-        &target,
-        &profiles.join("game").join(plugins),
-        &profiles.join("mods").join(plugins),
-        code_page_setting,
-    )
-    .map_err(|e| io::Error::other(e.step))?;
+
+    let present: std::collections::BTreeSet<String> = official_masters
+        .into_iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let bytes = overlay::android_plugins_txt(&present, &plugins, &base_plugins, code_page_setting)
+        .map_err(|e| io::Error::other(e.step))?;
+    if let Some(parent) = mod_plugins.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = mod_plugins.with_file_name("plugins.txt.part");
+    fs::write(&temporary, &bytes)?;
+    fs::rename(&temporary, &mod_plugins)?;
     Ok("mods".into())
 }
 
@@ -151,7 +104,8 @@ mod bridge {
     use super::*;
     use jni::{
         errors::ThrowRuntimeExAndDefault,
-        objects::{JClass, JString},
+        objects::{JByteArray, JClass, JObjectArray, JString},
+        sys::jboolean,
         EnvUnowned,
     };
 
@@ -176,9 +130,58 @@ mod bridge {
                     &arg,
                     room.max(0) as u64,
                 ),
-                "prepare" => prepare(files, std::env::var("NV_CODE_PAGE").ok().as_deref()),
                 _ => Err(io::Error::other("Unknown mod action.")),
             };
+            match result {
+                Ok(text) => env.new_string(text),
+                Err(e) => {
+                    env.throw_new(
+                        jni::jni_str!("java/io/IOException"),
+                        jni::strings::JNIString::from(e.to_string()),
+                    )?;
+                    Err(jni::errors::Error::JavaException)
+                }
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// The launcher's enabled SAF mods, without copying a game or mod file: writes the modded
+    /// `plugins.txt` and answers which profile the game process starts.
+    #[no_mangle]
+    pub extern "system" fn Java_org_nvrs_android_ModStore_prepareOverlay<'a>(
+        mut env: EnvUnowned<'a>,
+        _: JClass<'a>,
+        files: JString<'a>,
+        has_enabled_mods: jboolean,
+        official_masters: JObjectArray<'a, JString<'a>>,
+        plugin_names: JObjectArray<'a, JString<'a>>,
+        plugin_headers: JObjectArray<'a, JByteArray<'a>>,
+    ) -> JString<'a> {
+        env.with_env(|env| -> jni::errors::Result<_> {
+            let files = files.try_to_string(env)?;
+            let mut official = Vec::with_capacity(official_masters.len(env)? as usize);
+            for i in 0..official_masters.len(env)? {
+                let name = official_masters.get_element(env, i)?;
+                official.push(name.try_to_string(env)?);
+                let _ = env.delete_local_ref(name);
+            }
+            let count = plugin_names.len(env)?;
+            let mut plugins = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let name = plugin_names.get_element(env, i)?;
+                let header = plugin_headers.get_element(env, i)?;
+                plugins.push((name.try_to_string(env)?, env.convert_byte_array(&header)?));
+                let _ = env.delete_local_ref(name);
+                let _ = env.delete_local_ref(header);
+            }
+            let result = prepare_overlay(
+                Path::new(&files),
+                has_enabled_mods,
+                official,
+                plugins,
+                std::env::var("NV_CODE_PAGE").ok().as_deref(),
+            );
             match result {
                 Ok(text) => env.new_string(text),
                 Err(e) => {

@@ -29,12 +29,11 @@ final class GameFolder {
         return preferences(context).getString("label", "Selected folder");
     }
 
-    static boolean wasSynced(Context context, Uri tree) {
-        return tree.toString().equals(preferences(context).getString("synced-tree", null));
-    }
-
-    static void markSynced(Context context, Uri tree) {
-        preferences(context).edit().putString("synced-tree", tree.toString()).apply();
+    /** The selected installation's SAF tree, or null when its grant is gone. */
+    static GameDocumentTree open(Context context) throws IOException {
+        Uri tree = selected(context);
+        if (!canRead(context, tree)) return null;
+        return new GameDocumentTree(context.getContentResolver(), tree);
     }
 
     static Intent picker(Context context) {
