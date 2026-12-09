@@ -43,7 +43,9 @@ public final class SettingsActivity extends Page {
     private final Runnable workListener = this::refreshUi;
     private DriverStore drivers;
     private TextView currentGameFolder, gameFolderHint, importStatus, driverSummary, driverStatus;
-    private Button chooseGame, openGame, importDriver, selectDriver, debugDriver, removeDriver;
+    private Button chooseGame, openGame, rescanGame, importDriver, selectDriver, debugDriver, removeDriver;
+    private TextView maintenanceStatus;
+    private Button rescanMods;
     private TextView playerLocation, playerStatus;
     private Button choosePlayer, openPlayer;
     private boolean rejectedGamePicker;
@@ -57,6 +59,7 @@ public final class SettingsActivity extends Page {
         playerDataSection();
         displaySection(state);
         driverSection();
+        maintenanceSection();
         if (state == null && getIntent().getBooleanExtra(CHOOSE_PLAYER_DATA, false)) pickPlayerData();
     }
 
@@ -96,6 +99,27 @@ public final class SettingsActivity extends Page {
         choosePlayer.setEnabled(!busy);
         openPlayer.setVisibility(location.tree == null ? View.GONE : View.VISIBLE);
         openPlayer.setEnabled(!busy);
+        rescanMods.setEnabled(!busy && location.tree != null);
+    }
+
+    private void maintenanceSection() {
+        // Changes Play's fingerprint cannot see. Rarely needed, so they live at the bottom.
+        section("Maintenance", null);
+        label("Play caches your file index. Only re-scan if you manually replaced files inside "
+                + "Data/ or an existing mod folder (via Files or USB). Mod Manager changes "
+                + "re-index mods automatically.");
+
+        LinearLayout gameRescan = buttonRow();
+        rescanGame = rowButton(gameRescan, "Re-scan game files", this::rescanGameFiles);
+        rescanGame.setContentDescription(
+                "Clear the game index so the next Play re-scans the game folder");
+        LinearLayout modRescan = buttonRow();
+        rescanMods = rowButton(modRescan, "Re-scan mods", this::rescanMods);
+        rescanMods.setContentDescription(
+                "Clear the mods index so the next Play re-scans the mods folder");
+
+        maintenanceStatus = statusLabel();
+        maintenanceStatus.setPadding(0, dp(8), 0, 0);
     }
 
     private void playerMessage(String message, boolean error) {
@@ -243,10 +267,39 @@ public final class SettingsActivity extends Page {
         chooseGame.setEnabled(idle);
         openGame.setVisibility(readable ? View.VISIBLE : View.GONE);
         openGame.setEnabled(idle && readable);
+        rescanGame.setEnabled(idle && readable);
         String hint = idle && selected != null && !readable
                 ? "Folder access was lost. Use Choose folder to restore it."
                 : "";
         showStatus(gameFolderHint, hint);
+    }
+
+    private void rescanGameFiles() {
+        rescan("Game index cleared. The next Play re-scans the game folder.", false);
+    }
+
+    private void rescanMods() {
+        rescan("Mods index cleared. The next Play re-scans the mods folder.", true);
+    }
+
+    private void rescan(String cleared, boolean mods) {
+        if (LauncherWork.active() != null) return;
+        LauncherWork.Operation<Void> op = PlayOperation.rescan(this, mods);
+        if (op == null) {
+            setMaintenanceStatus(BUSY, true);
+            return;
+        }
+        op.future.whenComplete((unused, failure) -> runOnUiThread(() -> {
+            if (!resumed || isFinishing() || isDestroyed()) return;
+            setMaintenanceStatus(failure == null ? cleared : LauncherWork.message(failure),
+                    failure != null);
+            refreshUi();
+        }));
+    }
+
+    private void setMaintenanceStatus(String message, boolean error) {
+        maintenanceStatus.setTextColor(error ? ERROR_INK : AMBER_DIM);
+        showStatus(maintenanceStatus, message);
     }
 
     private void setGameStatus(String message, boolean error) {

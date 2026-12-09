@@ -103,6 +103,33 @@ final class PlayOperation {
         }));
     }
 
+    /**
+     * Settings' Maintenance Re-scan: clears one tree's packed rows so the next Play walks
+     * that tree again.
+     *
+     * <p>Nothing is walked here: the files are a few kilobytes, and the next Play does the work
+     * it would have done had a fingerprint changed. The installation and the mods are separate
+     * trees, so clearing one leaves the other's rows (and the seconds their walk costs) alone.
+     */
+    static LauncherWork.Operation<Void> rescan(Context context, boolean mods) {
+        Context app = context.getApplicationContext();
+        String status = mods ? "Clearing the mods index…" : "Clearing the game index…";
+        return LauncherWork.start(LauncherWork.Kind.RECOVERY, status, op -> {
+            File files = app.getFilesDir();
+            try (ProfileSession ignored = ProfileSession.open(files, false)) {
+                if (mods) {
+                    GameVfs.invalidateMods(files);
+                } else {
+                    GameVfs.invalidateGame(files);
+                }
+            } catch (SecurityException e) {
+                throw new IOException("Android lost access to the app's storage. Reopen nv-rs.", e);
+            }
+            LaunchLog.stage(mods ? "Re-scan: mods index cleared" : "Re-scan: game index cleared");
+            return null;
+        });
+    }
+
     /** Home's background reclaim of the storage older releases used for their copies. */
     static LauncherWork.Operation<Void> cleanupLegacy(File files) {
         return CLEANUP.keep(LauncherWork.start(LauncherWork.Kind.RECOVERY,

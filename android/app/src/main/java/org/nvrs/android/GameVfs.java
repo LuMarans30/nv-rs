@@ -134,6 +134,26 @@ final class GameVfs {
     }
 
     /**
+     * Settings' Re-scan: the next Play walks the installation again.
+     *
+     * <p>For a change a fingerprint cannot see, such as a file replaced deeper inside `Data/`:
+     * Play would otherwise reuse the rows it already has. The mods' rows stay, and so does the
+     * walk of their own folder.
+     */
+    static void invalidateGame(File files) {
+        Path dir = directory(files).toPath();
+        for (String name : new String[] {
+                BASE, BASE_FINGERPRINT, PLUGINS_KEY, PLUGINS_RESULT
+        }) {
+            try {
+                Files.deleteIfExists(dir.resolve(name));
+            } catch (IOException | RuntimeException e) {
+                android.util.Log.w("nv-rs", "Could not remove the game index " + name, e);
+            }
+        }
+    }
+
+    /**
      * The launcher changed the mods folder itself: the next Play walks it again.
      *
      * <p>The installation's payload stays: no mod action touches the game folder, and walking

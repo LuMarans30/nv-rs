@@ -37,6 +37,7 @@ public final class SnapshotTest {
         walkKeepsTheMastersCasing();
         playPublishesOnlyWhatChanged();
         modChangesKeepTheInstallationIndex();
+        rescanOfTheGameKeepsTheModsRows();
         System.out.println("Snapshot checks passed");
     }
 
@@ -184,6 +185,26 @@ public final class SnapshotTest {
                     "Disabling the last mod keeps the installation's rows");
             check(!GameVfs.current(files, true, modsKey),
                     "Disabling the last mod removes the mods' rows");
+        } finally {
+            GameImport.deleteTree(root);
+        }
+    }
+
+    private static void rescanOfTheGameKeepsTheModsRows() throws IOException {
+        Path root = Files.createTempDirectory("nv-vfs");
+        try {
+            File files = root.toFile();
+            GameVfs.writeBase(files, "nv-rs vfs 1\nbase", new byte[] {1});
+            GameVfs.writeMods(files, "nv-rs vfs 1\nmods", new byte[] {2});
+            GameVfs.writePlugins(files, "nv-rs plugins 1", "mods", 3);
+
+            GameVfs.invalidateGame(files);
+            check(!GameVfs.current(files, false, "nv-rs vfs 1\nbase"),
+                    "A re-scan drops the installation's rows, so the next Play walks it again");
+            check(GameVfs.current(files, true, "nv-rs vfs 1\nmods"),
+                    "The mods are another tree: their rows stay, and so does their walk");
+            check(GameVfs.readPlugins(files, "nv-rs plugins 1") == null,
+                    "A re-scan drops the plugins.txt answer, which names the game's own masters");
         } finally {
             GameImport.deleteTree(root);
         }

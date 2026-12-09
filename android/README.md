@@ -17,9 +17,9 @@ To update, download and install the newer preview APK without uninstalling nv-rs
 
 ### Updating game files
 
-Use **Settings -> Game files -> Open in Files** to find the installation. Changes are read the next time you tap **Play**; there is no copy to refresh. New Vegas uses `.esm` and `.esp` modification times to determine plugin load order, and those times are read in place.
+Use **Settings -> Game files -> Open in Files** to find the installation. Most changes are read the next time you tap **Play**; there is no copy to refresh. New Vegas uses `.esm` and `.esp` modification times to determine plugin load order, and those times are read in place.
 
-The index a repeated Play reuses covers the installation's top level (the exe, the INIs, `Data/` itself) and the top level of `Data/`, where the plugins are. A file added, removed or replaced there is read again on the next Play; a change deeper inside an existing folder (for example `Data/textures/fx/new.dds`) is read the next time one of those levels changes, as for an enabled mod's folder.
+The index a repeated Play reuses covers the installation's top level (the exe, the INIs, `Data/` itself) and the top level of `Data/`, where the plugins are. A file added, removed or replaced there is read again on the next Play; a change deeper inside an existing folder (for example `Data/textures/fx/new.dds`) is read the next time one of those levels changes, as for an enabled mod's folder. **Settings -> Maintenance -> Re-scan game files** makes the next Play read the installation again, whatever changed.
 
 Upgrading from an older release removes the copies it kept in app storage (`game/`, `folder mods/`, and `modgame/`) automatically when Home opens, or before Play, which reclaims that space immediately.
 
@@ -31,7 +31,7 @@ Use **Mod Manager -> Open in Files** to go straight to `mods/` and put one folde
 
 **Play** reads the enabled mods directly from this folder, layered over the base game in the order below. Nothing is copied into app-private storage. Finish copying files in Files first; abandoned staging files are cleaned up.
 
-The first Play after a change indexes the mods folder and the installation (a few seconds for a large modpack, with the phase shown on Home); later Plays reuse that index while the game folder, the mods folder, and every enabled mod's folder and its `Data/` are unchanged. Anything the Mod Manager changes always re-indexes, as do files added, removed or replaced at those levels. A file added deep inside an existing mod subfolder (for example `Data/textures/fx/new.dds`) is indexed the next time one of those folders changes.
+The first Play after a change indexes the mods folder and the installation (a few seconds for a large modpack, with the phase shown on Home); later Plays reuse that index while the game folder, the mods folder, and every enabled mod's folder and its `Data/` are unchanged. Anything the Mod Manager changes always re-indexes, as do files added, removed or replaced at those levels. A file added deep inside an existing mod subfolder (for example `Data/textures/fx/new.dds`) is indexed the next time one of those folders changes; **Settings -> Maintenance -> Re-scan mods** reads the mods again, whatever changed.
 
 Drag a mod's handle (or tap its name for move actions) to set file priority. Lower enabled mods override matching files above them. This order is saved in `mods/.nv-rs-order`; new folders appear at the end in alphabetical order.
 
@@ -119,4 +119,4 @@ cargo test --locked -p nv-android -p nv-android-settings
 cargo check --locked --target aarch64-linux-android --workspace
 ```
 
-The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for mod ordering and legacy cleanup, Player data paths, profile locking, and driver archives.
+The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for mod ordering and legacy cleanup, Player data paths, profile locking, driver archives, and the snapshot codec, walk and index.
