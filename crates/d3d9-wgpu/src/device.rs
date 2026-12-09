@@ -1519,6 +1519,9 @@ pub struct Device {
     dummy: [wgpu::TextureView; 3],
     border: bool,
     float_filterable: bool,
+    /// Whether the adapter has block-compressed textures (`TEXTURE_COMPRESSION_BC`): without
+    /// them DXT and ATI textures are decoded as they are uploaded ([`format::Upload::DecodeBc`]).
+    bc: bool,
     /// Whether the adapter has clip distances for the user clip planes ([`Device::clip_link`]).
     clip_distances: bool,
     /// The pixel-centre move the last written vertex block carries ([`Device::write_blocks`]).
@@ -2397,6 +2400,7 @@ impl Device {
             dummy,
             border: features.contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER),
             float_filterable: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
+            bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) && !no_bc(),
             clip_distances: features.contains(wgpu::Features::CLIP_DISTANCES),
             block_centre: [0.0; 2],
             headers: [[0; HEADER]; 2],
@@ -2660,11 +2664,11 @@ impl Device {
         target: bool,
         samples: u32,
     ) -> Option<Arc<Tex>> {
-        let Some(format) = format::format(d3d_format) else {
+        let Some(format) = format::format_for(d3d_format, self.bc) else {
             self.warn(format!("texture format {d3d_format:#x} is not provided"));
             return None;
         };
-        if format.block && (width % 4 != 0 || height % 4 != 0) {
+        if format.gpu_block() && (width % 4 != 0 || height % 4 != 0) {
             self.warn(format!(
                 "a {width}x{height} block-compressed texture: wgpu wants whole blocks (skipped)"
             ));
@@ -3326,7 +3330,8 @@ impl Device {
             self.warn("an upload shorter than its level (skipped)");
             return;
         }
-        let bytes = format::convert(&s.format, &data[..(row * rows) as usize]);
+        let bytes =
+            format::convert_level(&s.format, s.width, s.height, &data[..(row * rows) as usize]);
         // The sun shadows tell a ribbon cable's texture (mostly clear) from a fence's by the mean
         // alpha of its smallest level (only read with them on, or while they can be switched on).
         if (self.sun.is_some() || self.lighting_switch) && s.level + 1 == tex.levels && s.layer == 0
@@ -3340,7 +3345,7 @@ impl Device {
                 .store(mean.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
         }
         let (row, rows) = format::uploaded_layout(&s.format, s.width, s.height);
-        let (w, h) = if s.format.block {
+        let (w, h) = if s.format.gpu_block() {
             (s.width.div_ceil(4) * 4, s.height.div_ceil(4) * 4)
         } else {
             (s.width, s.height)
@@ -11358,7 +11363,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
             self.warn("UpdateTexture between textures of no common level size: skipped");
             return;
         };
-        if s.format.wgpu != d.format.wgpu || s.cube != d.cube {
+        // Formats as the game has them: without block compression every DXT map is R8G8B8A8 on
+        // the GPU, and a DXT1 to DXT5 copy is still one between different formats.
+        if s.format.wgpu != d.format.wgpu || s.format.upload != d.format.upload || s.cube != d.cube
+        {
             self.warn("UpdateTexture between different formats: skipped");
             return;
         }
@@ -11373,7 +11381,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
         for level in 0..levels {
             let w = (d.width >> level).max(1);
             let h = (d.height >> level).max(1);
-            let (w, h) = if s.format.block {
+            let (w, h) = if s.format.gpu_block() {
                 (w.div_ceil(4) * 4, h.div_ceil(4) * 4)
             } else {
                 (w, h)
@@ -12959,7 +12967,12 @@ fn open(
     pp: &PresentParameters,
     copies: bool,
 ) -> Result<Opened, String> {
-    let wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+    let bc = if no_bc() {
+        wgpu::Features::empty()
+    } else {
+        wgpu::Features::TEXTURE_COMPRESSION_BC
+    };
+    let wanted = bc
         | wgpu::Features::FLOAT32_FILTERABLE
         | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
         | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
@@ -12977,6 +12990,12 @@ fn open(
     };
     let wanted = wanted | gpu_times::wanted_features();
     let features = adapter.features() & wanted;
+    if !features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+        eprintln!(
+            "NV_D3D9 wgpu: {:?} has no block-compressed (DXT) textures: decoding them as they are uploaded",
+            adapter.get_info().name
+        );
+    }
     let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("d3d9-wgpu"),
         required_features: features,
@@ -13154,7 +13173,7 @@ pub fn card_facts() -> Option<CardFacts> {
             driver: info.driver,
             driver_info: info.driver_info,
             sample_counts: kept_sample_counts(target, supported),
-            bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            bc: !no_bc() && features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             float32_blendable: features.contains(wgpu::Features::FLOAT32_BLENDABLE),
         })
     })
@@ -14017,6 +14036,26 @@ static NO_QUEUE_THREADS_FOR_TESTS: std::sync::atomic::AtomicBool =
 #[doc(hidden)]
 pub fn queue_threads_for_tests(on: bool) {
     NO_QUEUE_THREADS_FOR_TESTS.store(!on, Ordering::Relaxed);
+}
+
+/// Tests only ([`NV_WGPU_NO_BC`]): devices made from now on keep the adapter's block-compressed
+/// textures from the game's side, whether the adapter has them or not (a card with them runs
+/// the decoding a Mali runs).
+static NO_BC_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tests only: whether block-compressed textures are available to devices made from now on
+/// ([`NO_BC_FOR_TESTS`]).
+#[doc(hidden)]
+pub fn bc_for_tests(on: bool) {
+    NO_BC_FOR_TESTS.store(!on, Ordering::Relaxed);
+}
+
+/// Whether the game's text has no block-compressed textures here (`NV_WGPU_NO_BC=1`, or a test):
+/// the renderer then decodes them as they are uploaded, as on a Mali whose Vulkan driver has no
+/// `TEXTURE_COMPRESSION_BC`.
+fn no_bc() -> bool {
+    NO_BC_FOR_TESTS.load(Ordering::Relaxed)
+        || std::env::var("NV_WGPU_NO_BC").is_ok_and(|v| v.trim() == "1")
 }
 
 /// Tests only: devices made while this is set have one finishing thread and the queue thread even

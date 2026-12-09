@@ -7919,3 +7919,180 @@ fn a_clear_reads_the_viewport_and_scissor_set_before_it() {
         }
     }
 }
+
+/// A DXT1 block of one colour: `w0` `w1` and sixteen indices of 0 (the first endpoint).
+fn dxt1_block(rgb565: u16) -> Vec<u8> {
+    let mut b = rgb565.to_le_bytes().to_vec();
+    b.extend_from_slice(&rgb565.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b
+}
+
+/// A DXT5 block of one colour, its alpha block `a0` `a1` and sixteen indices of 0.
+fn dxt5_block(rgb565: u16, a0: u8, a1: u8) -> Vec<u8> {
+    let mut b = vec![a0, a1, 0, 0, 0, 0, 0, 0];
+    b.extend(dxt1_block(rgb565));
+    b
+}
+
+/// A DXT texture 4 pixels wide and `height` tall (`blocks`, whole 4 by 4 blocks a row) uploaded
+/// and sampled over the target by the textured shaders: the screen's pixels and the level's
+/// bytes as the game reads them back.
+fn upload_dxt_and_draw(
+    g: &mut Gpu,
+    format: u32,
+    height: u32,
+    blocks: &[u8],
+) -> (Vec<[u8; 4]>, Vec<u8>) {
+    const TEXTURE: u32 = 0x1700;
+    stage_samplers(g);
+    g.run(Cmd::SetShader {
+        device: DEVICE,
+        pixel: false,
+        shader: VS + 2,
+    });
+    g.run(Cmd::SetShader {
+        device: DEVICE,
+        pixel: true,
+        shader: PS + 6,
+    });
+    let level = TEXTURE + 1;
+    g.run(Cmd::CreateTexture {
+        device: DEVICE,
+        texture: TEXTURE,
+        levels: Data::Bytes(&words(&[level])),
+        width: 4,
+        height,
+        usage: 0,
+        format,
+        pool: 1,
+    });
+    let block_bytes = if format == u32::from_le_bytes(*b"DXT1") {
+        8
+    } else {
+        16
+    };
+    g.run(Cmd::UploadSurface {
+        surface: level,
+        row: block_bytes as u32,
+        rows: height.div_ceil(4),
+        data: Data::Bytes(blocks),
+    });
+    let kept = match g.run(Cmd::ReadSurface {
+        surface: level,
+        size: blocks.len() as u32,
+    }) {
+        Reply::Bytes(Some(b)) => b,
+        other => panic!("ReadSurface: {other:?}"),
+    };
+    g.run(Cmd::SetTexture {
+        device: DEVICE,
+        sampler: 0,
+        texture: TEXTURE,
+    });
+    g.clear(3, 0, 1.0);
+    g.cover(0.5);
+    let px = g.pixels();
+    g.run(Cmd::Destroy { object: TEXTURE });
+    (px, kept)
+}
+
+/// The game's DXT textures are uploaded as the game has them (its compressed bytes, level sizes
+/// and pitches) and read back the same; the picture is the blocks'.
+#[test]
+fn dxt1_and_dxt5_are_the_same_colour_and_keep_the_games_bytes() {
+    let Some(mut g) = Gpu::new(4, 1) else { return };
+    let dxt1 = u32::from_le_bytes(*b"DXT1");
+    let dxt5 = u32::from_le_bytes(*b"DXT5");
+    // One green block: the target green.
+    let blocks = dxt1_block(0x07e0);
+    let (px, kept) = upload_dxt_and_draw(&mut g, dxt1, 4, &blocks);
+    assert_eq!(kept, blocks, "the level keeps the game's compressed bytes");
+    assert!(px.iter().all(|p| *p == [0, 255, 0, 255]), "green: {px:?}");
+    // The same colour as DXT5, opaque.
+    let blocks = dxt5_block(0x07e0, 255, 0);
+    let (opaque, kept) = upload_dxt_and_draw(&mut g, dxt5, 4, &blocks);
+    assert_eq!(kept, blocks);
+    assert_eq!(opaque, px, "DXT5 of the same colour draws the same picture");
+    let d = g.b.inner.device().expect("the device");
+    assert_eq!(d.wgpu_errors(), 0);
+}
+
+/// A card without block-compressed textures (the A25's Mali): the game's DXT textures are
+/// decoded here, and the picture is the one a card with them draws.
+#[test]
+fn a_card_without_block_compression_draws_the_same_dxt_textures() {
+    let block = dxt1_block(0x07e0);
+    let draw = |g: &mut Gpu| {
+        let (px, kept) = upload_dxt_and_draw(g, u32::from_le_bytes(*b"DXT1"), 4, &block);
+        assert_eq!(
+            kept, block,
+            "the game's bytes are the same with and without"
+        );
+        px
+    };
+    d3d9_wgpu::device::bc_for_tests(true);
+    let with_bc = Gpu::new(4, 1).map(|mut g| draw(&mut g));
+    d3d9_wgpu::device::bc_for_tests(false);
+    let without = Gpu::new(4, 1).map(|mut g| {
+        let px = draw(&mut g);
+        assert_eq!(g.b.inner.device().expect("a device").wgpu_errors(), 0);
+        px
+    });
+    d3d9_wgpu::device::bc_for_tests(true);
+    let (Some(with_bc), Some(without)) = (with_bc, without) else {
+        return;
+    };
+    assert!(
+        with_bc.iter().all(|p| p == &[0, 255, 0, 255]),
+        "green, as a BC1 block samples"
+    );
+    assert_eq!(with_bc, without, "the decoded blocks draw the same picture");
+}
+
+/// A decoded DXT texture's small mip levels are copied at their own size: a 2x2 level is two
+/// pixels a side on the GPU (not rounded up to 4x4 the game's blocks are, which wgpu would
+/// refuse to copy past the level's end).
+#[test]
+fn update_texture_copies_decoded_dxt_levels_at_their_own_size() {
+    let Some(mut g) = Gpu::with_env(4, 1, &[("NV_WGPU_NO_BC", "1")]) else {
+        return;
+    };
+    const SOURCE: u32 = 0x1800;
+    const DESTINATION: u32 = 0x1900;
+    let format = u32::from_le_bytes(*b"DXT1");
+    let levels = |base: u32| words(&[base + 1, base + 2]);
+    for (texture, base) in [(SOURCE, 0x1810), (DESTINATION, 0x1910)] {
+        g.run(Cmd::CreateTexture {
+            device: DEVICE,
+            texture,
+            levels: Data::Bytes(&levels(base)),
+            width: 4,
+            height: 4,
+            usage: 0,
+            format,
+            pool: 1,
+        });
+    }
+    // Both levels of the source (4x4 and 2x2, one block each: eight bytes a level).
+    for (surface, colour) in [(0x1811, 0x07e0u16), (0x1812, 0x001f)] {
+        let block = dxt1_block(colour);
+        g.run(Cmd::UploadSurface {
+            surface,
+            row: 8,
+            rows: 1,
+            data: Data::Bytes(&block),
+        });
+    }
+    g.run(Cmd::UpdateTexture {
+        device: DEVICE,
+        source: SOURCE,
+        destination: DESTINATION,
+    });
+    let d = g.b.inner.device().expect("the device");
+    assert_eq!(d.wgpu_errors(), 0, "a 2x2 level copied two pixels a side");
+    g.run(Cmd::Destroy { object: SOURCE });
+    g.run(Cmd::Destroy {
+        object: DESTINATION,
+    });
+}
