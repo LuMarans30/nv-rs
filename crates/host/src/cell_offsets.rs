@@ -88,6 +88,17 @@ struct Key {
 }
 
 fn key_of(path: PathBuf) -> Option<Key> {
+    if let Some(found) = engine_platform::game_io::describe(&path, false) {
+        // Android: the plugin is in the selected SAF folder, indexed in memory.
+        let doc = found.ok()?.into_iter().next()?;
+        let written = (doc.modified_ms > 0)
+            .then(|| std::time::UNIX_EPOCH + std::time::Duration::from_millis(doc.modified_ms));
+        return Some(Key {
+            len: doc.size,
+            written,
+            path,
+        });
+    }
     let meta = std::fs::metadata(&path).ok()?;
     Some(Key {
         len: meta.len(),
@@ -115,7 +126,10 @@ pub fn tables_of(path: PathBuf) -> Tables {
 
 fn build(key: &Key) -> Tables {
     let start = std::time::Instant::now();
-    let file = std::fs::File::open(&key.path).ok()?;
+    let file = match engine_platform::game_io::open(&key.path) {
+        Some(result) => result.ok()?,
+        None => std::fs::File::open(&key.path).ok()?,
+    };
     match world_offsets(file, false) {
         Ok(worlds) => {
             let built = worlds.iter().filter(|w| w.built.is_ok()).count();
