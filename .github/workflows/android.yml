@@ -2,19 +2,19 @@ name: Android
 # Type-check the arm64 Android workspace and run the startup/profile tests on the host.
 # This job does not link or build an APK, so it needs neither the NDK nor Gradle.
 #
-# Not a required check until it has been green twice.
+# Runs on the preview tags, as the APK release does: the port is worked on directly on its branch,
+# so a branch trigger would fire on every commit of it, and the commit that matters is the tagged
+# one. `workflow_dispatch` stays for a run on a branch before anything is tagged.
 on:
   push:
-    branches: [main]
-  pull_request:
+    tags: ['android-preview-*']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  # A pull request's newer push cancels its older run; on main every commit keeps its own, as ci.yml
-  # and other-systems.yml do.
-  group: android-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: true
+  # A tag's run is not cancelled by a later one: its answer belongs to the commit being published.
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   check:
     name: android (ubuntu-latest)
