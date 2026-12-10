@@ -1350,6 +1350,14 @@ impl super::Device {
         self.shared.private_caps.extras.pipeline_library
     }
 
+    /// Whether this device draws with core Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering`)
+    /// instead of render pass and framebuffer objects (`extras.rs`; `NV_WGPU_DYNAMIC_RENDERING=off`
+    /// keeps render passes). Pipelines are made for their attachment formats either way, which
+    /// is what pipeline libraries need.
+    pub fn uses_dynamic_rendering(&self) -> bool {
+        self.shared.private_caps.extras.dynamic_rendering
+    }
+
     /// What pipeline libraries were made so far and what linking cost, in one line; `None` on a
     /// device that makes its render pipelines whole.
     pub fn pipeline_library_report(&self) -> Option<String> {

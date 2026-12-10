@@ -1695,24 +1695,52 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
     map_host_device_oom_err(err)
 }
 
+fn diag_log_hal_err(kind: &str, detail: impl fmt::Debug) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    if n < 16 {
+        let elapsed = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f32();
+        let thread = std::thread::current();
+        std::eprintln!(
+            "NV_D3D9 wgpu-hal: {kind} on thread {:?} (+{elapsed:.3}s): {detail:?}",
+            thread.name().unwrap_or("unnamed"),
+        );
+        if n < 2 {
+            std::eprintln!(
+                "NV_D3D9 wgpu-hal: backtrace:\n{}",
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+    }
+}
+
 /// Returns [`crate::DeviceError::Unexpected`] or panics if the `internal_error_panic`
 /// feature flag is enabled.
-fn get_unexpected_err(_err: vk::Result) -> crate::DeviceError {
+fn get_unexpected_err(err: vk::Result) -> crate::DeviceError {
+    diag_log_hal_err("unexpected vk::Result", err);
+
     #[cfg(feature = "internal_error_panic")]
-    panic!("Unexpected Vulkan error: {_err:?}");
+    panic!("Unexpected Vulkan error: {err:?}");
 
     #[allow(unreachable_code)]
     crate::DeviceError::Unexpected
 }
 
 /// Returns [`crate::DeviceError::OutOfMemory`].
-fn get_oom_err(_err: vk::Result) -> crate::DeviceError {
+fn get_oom_err(err: vk::Result) -> crate::DeviceError {
+    diag_log_hal_err("vk OOM", err);
     crate::DeviceError::OutOfMemory
 }
 
 /// Returns [`crate::DeviceError::Lost`] or panics if the `device_lost_panic`
 /// feature flag is enabled.
 fn get_lost_err() -> crate::DeviceError {
+    diag_log_hal_err("VK_ERROR_DEVICE_LOST", vk::Result::ERROR_DEVICE_LOST);
+
     #[cfg(feature = "device_lost_panic")]
     panic!("Device lost");
 
