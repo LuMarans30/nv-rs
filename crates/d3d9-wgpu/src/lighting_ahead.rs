@@ -61,6 +61,14 @@ fn make(
     cache: Option<&wgpu::PipelineCache>,
     job: Job,
 ) -> Made {
+    let kind = match job {
+        Job::Thin => "Thin",
+        Job::Ao(_) => "Ao",
+        Job::SunMaps(_) => "SunMaps",
+        Job::Overlay(_, _) => "Overlay",
+        Job::Depth(_, _, _, _, _) => "Depth",
+    };
+    eprintln!("NV_D3D9 wgpu: nv-wgpu-lighting: starting {kind}");
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let made = match job {
         Job::Thin => Made::Thin(sun_shadow::thin_pipeline(device, cache)),
@@ -100,10 +108,12 @@ fn make(
             Made::Depth(texture, view)
         }
     };
-    match crate::device::block_on(scope.pop()) {
+    let result = match crate::device::block_on(scope.pop()) {
         None => made,
         Some(e) => Made::Refused(e.to_string()),
-    }
+    };
+    eprintln!("NV_D3D9 wgpu: nv-wgpu-lighting: finished {kind}");
+    result
 }
 
 impl Worker {

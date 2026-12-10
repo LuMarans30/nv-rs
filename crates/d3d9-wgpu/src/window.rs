@@ -267,6 +267,8 @@ pub(crate) struct Window {
     /// Configurations made, and those wgpu refused (the device's line every 600 presents).
     pub(crate) configures: u64,
     pub(crate) refused: u64,
+    /// Set by the device's lost callback (`crate::device::open`).
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Why no frame was shown ([`Window::frame`]; tests read it through
@@ -283,6 +285,7 @@ pub enum NoFrame {
     Lost,
     NotConfigured,
     Refused,
+    DeviceLost,
 }
 
 impl NoFrame {
@@ -298,6 +301,7 @@ impl NoFrame {
             NoFrame::Lost => "the window's surface is lost and could not be made again",
             NoFrame::NotConfigured => "wgpu refused the swap chain's configuration",
             NoFrame::Refused => "wgpu refused the frame",
+            NoFrame::DeviceLost => "the graphics device was lost",
         }
     }
 }
@@ -323,6 +327,7 @@ impl Window {
         fallback: (u32, u32),
         interval: u32,
         copies: bool,
+        lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Window, String> {
         let _dpi = DpiScope::of(hwnd);
         let area = client_size(hwnd).filter(|&(w, h)| w > 0 && h > 0);
@@ -359,6 +364,7 @@ impl Window {
             first_why: None,
             configures: 0,
             refused: 0,
+            lost,
         };
         if !w.choose() {
             return Err("the window's surface offers this adapter no format".into());
@@ -519,7 +525,10 @@ impl Window {
     /// the display's rate for however long the phone stays in a pocket.
     fn pace(&mut self) {
         let now = Instant::now();
-        let least = if suspended() {
+        // A lost device is not asked for a frame at all ([`NoFrame::DeviceLost`]): the game is
+        // paced as a suspended one is, a few frames a second rather than at the display's rate
+        // for a picture no GPU will draw.
+        let least = if suspended() || self.last_why == Some(NoFrame::DeviceLost) {
             SUSPENDED_FRAME
         } else {
             self.refresh
@@ -541,6 +550,9 @@ impl Window {
         if suspended() {
             return Err(NoFrame::Suspended);
         }
+        if self.lost.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(NoFrame::DeviceLost);
+        }
         // The activity was resumed: the surface this window holds was made on the window the
         // activity had before, which is gone. Made again on the window as it is now; until that
         // works (the resume's first frame, the new surface not yet configured) the window rests.
@@ -548,7 +560,12 @@ impl Window {
         if resumed != self.resumed {
             match self.remake(device, "the activity was resumed") {
                 Ok(()) => self.resumed = resumed,
-                Err(why) => return Err(self.rested(why)),
+                Err(why) => {
+                    if self.lost.load(std::sync::atomic::Ordering::Acquire) {
+                        return Err(NoFrame::DeviceLost);
+                    }
+                    return Err(self.rested(why));
+                }
             }
         }
         // Activated, the display changed or the machine woke: asked at once, rest or not.
@@ -567,7 +584,12 @@ impl Window {
             Ok(()) => {}
             // No area is the window's state, as minimised is: asked again at the next frame.
             Err(NoFrame::NoArea) => return Err(NoFrame::NoArea),
-            Err(why) => return Err(self.rested(why)),
+            Err(why) => {
+                if self.lost.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(NoFrame::DeviceLost);
+                }
+                return Err(self.rested(why));
+            }
         }
         // An outdated swap chain is made again at the window's size and asked once more; a lost
         // surface is made anew on the same window.
@@ -594,6 +616,9 @@ impl Window {
                 wgpu::CurrentSurfaceTexture::Occluded => NoFrame::Occluded,
                 wgpu::CurrentSurfaceTexture::Validation => NoFrame::Refused,
             };
+            if self.lost.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(NoFrame::DeviceLost);
+            }
             return Err(self.rested(why));
         }
         // Out of date twice in a row: made again at the window's size, still out of date.

@@ -2265,13 +2265,22 @@ impl Device {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // SAFETY: the hal device is only asked a capability it keeps (no Vulkan call).
+        // SAFETY: the hal device is only asked capabilities it keeps (no Vulkan call).
         #[cfg(not(target_vendor = "apple"))]
-        let libraries = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
-            .is_some_and(|hal| hal.uses_pipeline_libraries());
+        let (dynamic_rendering, libraries) = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .map_or((false, false), |hal| {
+                (hal.uses_dynamic_rendering(), hal.uses_pipeline_libraries())
+            });
         // macOS: wgpu has no Vulkan backend there (Metal draws), so never a Vulkan device.
         #[cfg(target_vendor = "apple")]
-        let libraries = false;
+        let (dynamic_rendering, libraries) = (false, false);
+        // Which of the driver-gated pipeline paths this device draws with: the two things a
+        // driver can break while the port's own code stays valid (`extras.rs`).
+        eprintln!(
+            "NV_D3D9 wgpu: dynamic rendering: {}, pipeline libraries: {}",
+            if dynamic_rendering { "on" } else { "off" },
+            if libraries { "on" } else { "off" }
+        );
         let finisher = if NO_QUEUE_THREADS_FOR_TESTS.load(Ordering::Relaxed) {
             None
         } else {
@@ -2516,7 +2525,15 @@ impl Device {
         // lines the run prints meanwhile; its bar through the game's start against how long the
         // last start took (a file beside the pipeline cache).
         if d.surface.is_some() {
+            eprintln!(
+                "NV_D3D9 wgpu: startup: creating Start (lost={})",
+                lost.load(Ordering::Acquire)
+            );
             let mut start = Start::new(&d.device);
+            eprintln!(
+                "NV_D3D9 wgpu: startup: Start created (lost={})",
+                lost.load(Ordering::Acquire)
+            );
             start.capture = loading::capture_output();
             start.record = cache_dir.map(|c| c.join("start-time.txt"));
             start.expected = start
@@ -2528,6 +2545,13 @@ impl Device {
             let p = start.progress();
             d.start = Some(start);
             d.show_progress(&p);
+            eprintln!(
+                "NV_D3D9 wgpu: startup: initial progress shown (lost={})",
+                lost.load(Ordering::Acquire)
+            );
+        }
+        if lost.load(Ordering::Acquire) {
+            return Err("the device was lost during startup".into());
         }
         let shown = match (&d.surface, output) {
             (Some(w), _) => format!(
@@ -13012,7 +13036,21 @@ fn open(
     let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let lost = lost.clone();
-        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
+        let started = std::time::Instant::now();
+        device.set_device_lost_callback(move |reason, message| {
+            let first = !lost.swap(true, Ordering::AcqRel);
+            // `destroy` (a test, the end of the run) calls this too: not a driver's stop.
+            if first && reason != wgpu::DeviceLostReason::Destroyed {
+                let thread = std::thread::current();
+                eprintln!(
+                    "NV_D3D9 wgpu: device lost on thread {:?} (+{:.3}s): {:?}: {}",
+                    thread.name().unwrap_or("unnamed"),
+                    started.elapsed().as_secs_f32(),
+                    reason,
+                    message
+                );
+            }
+        });
     }
     if FAIL_FOR_TESTS.load(Ordering::Relaxed) & LOST_FOR_TESTS != 0 {
         device.destroy();
@@ -13027,6 +13065,7 @@ fn open(
             (pp.width, pp.height),
             pp.interval,
             copies,
+            lost.clone(),
         )?),
         None => None,
     };

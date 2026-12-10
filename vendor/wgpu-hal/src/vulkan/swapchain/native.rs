@@ -493,7 +493,14 @@ impl Swapchain for NativeSwapchain {
                     vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
                     // We don't use VK_EXT_full_screen_exclusive
                     // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    other => Err(map_host_device_oom_and_lost_err(other).into()),
+                    other => {
+                        let thread = std::thread::current();
+                        std::eprintln!(
+                            "NV_D3D9 wgpu-hal: vkAcquireNextImageKHR failed on thread {:?}: {other:?}",
+                            thread.name().unwrap_or("unnamed"),
+                        );
+                        Err(map_host_device_oom_and_lost_err(other).into())
+                    }
                 };
             }
         };
