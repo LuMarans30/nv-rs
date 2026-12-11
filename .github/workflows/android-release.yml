@@ -3,6 +3,10 @@ name: Android APK release
 on:
   push:
     tags: ['android-preview-*']
+  # A run on a branch builds and caches what a tag's build then restores (the Rust `play`
+  # profile, whose artifacts GitHub's cache only shares from the default branch): dispatch it on
+  # the default branch once before tagging. Nothing is published (see `publish`'s condition).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -102,7 +106,7 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.repository == 'LuMarans30/nv-rs'
+    if: github.repository == 'LuMarans30/nv-rs' && startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
