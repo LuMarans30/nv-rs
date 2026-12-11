@@ -2021,6 +2021,40 @@ fn sun_stages(vs: bool, ps: bool) -> (bool, bool) {
     (vs && !ps, ps)
 }
 
+/// Scopes that catch what wgpu says about a shader module, pipeline or lighting job it refuses:
+/// validation, running out of memory and `Internal`, which is what a driver's refusal of a
+/// pipeline is (`vulkan::map_pipeline_refusal` in the vendored wgpu-hal). Caught here, the error
+/// is the creation's own result instead of a line in the device's handler and a pipeline that is
+/// invalid at every draw. Popped by [`caught`], on the same thread.
+pub(crate) fn catch(device: &wgpu::Device) -> [wgpu::ErrorScopeGuard; 3] {
+    [
+        wgpu::ErrorFilter::Internal,
+        wgpu::ErrorFilter::OutOfMemory,
+        wgpu::ErrorFilter::Validation,
+    ]
+    .map(|filter| device.push_error_scope(filter))
+}
+
+/// The first error the scopes of [`catch`] caught (validation's before memory's before
+/// `Internal`'s), if any.
+pub(crate) fn caught(scopes: [wgpu::ErrorScopeGuard; 3]) -> Option<wgpu::Error> {
+    let mut first = None;
+    for scope in scopes.into_iter().rev() {
+        if let Some(e) = block_on(scope.pop()) {
+            first.get_or_insert(e);
+        }
+    }
+    first
+}
+
+/// What wgpu said (its causes are in the text) on one line, for the log.
+pub(crate) fn said(e: &wgpu::Error) -> String {
+    e.to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(crate) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     // wgpu's native futures are ready when polled after the work they wait for (a `poll`).
     struct Noop;
@@ -8610,12 +8644,25 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
         });
         let cache = self.pipeline_cache.as_ref().map(|c| c.cache.clone());
         let span = self.span_begin(Kind::Other);
-        gpu.encode(&device, self.encoder(), &targets, cache.as_ref());
+        let made = gpu.encode(&device, self.encoder(), &targets, cache.as_ref());
         self.span_end(span);
         self.scene_light = Some(gpu);
-        for t in [&colour_tex, &depth_tex] {
-            t.batch.store(self.batch, Ordering::Relaxed);
-        }
+        let Err(why) = made else {
+            for t in [&colour_tex, &depth_tex] {
+                t.batch.store(self.batch, Ordering::Relaxed);
+            }
+            return;
+        };
+        // Made here (no lighting thread) and refused: nothing was recorded, so the step stays off
+        // for the run rather than asking the driver again every frame.
+        self.scene_light_on = false;
+        self.scene_light_said = None;
+        self.lighting_refused
+            .insert(lighting_ahead::Job::Ao(scene_light::Need::Base));
+        self.warn(format!(
+            "new lighting: {} could not be made ({why}): the ambient occlusion is off for this run",
+            lighting_ahead::Job::Ao(scene_light::Need::Base).what(),
+        ));
     }
 
     /// The new lighting's parts this device has on now ([`scene_light::Parts`]): the sun shadows
@@ -8642,10 +8689,24 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
     /// off, a part draws nothing and everything it made is kept for the rest of the run. Said in
     /// the log and, on the game's window, shown for a few seconds.
     pub(crate) fn switch_lighting(&mut self, words: &[u32]) {
-        let Some(parts) = scene_light::Parts::from_words(words) else {
+        let Some(mut parts) = scene_light::Parts::from_words(words) else {
             self.warn("new lighting: a switch it cannot read (skipped)");
             return;
         };
+        // Switched on by a player whose driver refused a pipeline of the occlusion's (its
+        // distances', its occlusion's or the full-resolution step's: [`refused_for_the_run`]): it
+        // stays off (said once), rather than showing a note for a part that draws nothing.
+        if parts.ambient_occlusion
+            && self
+                .lighting_refused
+                .iter()
+                .any(|j| refused_for_the_run(*j))
+        {
+            parts.ambient_occlusion = false;
+            self.warn(
+                "new lighting: the ambient occlusion stays off: the driver refused one of its pipelines",
+            );
+        }
         if parts == self.lighting_parts() {
             return;
         }
@@ -8697,6 +8758,17 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
     /// is the ambient occlusion's and already there; nothing without the thread (a device where
     /// the player cannot switch the new lighting).
     fn ask_lighting(&mut self, job: lighting_ahead::Job) {
+        // A pipeline of the occlusion's the driver refused ends its asking for the run: it is off
+        // ([`refused_for_the_run`]), so a new scene target does not ask for the full-resolution
+        // step to be refused again.
+        if matches!(job, lighting_ahead::Job::Ao(_))
+            && self
+                .lighting_refused
+                .iter()
+                .any(|j| refused_for_the_run(*j))
+        {
+            return;
+        }
         let Some(w) = &mut self.lighting_worker else {
             return;
         };
@@ -8880,11 +8952,27 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                     }
                 }
                 lighting_ahead::Made::Refused(why) => {
+                    // Pipelines the driver will not make never will be made this run: the part
+                    // stays off, and the log says so once (otherwise `Device::scene_light` asks
+                    // for them every frame, as they are still missing).
+                    let off = refused_for_the_run(job);
+                    if off {
+                        self.scene_light_on = false;
+                        self.scene_light_said = None;
+                    }
                     self.lighting_refused.insert(job);
                     if matches!(job, lighting_ahead::Job::SunMaps(_)) {
                         self.sun_waits = false;
                     }
-                    self.warn(format!("new lighting: {job:?} could not be made ({why})"));
+                    self.warn(format!(
+                        "new lighting: {} could not be made ({why}){}",
+                        job.what(),
+                        if off {
+                            ": the ambient occlusion is off for this run"
+                        } else {
+                            ""
+                        },
+                    ));
                 }
             }
         }
@@ -13898,12 +13986,12 @@ fn create_module(device: &wgpu::Device, source: String) -> Result<wgpu::ShaderMo
 /// [`create_module`]'s work.
 fn create_module_here(device: &wgpu::Device, source: String) -> Result<wgpu::ShaderModule, String> {
     crate::made_here::module();
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scopes = catch(device);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    match block_on(scope.pop()) {
+    match caught(scopes) {
         None => Ok(module),
         Some(e) => Err(e.to_string()),
     }
@@ -13964,9 +14052,9 @@ fn build_pipeline_here(
         multiview_mask: None,
         cache,
     };
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scopes = catch(device);
     let pipeline = device.create_render_pipeline(&desc);
-    match block_on(scope.pop()) {
+    match caught(scopes) {
         None => Ok(pipeline),
         Some(e) => Err(e.to_string()),
     }
@@ -14574,10 +14662,47 @@ fn render_times(query: &wgpu::QuerySet, index: u32) -> wgpu::RenderPassTimestamp
     }
 }
 
+/// Whether a `job` wgpu refused leaves its part off for the rest of the run: a pipeline the
+/// driver will not make never will be made (`Need::Half`'s textures are asks for a scene of one
+/// size, so a new size asks again). The refusal itself is said once, by the device.
+fn refused_for_the_run(job: lighting_ahead::Job) -> bool {
+    matches!(
+        job,
+        lighting_ahead::Job::Ao(scene_light::Need::Base | scene_light::Need::Apply(_))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use wgpu::TextureFormat as F;
+
+    /// A pipeline the driver will not make is asked for once, not every frame: the occlusion's
+    /// pipelines leave its part off for the run (the reporter's Mali refuses them at the device's
+    /// start), while a half-resolution texture refused for one scene size is asked for again at
+    /// another. Each job is named in the log rather than by its debug form.
+    #[test]
+    fn a_refused_pipeline_turns_its_part_off_for_the_run() {
+        use lighting_ahead::Job;
+        assert!(refused_for_the_run(Job::Ao(scene_light::Need::Base)));
+        let key = scene_light::key_of(F::Bgra8Unorm, 1);
+        assert!(refused_for_the_run(Job::Ao(scene_light::Need::Apply(key))));
+        assert!(!refused_for_the_run(Job::Ao(scene_light::Need::Half(8, 8))));
+        for job in [
+            Job::Thin,
+            Job::SunMaps(true),
+            Job::Depth(1, 2, 3, F::Depth32Float, 1),
+            Job::Overlay(F::Bgra8Unorm, 12),
+        ] {
+            assert!(!refused_for_the_run(job), "{job:?}");
+        }
+        assert_eq!(
+            Job::Ao(scene_light::Need::Base).what(),
+            "the ambient occlusion"
+        );
+        assert_eq!(Job::Thin.what(), "the sun shadows' thin casters");
+        assert_eq!(Job::SunMaps(false).what(), "the sun shadows' maps");
+    }
 
     /// Both blocks' setters (the Direct3D 9 side's and the native side's packets) share one match
     /// for a render or sampler state's change, so the native world draw warns of the states not

@@ -1,4 +1,4 @@
-// Changed for nv-rs: dynamic rendering, Vulkan pipeline libraries and custom Android driver startup; vendor/README.md.
+// Changed for nv-rs: dynamic rendering, Vulkan pipeline libraries, custom Android driver startup and a pipeline the driver refuses as the pipeline's error; vendor/README.md.
 /*!
 # Vulkan API internals.
 
@@ -1695,6 +1695,35 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
     map_host_device_oom_err(err)
 }
 
+/// A pipeline the driver refuses is the pipeline's error, not the device's (nv-rs).
+///
+/// Maps
+///
+/// - VK_ERROR_INITIALIZATION_FAILED
+/// - VK_ERROR_UNKNOWN
+/// - VK_ERROR_INVALID_SHADER_NV
+///
+/// to [`crate::PipelineError::Linkage`] for `stage`, and logs the `vk::Result`: these are what a
+/// driver returns for a pipeline it will not make (Mali's r32p1 answers
+/// VK_ERROR_INITIALIZATION_FAILED for some). Published wgpu-hal takes every result but running
+/// out of memory for [`crate::DeviceError::Unexpected`], which wgpu-core turns into a lost
+/// device: one refused pipeline then ends the whole device. Everything else is mapped as
+/// [`map_pipeline_err`] does.
+fn map_pipeline_refusal(stage: wgt::ShaderStages, err: vk::Result) -> crate::PipelineError {
+    match err {
+        vk::Result::ERROR_INITIALIZATION_FAILED
+        | vk::Result::ERROR_UNKNOWN
+        | vk::Result::ERROR_INVALID_SHADER_NV => {
+            diag_log_hal_err("pipeline refused by the driver", err);
+            crate::PipelineError::Linkage(
+                stage,
+                format!("the driver refused the pipeline: {err:?}"),
+            )
+        }
+        other => crate::PipelineError::Device(map_pipeline_err(other)),
+    }
+}
+
 fn diag_log_hal_err(kind: &str, detail: impl fmt::Debug) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     static COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -1820,3 +1849,57 @@ where
 /// - Callback must not change anything to what the instance does not support.
 pub type CreateInstanceCallback<'this> =
     dyn for<'arg, 'pnext> FnOnce(CreateInstanceCallbackArgs<'arg, 'pnext, 'this>) + 'this;
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    /// What a driver answers for a pipeline it will not make is the pipeline's error (nv-rs).
+    #[test]
+    fn a_driver_refusal_is_the_pipelines_error() {
+        let stage = wgt::ShaderStages::VERTEX_FRAGMENT;
+        for err in [
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            vk::Result::ERROR_UNKNOWN,
+            vk::Result::ERROR_INVALID_SHADER_NV,
+        ] {
+            match map_pipeline_refusal(stage, err) {
+                crate::PipelineError::Linkage(s, why) => {
+                    assert_eq!(s, stage);
+                    assert!(why.contains(&format!("{err:?}")), "{why}");
+                }
+                other => panic!("{err:?} became {other:?}, not a refusal"),
+            }
+        }
+    }
+
+    /// Memory and every other result keep the meaning they have in published wgpu-hal.
+    #[test]
+    fn memory_and_other_results_keep_their_meaning() {
+        let stage = wgt::ShaderStages::COMPUTE;
+        for err in [
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        ] {
+            assert!(
+                matches!(
+                    map_pipeline_refusal(stage, err),
+                    crate::PipelineError::Device(crate::DeviceError::OutOfMemory)
+                ),
+                "{err:?}"
+            );
+        }
+        for err in [
+            vk::Result::ERROR_DEVICE_LOST,
+            vk::Result::ERROR_SURFACE_LOST_KHR,
+        ] {
+            assert!(
+                matches!(
+                    map_pipeline_refusal(stage, err),
+                    crate::PipelineError::Device(crate::DeviceError::Unexpected)
+                ),
+                "{err:?}"
+            );
+        }
+    }
+}

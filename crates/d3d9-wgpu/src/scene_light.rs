@@ -980,28 +980,65 @@ pub(crate) enum Ahead {
     Half(u32, u32, wgpu::TextureView, wgpu::TextureView),
 }
 
-/// Makes what `need` asks for (with the driver's `cache`): on the thread that calls it.
+/// The distances' step, named in the log when a driver refuses its pipeline (`multisampled`:
+/// the one for a scene drawn with multisampled depth).
+fn distances_what(multisampled: bool) -> &'static str {
+    if multisampled {
+        "the distances' step (multisampled depth)"
+    } else {
+        "the distances' step (depth)"
+    }
+}
+
+/// The occlusion's step, named the same way.
+const OCCLUSION_WHAT: &str = "the occlusion's step";
+
+/// The full-resolution step, named the same way.
+const APPLY_WHAT: &str = "the full-resolution step";
+
+/// `what`'s pipeline from `f`, or why wgpu refused it, `what` named: each of the step's pipelines
+/// is caught on its own, so the log says which one a driver would not make (a refusal is not a
+/// lost device: `crate::device::catch`).
+fn refusable(device: &wgpu::Device, what: &str, f: impl FnOnce() -> Made) -> Result<Made, String> {
+    let scopes = crate::device::catch(device);
+    let made = f();
+    match crate::device::caught(scopes) {
+        None => Ok(made),
+        Some(e) => Err(format!("{what}: {}", crate::device::said(&e))),
+    }
+}
+
+/// Makes what `need` asks for (with the driver's `cache`): on the thread that calls it. A
+/// pipeline wgpu refuses is the error, named, and nothing of what `need` asks for is kept (the
+/// step stays off, as without the switch).
 pub(crate) fn make(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
     need: Need,
-) -> Ahead {
-    match need {
-        Need::Base => Ahead::Base(
-            Box::new([
-                depth_pipeline(device, cache, false),
-                depth_pipeline(device, cache, true),
-            ]),
-            occlusion_pipeline(device, cache),
+) -> Result<Ahead, String> {
+    Ok(match need {
+        Need::Base => {
+            let flat = refusable(device, distances_what(false), || {
+                depth_pipeline(device, cache, false)
+            })?;
+            let multisampled = refusable(device, distances_what(true), || {
+                depth_pipeline(device, cache, true)
+            })?;
+            let occlusion =
+                refusable(device, OCCLUSION_WHAT, || occlusion_pipeline(device, cache))?;
+            Ahead::Base(Box::new([flat, multisampled]), occlusion)
+        }
+        Need::Apply(key) => Ahead::Apply(
+            key,
+            refusable(device, APPLY_WHAT, || apply_pipeline(device, cache, key))?,
         ),
-        Need::Apply(key) => Ahead::Apply(key, apply_pipeline(device, cache, key)),
         Need::Half(w, h) => Ahead::Half(
             w,
             h,
             half_texture(device, w, h, Z_FORMAT),
             half_texture(device, w, h, HALF_FORMAT),
         ),
-    }
+    })
 }
 
 fn pipeline(
@@ -1201,14 +1238,15 @@ impl Gpu {
     /// Records the three steps into `encoder`: the half-resolution distances, the
     /// half-resolution occlusion, then the scene's colour multiplied by it. What it still needs
     /// ([`Gpu::needs`]) is made here first, with the driver's `cache` (a device where the player
-    /// cannot switch the step: made while the game loads, at its first frame).
+    /// cannot switch the step: made while the game loads, at its first frame). A pipeline wgpu
+    /// refuses is the error, named, and nothing is recorded: the step stays off.
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         t: &Targets<'_>,
         cache: Option<&wgpu::PipelineCache>,
-    ) {
+    ) -> Result<(), String> {
         let ms = t.samples > 1;
         let k = usize::from(ms);
         for need in self.needs(t).into_iter().flatten() {
@@ -1216,16 +1254,17 @@ impl Gpu {
                 // Only the kind this scene's depth is (the other is made if a scene has it).
                 Need::Base => {
                     if self.depth[k].is_none() {
-                        self.depth[k] = Some(depth_pipeline(device, cache, ms));
+                        self.depth[k] = Some(refusable(device, distances_what(ms), || {
+                            depth_pipeline(device, cache, ms)
+                        })?);
                     }
                     if self.occlusion.is_none() {
-                        self.occlusion = Some(occlusion_pipeline(device, cache));
+                        self.occlusion = Some(refusable(device, OCCLUSION_WHAT, || {
+                            occlusion_pipeline(device, cache)
+                        })?);
                     }
                 }
-                need => {
-                    let made = make(device, cache, need);
-                    self.take(made);
-                }
+                need => self.take(make(device, cache, need)?),
             }
         }
         let key = key_of(t.colour_format, t.samples);
@@ -1265,6 +1304,7 @@ impl Gpu {
             apply_pipeline,
             &g,
         );
+        Ok(())
     }
 }
 

@@ -1,3 +1,4 @@
+// Changed for nv-rs: a swap chain dropped while a frame still holds its semaphores is logged, not a panic; vendor/README.md.
 //! Vulkan Surface and Swapchain implementation using native Vulkan surfaces.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -396,22 +397,37 @@ impl Swapchain for NativeSwapchain {
         }
 
         // We cannot take this by value, as the function returns `self`.
+        //
+        // nv-rs: published wgpu-hal panics here when a `SurfaceTexture` still holds a semaphore
+        // (a frame acquired and not presented or discarded when the device was lost), which
+        // turns the loss into a crash of the process. The semaphore is left to the frame that
+        // holds it (the lost device cannot use it again) and the skip is logged.
         for semaphore in self.acquire_semaphores.drain(..) {
-            let arc_removed = Arc::into_inner(semaphore).expect(
-                "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture",
-            );
-            let mutex_removed = arc_removed.into_inner();
+            match Arc::into_inner(semaphore) {
+                Some(arc_removed) => {
+                    let mutex_removed = arc_removed.into_inner();
 
-            unsafe { mutex_removed.destroy(&device.shared.raw) };
+                    unsafe { mutex_removed.destroy(&device.shared.raw) };
+                }
+                None => crate::vulkan::diag_log_hal_err(
+                    "swap chain release",
+                    "an acquire semaphore is still in use by a SurfaceTexture: left to it",
+                ),
+            }
         }
 
         for semaphore in self.present_semaphores.drain(..) {
-            let arc_removed = Arc::into_inner(semaphore).expect(
-                "Trying to destroy a SwapchainPresentSemaphores that is still in use by a SurfaceTexture",
-            );
-            let mutex_removed = arc_removed.into_inner();
+            match Arc::into_inner(semaphore) {
+                Some(arc_removed) => {
+                    let mutex_removed = arc_removed.into_inner();
 
-            unsafe { mutex_removed.destroy(&device.shared.raw) };
+                    unsafe { mutex_removed.destroy(&device.shared.raw) };
+                }
+                None => crate::vulkan::diag_log_hal_err(
+                    "swap chain release",
+                    "a present semaphore set is still in use by a SurfaceTexture: left to it",
+                ),
+            }
         }
     }
 

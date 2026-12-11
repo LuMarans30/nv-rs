@@ -1,4 +1,4 @@
-// Changed for nv-rs: dynamic rendering and pipeline libraries on Vulkan 1.3 devices (dynamic_rendering.rs, pipeline_library.rs, extras.rs); vendor/README.md.
+// Changed for nv-rs: dynamic rendering and pipeline libraries on Vulkan 1.3 devices (dynamic_rendering.rs, pipeline_library.rs, extras.rs) and a pipeline the driver refuses as the pipeline's error (mod.rs); vendor/README.md.
 use alloc::{borrow::ToOwned as _, collections::BTreeMap, ffi::CString, sync::Arc, vec::Vec};
 use core::{
     ffi::CStr,
@@ -2218,7 +2218,9 @@ impl crate::Device for super::Device {
                 self.shared
                     .raw
                     .create_graphics_pipelines(pipeline_cache, &vk_infos, None)
-                    .map_err(|(_, e)| super::map_pipeline_err(e))
+                    .map_err(|(_, e)| {
+                        super::map_pipeline_refusal(wgt::ShaderStages::VERTEX_FRAGMENT, e)
+                    })
             }?
         };
 
@@ -2307,7 +2309,7 @@ impl crate::Device for super::Device {
                 self.shared
                     .raw
                     .create_compute_pipelines(pipeline_cache, &vk_infos, None)
-                    .map_err(|(_, e)| super::map_pipeline_err(e))
+                    .map_err(|(_, e)| super::map_pipeline_refusal(wgt::ShaderStages::COMPUTE, e))
             }?
         };
 
@@ -2446,7 +2448,7 @@ impl crate::Device for super::Device {
                 &create_infos,
                 None,
             )
-            .map_err(|(_, e)| super::map_pipeline_err(e))
+            .map_err(|(_, e)| super::map_pipeline_refusal(wgt::ShaderStages::RAY_GENERATION, e))
         }?;
 
         if let Some(raw_module) = compiled_ray_gen.temp_raw_module {

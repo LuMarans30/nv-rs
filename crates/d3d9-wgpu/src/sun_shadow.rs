@@ -3335,7 +3335,7 @@ impl Gpu {
         // The hitch log's counts (`d3d9_stream::hitch`): a caster pipeline made and its time, on whichever thread.
         crate::made_here::pipeline();
         let started = std::time::Instant::now();
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scopes = crate::device::catch(device);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sun shadow caster"),
             layout: Some(layout),
@@ -3384,7 +3384,7 @@ impl Gpu {
             multiview_mask: None,
             cache,
         });
-        let made = match crate::device::block_on(scope.pop()) {
+        let made = match crate::device::caught(scopes) {
             None => Ok(pipeline),
             Some(e) => Err(e.to_string()),
         };

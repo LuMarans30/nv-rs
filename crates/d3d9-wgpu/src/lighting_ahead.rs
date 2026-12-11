@@ -30,6 +30,19 @@ pub(crate) enum Job {
     Depth(u64, u32, u32, wgpu::TextureFormat, u32),
 }
 
+/// What a [`Job`] makes, for the log (`Job`'s own debug names are for the switch's keys).
+impl Job {
+    pub(crate) fn what(&self) -> &'static str {
+        match self {
+            Job::Thin => "the sun shadows' thin casters",
+            Job::Ao(_) => "the ambient occlusion",
+            Job::SunMaps(_) => "the sun shadows' maps",
+            Job::Overlay(_, _) => "the frame rate's drawing",
+            Job::Depth(..) => "a depth surface made readable",
+        }
+    }
+}
+
 /// What a [`Job`] made.
 pub(crate) enum Made {
     Thin(wgpu::RenderPipeline),
@@ -69,10 +82,15 @@ fn make(
         Job::Depth(_, _, _, _, _) => "Depth",
     };
     eprintln!("NV_D3D9 wgpu: nv-wgpu-lighting: starting {kind}");
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // Everything wgpu says about the job is caught here, a driver's refusal of a pipeline too
+    // (`crate::device::catch`): the job is refused, said once by the device, and the device goes on.
+    let scopes = crate::device::catch(device);
     let made = match job {
         Job::Thin => Made::Thin(sun_shadow::thin_pipeline(device, cache)),
-        Job::Ao(need) => Made::Ao(scene_light::make(device, cache, need)),
+        Job::Ao(need) => match scene_light::make(device, cache, need) {
+            Ok(ahead) => Made::Ao(ahead),
+            Err(why) => Made::Refused(why),
+        },
         Job::SunMaps(characters) => {
             let started = std::time::Instant::now();
             let gpu = sun_shadow::Gpu::new(device, characters);
@@ -108,9 +126,11 @@ fn make(
             Made::Depth(texture, view)
         }
     };
-    let result = match crate::device::block_on(scope.pop()) {
-        None => made,
-        Some(e) => Made::Refused(e.to_string()),
+    // A refusal of the job's own (`Made::Refused` above) is kept; what the scopes caught otherwise
+    // refuses it.
+    let result = match (made, crate::device::caught(scopes)) {
+        (made @ Made::Refused(_), _) | (made, None) => made,
+        (_, Some(e)) => Made::Refused(crate::device::said(&e)),
     };
     eprintln!("NV_D3D9 wgpu: nv-wgpu-lighting: finished {kind}");
     result
