@@ -696,16 +696,24 @@ mod tests {
         }
     }
 
+    /// The launcher's golden payload, kept as hex text (`crates/engine-platform/tests/fixtures/
+    /// snapshot-v1.hex`, `xxd -p` of the bytes: the repository holds no binary files).
+    /// `android/tests/SnapshotTest.java` asserts its encoder writes these bytes.
+    fn fixture_bytes() -> Vec<u8> {
+        let hex = include_str!("../tests/fixtures/snapshot-v1.hex");
+        let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+        digits
+            .chunks(2)
+            .map(|d| u8::from_str_radix(std::str::from_utf8(d).unwrap(), 16).unwrap())
+            .collect()
+    }
+
     #[test]
     fn the_launchers_fixture_decodes() {
         // `android/tests/SnapshotTest.java` encodes these rows with `SnapshotCodec.encode`: one
-        // checked-in file ties the launcher's writer to this decoder, so a change to either that
-        // the other does not follow fails here (and in that test).
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/snapshot-v1.bin"
-        ));
-        let entries = decode_snapshot(bytes).unwrap();
+        // checked-in text file ties the launcher's writer to this decoder, so a change to either
+        // that the other does not follow fails here (and in that test).
+        let entries = decode_snapshot(&fixture_bytes()).unwrap();
         assert_eq!(entries.len(), 5);
         assert!(!entries[0].directory);
         assert_eq!(entries[0].rel_path, "FalloutNV.exe");
