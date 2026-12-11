@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,8 +20,11 @@ import java.util.Set;
  * reads), the folder walk ({@link SnapshotWalk}) and what a Play publishes ({@link GameVfs}).
  */
 public final class SnapshotTest {
-    /** The golden payload: `crates/engine-platform/tests/fixtures/snapshot-v1.bin`. */
-    private static final String FIXTURE = "crates/engine-platform/tests/fixtures/snapshot-v1.bin";
+    /**
+     * The golden payload, as hex text: {@code crates/engine-platform/tests/fixtures/snapshot-v1.hex}
+     * ({@code xxd -p} of the bytes; the repository holds no binary files).
+     */
+    private static final String FIXTURE = "crates/engine-platform/tests/fixtures/snapshot-v1.hex";
     private static final String EXE_ID = "primary:nv/FalloutNV.exe";
     private static final String DATA_ID = "primary:nv/Data";
     private static final String ESM_ID = "primary:nv/Data/FalloutNV.esm";
@@ -52,14 +56,20 @@ public final class SnapshotTest {
                 new SnapshotCodec.SnapshotRow(true, 0, 0, "Data/Textures", TEXTURES_ID));
     }
 
+    /** The golden payload's bytes, from the hex text. */
+    private static byte[] fixturePayload() throws IOException {
+        String hex = Files.readString(Path.of(FIXTURE)).replaceAll("\\s+", "");
+        return HexFormat.of().parseHex(hex);
+    }
+
     private static void encodedBytesAreTheCommittedFixture() throws IOException {
-        byte[] expected = Files.readAllBytes(Path.of(FIXTURE));
+        byte[] expected = fixturePayload();
         check(Arrays.equals(SnapshotCodec.encode(fixtureRows()), expected),
                 "The encoder writes the bytes the committed fixture holds, and game_io decodes those");
     }
 
     private static void docIdsNameTheFilesAndNotTheFolders() throws IOException {
-        byte[] payload = Files.readAllBytes(Path.of(FIXTURE));
+        byte[] payload = fixturePayload();
         check(SnapshotCodec.docIds(payload).equals(
                         new HashSet<>(Arrays.asList(EXE_ID, ESM_ID, ESP_ID))),
                 "Only files are openable, so a folder's document ID is not named");
