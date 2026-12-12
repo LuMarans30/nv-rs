@@ -40,6 +40,7 @@
 //! `FCOMP` and flag tests compare it.
 
 use super::{actor_frame, mobile_object, movement, FAMILY};
+use crate::magic::{self, magic_target};
 use crate::process;
 use crate::{
     ai_queries, crt, dispatch, extra_data, facegen, forms, game_update, havok, multibound, pathing,
@@ -462,7 +463,11 @@ fn scaled_bounds_height(e: &mut Engine, actor: u32) -> u32 {
             x87_m32(e.mem.u32(lower.wrapping_add(8))),
         )
     });
-    let scale = e.call(0x0056_7400, &args![actor]).f64();
+    let scale = f64::from(typed_call!(
+        crate::cell_refs::FAMILY,
+        0x0056_7400,
+        crate::cell_refs::refr_ownership::scale(e, actor)
+    ));
     x87_store32(x87_mul(scale, difference))
 }
 
@@ -1036,7 +1041,12 @@ pub fn update_magic(e: &mut Engine, this: Ptr, use_game_time: bool, use_fixed_st
         if e.mem.u32(actor.wrapping_add(0x8c)) != 0 {
             e.call(0x0081_8b10, &args![caster, step]);
         }
-        e.call(0x0082_3c40, &args![actor.wrapping_add(MAGIC_TARGET), step]);
+        let target = Ptr::new(actor.wrapping_add(MAGIC_TARGET));
+        typed_call!(
+            magic::FAMILY,
+            0x0082_3c40,
+            magic_target::update_target(e, target, f32::from_bits(step))
+        );
         if e.vcall(actor, 0x22c, &args![0u32]).u8() == 0 {
             if e.vcall(actor, 0x360, &[]).u8() != 0 {
                 let amount = f32::from_bits(step);

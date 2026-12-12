@@ -19,6 +19,11 @@ use engine as _;
 use engine_core::prelude::*;
 use engine_core::typed::diff::{Diff, Input};
 use engine_typed::ai::{process_lists, AI};
+use engine_typed::cell_refs::CELL_REFS;
+
+/// The scene family's functions these tests reach through `typed_call!`: their own tests run them,
+/// so here they go by address.
+const NATIVES_BY_ADDRESS: &[u32] = &[0x0046_ffb0, 0x0047_02f0, 0x0047_0470];
 
 const VT_FN: u32 = 0x00ff_4000;
 const VT_SLOTS: u32 = 0x800;
@@ -424,11 +429,12 @@ fn stand_ins(e: &mut Engine) {
         ret(e.mem.u32(a[0] + 0xf8))
     });
     e.register(0x008b_c790, logged::<0x3b>);
-    // The excess dead: the death test, `IsDead`, the actor's list, the fade, the stack list's
+    // The excess dead: the death test, `IsDead`, the actor's list (its extra data list's,
+    // `0041dca0`, which the cell references' `0056ac90` asks), the fade, the stack list's
     // destructor.
     e.register(0x0057_7de0, logged::<0x3c>);
     e.register(0x0057_22c0, logged::<0x3d>);
-    e.register(0x0056_ac90, logged::<0x3e>);
+    e.register(ENABLE_CHILDREN, logged::<0x3e>);
     e.register(0x008f_eb60, logged::<0x3f>);
     e.register(0x0046_ffb0, logged::<0x06>);
     // The imports the locks ask: `GetCurrentThreadId`, `InterlockedCompareExchange`,
@@ -709,7 +715,7 @@ fn seed_passes(e: &mut Engine, seed: u32, actors: &[u32]) {
     for tag in [0x3c, 0x3d] {
         e.mem.set_u32(ANSWERS + 4 * tag, r.pick(&[0, 0, 0, 1]));
     }
-    // The actor's list (`0056ac90`): none, or a list that is empty or holds a word.
+    // The actor's list (`0041dca0`): none, or a list that is empty or holds a word.
     let list = e.mem.alloc(8);
     e.mem.set_u32(ANSWERS + 4 * 0x3e, r.pick(&[0, 0, 0, list]));
     e.mem.set_u32(list, r.pick(&[0, 0x0bad_0000]));
@@ -748,6 +754,10 @@ const IS_NOT_ACTOR: u32 = 0x0047_c850;
 const DEAD_TIME: u32 = 0x008d_8f90;
 const SLOT_610_BODY: u32 = 0x008d_9610;
 
+/// The extra data list's enable state children (the extra data family's), which the actor's list
+/// (`0056ac90`) asks.
+const ENABLE_CHILDREN: u32 = 0x0041_dca0;
+
 /// The common part of every test here.
 trait Common {
     fn common(self) -> Diff;
@@ -757,8 +767,11 @@ impl Common for Diff {
     fn common(self) -> Diff {
         self.family(&AI)
             .family(&leaf::LEAVES)
+            .family(&CELL_REFS)
+            .goes_by_address(&[ENABLE_CHILDREN])
             .goes_by_address(&[
                 0x0070_50d0,
+                0x0082_3c40,
                 0x0096_d490,
                 0x005d_e0f0,
                 0x005b_e5c0,
@@ -826,6 +839,7 @@ fn process_lists_update_high() {
         process_lists::update_high(Ptr<_>, f32, u32)
     ))
     .level_0(&SEEDS, 256)
+    .goes_by_address(NATIVES_BY_ADDRESS)
     .run()
     .assert_same();
     Diff::new(entry!(
@@ -833,6 +847,7 @@ fn process_lists_update_high() {
         process_lists::update_high(Ptr<_>, f32, u32)
     ))
     .level_0(&SEEDS[..16], 48)
+    .goes_by_address(NATIVES_BY_ADDRESS)
     .run()
     .assert_same();
 }
@@ -1021,6 +1036,7 @@ fn process_lists_check_player_followers() {
             give_player_followers(e, lists);
             vec![]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -1293,6 +1309,7 @@ fn process_lists_remove_excess_dead() {
         }
         vec![lists, case.word(1)]
     })
+    .goes_by_address(NATIVES_BY_ADDRESS)
     .run()
     .assert_same();
     // At the minimum: every level-0 character collected (five or six, or five times that in the
@@ -1326,12 +1343,15 @@ fn process_lists_remove_excess_dead() {
         }
         vec![lists, 0x3c88_8889]
     })
+    .goes_by_address(NATIVES_BY_ADDRESS)
     .run()
     .assert_same();
 }
 
-/// The callees the excess dead's typed code does in place (its Diffs ignore them).
+/// The callees the excess dead's typed code does in place (its Diffs ignore them), with the
+/// reference's extra data list (`005d43c0`) of the actor's list.
 const EXCESS_DEAD_IN_PLACE: &[u32] = &[
+    0x005d_43c0,
     0x0043_d4d0,
     0x0052_5420,
     0x004f_8960,

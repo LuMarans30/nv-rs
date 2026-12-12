@@ -15,11 +15,17 @@
 use engine as _;
 use engine_core::extend::controls_alt;
 use engine_core::prelude::*;
+use engine_core::real_threads::registered_behind_lock;
 use engine_core::typed::diff::{Diff, Input};
 use engine_typed::game_update::{
     self, aim, cell_frame, cells, changes, controls, frame, image_space, player, player_steps,
     readers, script_blocks, scripts,
 };
+use engine_typed::magic;
+
+/// The forms and scene families' functions these tests reach through `typed_call!`: their own tests
+/// run them, so here they go by address.
+const NATIVES_BY_ADDRESS: &[u32] = &[0x0045_6610, 0x0046_1130, 0x0046_ffb0];
 
 /// Knobs and the stand-ins' hashes.
 const CONFIG: u32 = 0x0300_0000;
@@ -1250,11 +1256,11 @@ fn game_update_quadrant_marking() {
 #[test]
 fn game_update_registrations() {
     let funcs = (game_update::GAME_UPDATE.funcs)();
-    assert_eq!(funcs.len(), 226);
+    assert_eq!(funcs.len(), 267);
     let mut addrs: Vec<u32> = funcs.iter().map(|(a, _)| *a).collect();
     addrs.sort_unstable();
     addrs.dedup();
-    assert_eq!(addrs.len(), 226);
+    assert_eq!(addrs.len(), 267);
     // The script pass (`00455490`) is in `overridable.tsv` (a script or frame function may replace
     // it): every caller goes by address and no family registers it.
     assert!(!addrs.contains(&0x0045_5490));
@@ -1396,6 +1402,13 @@ const STEP_IN_PLACE: &[u32] = &[
     0x005f_36f0,
     0x0043_d4d0,
 ];
+
+/// The cell references family's world space getter (`0054ddd0`), which the player's update, its
+/// last good position and border check and the cell's 3D update ask: its translation runs on the
+/// cells' interior bit and world space (+0xc0). Naming that family would forbid the shared worlds'
+/// doubles at its other members (`008d0360`, `0055d310`, `00a59d30`, `00b5d9f0`); its own tests run
+/// the getter.
+const CELL_WORLD_SPACE: &[u32] = &[0x0054_ddd0];
 
 /// The other families' functions the steps call: by address here.
 const STEP_OTHER: &[u32] = &[
@@ -1576,10 +1589,6 @@ fn step_world(e: &mut Engine) {
     e.register(0x009c_8cc0, |e, a| {
         fold(e, HASH, 0x8cc0, &[a[0]]);
         ret_f(f64::from(e.mem.f32(KNOB_VATS)))
-    });
-    e.register(0x0054_ddd0, |e, a| {
-        fold(e, HASH, 0xddd0, &[a[0]]);
-        ret(0x0350_0000)
     });
     e.register(0x0046_1bc0, |e, a| {
         fold(e, HASH, 0x1bc0, &[a[0], a[1], a[2], a[3], a[4]]);
@@ -1837,6 +1846,7 @@ impl Steps for Diff {
     fn steps(self) -> Diff {
         self.family(&game_update::GAME_UPDATE)
             .goes_by_address(STEP_OTHER)
+            .goes_by_address(CELL_WORLD_SPACE)
             .ignore_calls(STEP_IN_PLACE)
     }
 
@@ -2594,8 +2604,10 @@ fn player_scene(e: &mut Engine, knobs: u32, place: u32, found: u32, vats: u32) -
     e.mem.set_f32(player + 0x34, y);
     e.mem.set_f32(player + 0x38, 55.0);
     if place != 0 {
-        let cell = e.mem.alloc(0x80);
+        let cell = e.mem.alloc(0xc4);
         e.mem.set_u8(cell + 0x24, u8::from(place == 1) | 0x10);
+        // The world space (`0054ddd0` answers it for an exterior cell).
+        e.mem.set_u32(cell + 0xc0, 0x0350_0000);
         let data = e.mem.alloc(8);
         e.mem.set_u32(data, 2);
         e.mem.set_u32(data + 4, (-3i32) as u32);
@@ -2991,6 +3003,10 @@ const PW_IN_PLACE: &[u32] = &[
 /// The other families' functions the batch's typed calls reach: by address here, standing in (the
 /// leaf family's point and bound and the C runtime's `_ftol2_sse` run their translations).
 const PW_OTHER: &[u32] = &[
+    // The reference's scale, the cell references'.
+    0x0056_7400,
+    // Whether an effect on the player harms its health.
+    0x0082_2e00,
     // The player's steps' (batch 4).
     0x0093_06d0,
     0x008b_70d0,
@@ -3282,7 +3298,7 @@ fn player_world(e: &mut Engine, seed: u32) -> u32 {
         e,
         0x0040_1030 Z, 0x0090_5330 Z, 0x004b_5a20 N, 0x0081_0660 N, 0x0096_2950 B, 0x0045_0f90 Z,
         0x00c6_a0b0 Z, 0x00c6_a350 Z, 0x00c6_a270 Z, 0x004f_7030 Z, 0x004f_8360 R, 0x0057_5d70 N,
-        0x0058_6260 B, 0x0054_ddd0 N, 0x005a_4320 B, 0x0098_69a0 Z, 0x0099_31c0 C, 0x0050_4e60 I,
+        0x0058_6260 B, 0x005a_4320 B, 0x0098_69a0 Z, 0x0099_31c0 C, 0x0050_4e60 I,
         0x0048_cee0 B, 0x0045_6610 B, 0x0095_26b0 R, 0x008a_0c20 F, 0x0094_c3d0 F, 0x009c_8cc0 F,
         0x009c_8d60 F, 0x0049_1180 Z, 0x005f_2630 B, 0x0089_7910 C, 0x0049_39d0 Z, 0x0057_9670 R,
         0x008b_cdf0 B, 0x0088_8970 Z, 0x0056_7400 F, 0x0049_4390 Z, 0x0057_5b70 Z, 0x0062_c430 Z,
@@ -3370,6 +3386,9 @@ fn player_world(e: &mut Engine, seed: u32) -> u32 {
     // Its cell: interior or not, two references on its list (a door of type 0x3a and another).
     e.mem.set_u32(p + 0x40, PW_CELL);
     e.mem.set_u8(PW_CELL + 0x24, (r(0x320) & 1) as u8);
+    // An exterior cell's world space (`0054ddd0`): the universal object or none.
+    e.mem
+        .set_u32(PW_CELL + 0xc0, if r(0x321) & 1 != 0 { UNI } else { 0 });
     let (first, second) = (PW_REFS, PW_REFS + 0x100);
     e.mem.set_u32(PW_CELL + 0xac, first);
     e.mem.set_u32(PW_CELL + 0xb0, PW_REFS + 0x200);
@@ -3601,6 +3620,7 @@ fn game_update_player_update() {
             let p = player_world(e, case.word(0));
             vec![p, case.word(1)]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -3614,6 +3634,7 @@ fn game_update_auto_aim() {
             let p = player_world(e, case.word(0));
             vec![p]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -3877,6 +3898,7 @@ fn game_update_auto_aim_candidates() {
             let p = aim_world(e, case.word(0), case.word(1));
             vec![p]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -3899,6 +3921,7 @@ fn game_update_player_update_aims() {
             let p = aim_world(e, case.word(0), case.word(1));
             vec![p, 0x3d88_8889]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -4119,6 +4142,7 @@ fn game_update_player_update_activation() {
             let p = activation_world(e, case.word(0), case.word(1), case.word(2));
             vec![p, 0x3d88_8889]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -4150,6 +4174,111 @@ fn game_update_player_update_activation_reaches_its_state_test() {
             blocked.iter().all(|n| *n == 0),
             "under control {controlled}: state 8 reaches the activation ({blocked:?})"
         );
+    }
+}
+
+/// The wait world's words: the player's one active effect (its item and setting), and the vtable of its
+/// magic target.
+const PW_EFFECT_LIST: u32 = PW + 0x28;
+const PW_EFFECT: u32 = PW + 0x1400;
+const PW_EFFECT_ITEM: u32 = PW_EFFECT + 0x80;
+const PW_EFFECT_SETTING: u32 = PW_EFFECT + 0x100;
+const PW_TARGET_VT: u32 = PW_EFFECT + 0x200;
+const PW_TARGET_LIST_FN: u32 = PW_SLOT_FN + 0xf04;
+/// The text of the message that magic keeps the player from waiting, and whether it was shown.
+const PW_MAGIC_TEXT: u32 = 0x7e47_0001;
+const PW_MAGIC_SHOWN: u32 = PW + 0x30;
+/// An effect archetype's row, whose flag 2 says that it has an actor value.
+const PW_ARCHETYPE_ROW: u32 = 0x0118_3328;
+
+/// The wait world: [`activation_world`] for `seed` with the wait control (0xf) just pressed in place of
+/// activate, nothing that keeps the player from waiting, and one effect on the player's health, whose
+/// setting has `flags`. The magic family's functions are the game's. Answers the player.
+fn wait_world(e: &mut Engine, seed: u32, flags: u32) -> u32 {
+    let magic: Vec<_> = (magic::MAGIC.funcs)()
+        .iter()
+        .filter_map(|&(at, _)| Some((at, registered_behind_lock(e, at)?)))
+        .collect();
+    let p = activation_world(e, seed, 0, 0);
+    for (at, function) in magic {
+        e.register(at, function);
+    }
+    pw_standins!(
+        e, 0x0095_3c80 Z, 0x0088_5520 Z, 0x0097_64a0 Z, 0x005c_0880 Z, 0x0054_44c0 Z,
+        0x0094_4360 One, 0x0050_98e0 Z,
+    );
+    pw_slots!(e, 0x448 Z);
+    // The process's slot 0x764 answers 0.0.
+    e.register(PW_SLOT_FN + 0x764, |_, _| Ret::default());
+    let c = PW_CONTROLS;
+    e.mem.set_u8(c + 0x1b94 + 5, 0xff);
+    e.mem.set_u8(c + 0x1b94 + 0xf, 0x12);
+    e.mem.set_u8(c + 0x1b94 + 0x1c + 0xf, 0xff);
+    e.map(0x0118_3000, 0x1000);
+    e.mem.set_u32(PW_ARCHETYPE_ROW, 2);
+    e.mem.set_u32(p + 0x94, PW_TARGET_VT);
+    e.mem.set_u32(PW_TARGET_VT + 8, PW_TARGET_LIST_FN);
+    e.register(PW_TARGET_LIST_FN, |_, _| Ret {
+        eax: PW_EFFECT_LIST,
+        ..Ret::default()
+    });
+    e.mem.set_u32(PW_EFFECT_LIST, PW_EFFECT);
+    e.mem.set_u32(PW_EFFECT + 0xc, PW_EFFECT_ITEM);
+    e.mem.set_u32(PW_EFFECT_ITEM + 0x10, 0x10);
+    e.mem.set_u32(PW_EFFECT_ITEM + 0x14, PW_EFFECT_SETTING);
+    e.mem.set_u32(PW_EFFECT_SETTING + 0x58, flags);
+    e.mem.set_u32(0x011d_47d4 + 4, PW_MAGIC_TEXT);
+    e.register(0x0070_52f0, |e, a| {
+        if a[0] == PW_MAGIC_TEXT {
+            e.mem.set_u32(PW_MAGIC_SHOWN, 1);
+        }
+        pw_answer(e, a, 0x0070_52f0, K::Z)
+    });
+    p
+}
+
+/// An effect setting's flag that the effect harms.
+const PW_DETRIMENTAL: u32 = 4;
+
+/// The wait control with an effect on the player's health that harms it or not, with the magic family on.
+#[test]
+fn game_update_player_update_waits() {
+    Diff::new(entry!(0x0093_e860, player::update(u32, f32)))
+        .players()
+        .family(&magic::MAGIC)
+        // The getters of the list and the effect: their families' own tests run them.
+        .goes_by_address(&[
+            0x0082_56d0,
+            0x0068_15c0,
+            0x007d_f1d0,
+            0x0084_e3a0,
+            0x0072_6070,
+        ])
+        .inputs(&[
+            Input::Of(PW_ACTIVATION_SEEDS),
+            Input::Of(&[PW_DETRIMENTAL, 0]),
+        ])
+        .setup(|e, case| {
+            let p = wait_world(e, case.word(0), case.word(1));
+            vec![p, 0x3d88_8889]
+        })
+        .goes_by_address(NATIVES_BY_ADDRESS)
+        .run()
+        .assert_same();
+}
+
+/// The wait world reaches the search for such an effect, on the translation: with one the player is told
+/// that magic keeps it from waiting, without one the sleep menu (`007054f0`) opens.
+#[test]
+fn game_update_player_update_waits_reaches_both_answers() {
+    for &seed in PW_ACTIVATION_SEEDS {
+        for (flags, answers) in [(PW_DETRIMENTAL, (true, false)), (0, (false, true))] {
+            let mut e = Engine::new_untyped_for_test();
+            let p = wait_world(&mut e, seed, flags);
+            e.call(0x0093_e860, &[p, 0x3d88_8889]);
+            let got = (e.mem.u32(PW_MAGIC_SHOWN) != 0, pw_seen(&e, 0x0070_54f0));
+            assert_eq!(got, answers, "seed {seed}, the setting's flags {flags}");
+        }
     }
 }
 
@@ -4277,6 +4406,7 @@ fn game_update_player_update_extenders() {
             let p = pressed_world(e, case.word(0), case.word(1));
             vec![p, 0x3d88_8889]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -4306,6 +4436,7 @@ fn game_update_player_update_asks_the_jg_pre_update_seam() {
             e.on_site_for_test(0x0094_3748, jg_pre_update_seam);
             vec![p, 0x3d88_8889]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
     for on in [false, true] {
@@ -4388,6 +4519,7 @@ fn game_update_player_update_through_its_slot() {
             e.mem.set_u8(PW_CELL + 0x24, 1);
             vec![e.mem.alloc(0x40)]
         })
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -5195,6 +5327,7 @@ impl StepsPass for Diff {
         self.family(&game_update::GAME_UPDATE)
             .goes_by_address(PW_OTHER)
             .goes_by_address(&[0x0044_ddc0])
+            .goes_by_address(CELL_WORLD_SPACE)
             .ignore_calls(&in_place)
     }
 }
@@ -5376,6 +5509,7 @@ fn game_update_steps_views() {
     .player_steps()
     .inputs(&[Input::Of(PW_SEEDS)])
     .setup(|e, case| vec![steps_world(e, case.word(0))])
+    .goes_by_address(NATIVES_BY_ADDRESS)
     .run()
     .assert_same();
     Diff::new(entry!(
@@ -5385,18 +5519,21 @@ fn game_update_steps_views() {
     .player_steps()
     .inputs(&[Input::Of(PW_SEEDS)])
     .setup(|e, case| vec![steps_world(e, case.word(0))])
+    .goes_by_address(NATIVES_BY_ADDRESS)
     .run()
     .assert_same();
     Diff::new(entry!(0x0095_0110, player_steps::set_first_person(u32, u8) -> bool))
         .player_steps()
         .inputs(&[Input::Of(PW_SEEDS), Input::Of(&[0, 1])])
         .setup(|e, case| vec![steps_world(e, case.word(0)), case.word(1)])
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
     Diff::new(entry!(0x0095_0930, player_steps::update_animations(u32)))
         .player_steps()
         .inputs(&[Input::Of(PW_SEEDS)])
         .setup(|e, case| vec![steps_world(e, case.word(0))])
+        .goes_by_address(NATIVES_BY_ADDRESS)
         .run()
         .assert_same();
 }
@@ -6562,8 +6699,9 @@ const CF_R_LAST: u32 = 0x7c;
 /// The one-instruction readers and the getters the typed code does in place that the translations
 /// call: the cell's state (`00450fd0`), the frame timer's seconds (`0084d030`), a light's packed
 /// colour (`005e3fc0`), a form's texture (`0059bb30`), the sky's float (`00644950`), the player's
-/// emittance source (`005454d0`), with the family's list.
+/// emittance source (`005454d0`), the frustum test's word (`00552380`), with the family's list.
 const CF_IN_PLACE: &[u32] = &[
+    0x0055_2380,
     0x0045_0fd0,
     0x0084_d030,
     0x005e_3fc0,
@@ -6584,6 +6722,7 @@ const CF_IN_PLACE: &[u32] = &[
 /// The other families' functions the cell update, the animation step and the change flags reach:
 /// by address here, standing in.
 const CF_OTHER: &[u32] = &[
+    0x0056_59f0,
     0x0045_37b0,
     0x0080_41a0,
     0x008c_7aa0,
@@ -6591,6 +6730,7 @@ const CF_OTHER: &[u32] = &[
     0x0049_5d00,
     0x004f_05a0,
     0x0063_3c90,
+    0x006c_61b0,
     0x00b5_d9f0,
     0x0040_f6e0,
     0x0040_fba0,
@@ -7194,6 +7334,7 @@ fn cf_standins(e: &mut Engine) {
 fn cf_common(diff: Diff) -> Diff {
     diff.common()
         .goes_by_address(CF_OTHER)
+        .goes_by_address(CELL_WORLD_SPACE)
         .ignore_calls(CF_IN_PLACE)
 }
 
