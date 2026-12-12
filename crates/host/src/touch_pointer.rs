@@ -1,7 +1,45 @@
-//! In menus, a touch outside the virtual pad selects the pointer until the player uses a pad.
+//! Physical keyboard/mouse activity selects those controls until a new pad action.
+//! A tap outside the virtual pad selects the pointer in menus only.
 //! The game otherwise hides its cursor when a pad is present (`InterfaceManager::Idle`, `0070c4a0`).
 
 use engine::prelude::*;
+use engine_platform::d3d9real;
+
+/// Let the original poll keep reading both devices, including the previous pad state.
+/// Only change which controls the game uses, never the XInput connection or INI setting.
+fn poll_controls(e: &mut Engine, this: Ptr) {
+    engine::units::bsdevices::xcontrols::poll_with_pad_selection(e, this, pad_selected);
+}
+
+// Android already saw the edges in the window event queue, including their order
+// relative to touch. Desktop instead compares the game's two XInput snapshots.
+#[cfg(target_os = "android")]
+fn pad_selected(_: &Engine, _: u32, _: u32) -> bool {
+    !d3d9real::keyboard_mouse_active()
+}
+
+#[cfg(not(target_os = "android"))]
+fn pad_selected(e: &Engine, last: u32, current: u32) -> bool {
+    if !d3d9real::keyboard_mouse_active() {
+        return true;
+    }
+    if !pad_action(e, last, current) {
+        return false;
+    }
+    d3d9real::polled_pad_activity();
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+fn pad_action(e: &Engine, last: u32, current: u32) -> bool {
+    use engine_platform::xinput::PadState;
+    let read = |addr| {
+        let mut bytes = [0; 16];
+        e.mem.read(addr, &mut bytes);
+        PadState::from_bytes(&bytes)
+    };
+    read(current).action_started(read(last))
+}
 
 /// The manager's singleton (`MANAGER_SINGLETON`) and its `cMenuMode` word (`+0xc`): 1 in the game,
 /// another value while a menu is open.
@@ -32,18 +70,20 @@ fn menu_open(e: &Engine) -> bool {
 
 /// [`pad_in_use_for_menus`] with the window layer's menu input mode.
 fn platform_swap_with_touch(e: &mut Engine) -> bool {
-    pad_in_use_for_menus(e, engine_platform::d3d9real::touch_pointer_active())
+    !d3d9real::keyboard_mouse_active() && pad_in_use_for_menus(e, d3d9real::touch_pointer_active())
 }
 
 pub const FIX: crate::fixes::Fix = crate::fixes::Fix {
-    name: "touch pointer in the menus",
+    name: "automatic input switching",
     env: "NV_TOUCH_POINTER",
-    addresses: &[0x004b_71d0],
-    summary: "touch selects the menu pointer until the player uses a controller",
+    addresses: &[0x004b_71d0, 0x00a2_3010],
+    summary: "keyboard and mouse switch with controller input; touch selects the menu pointer",
     install,
 };
 
 fn install(e: &mut Engine) {
+    let (at, f) = engine::entry!(0x00a2_3010, poll_controls(Ptr));
+    e.register(at, f);
     let (at, f) = engine::entry!(0x004b_71d0, platform_swap_with_touch() -> bool);
     e.register(at, f);
 }
@@ -51,6 +91,40 @@ fn install(e: &mut Engine) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn poll_distinguishes_new_pad_input_from_noise_holds_and_release() {
+        use engine_platform::xinput::PadState;
+        let mut e = Engine::new();
+        e.map(0x011f_3000, 0x1000);
+        let mut pad = PadState {
+            packet: 1,
+            thumb_lx: 400,
+            ..Default::default()
+        };
+        let controls = e.mem.alloc(0x2000);
+        e.mem.write(controls, &[0; 0x2000]);
+        let mut poll = |pad: PadState| {
+            e.register_double(0x009f_996e, move |e, args| {
+                e.mem.write(args[1], &pad.to_bytes());
+                Ret::default()
+            });
+            // Start each poll in mouse mode, even after a button was pressed.
+            engine::units::bsdevices::xcontrols::poll_with_pad_selection(
+                &mut e,
+                Ptr::new(controls),
+                pad_action,
+            );
+            e.mem.u8(0x011f_35c8) != 0
+        };
+        assert!(!poll(pad));
+        pad.buttons = 1;
+        assert!(poll(pad));
+        assert!(!poll(pad));
+        pad.buttons = 0;
+        assert!(!poll(pad));
+    }
 
     /// The pointer changes the menu's mode without disabling the pad during gameplay.
     #[test]
