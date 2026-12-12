@@ -371,7 +371,15 @@ pub(crate) struct Overlay {
     /// The notes, made ahead ([`Overlay::prepare_notes`]).
     notes: Option<Notes>,
     #[cfg(target_os = "android")]
-    touch: Option<((u32, u32), wgpu::BindGroup)>,
+    touch: Option<TouchOverlay>,
+}
+
+#[cfg(target_os = "android")]
+struct TouchOverlay {
+    group: wgpu::BindGroup,
+    buffer: wgpu::Buffer,
+    last: Option<((u32, u32), bool, crate::touch_pad::Feedback)>,
+    count: u32,
 }
 
 /// How long a note shows after it is given ([`Overlay::draw_note`]: the new lighting's switch).
@@ -559,34 +567,19 @@ impl Overlay {
         size: (u32, u32),
     ) {
         use crate::touch_pad;
-        if self.touch.as_ref().is_none_or(|(old, _)| *old != size) {
-            use wgpu::util::DeviceExt;
-            let (w, h, px) = touch_pad::image(size);
+        let touch = self.touch.get_or_insert_with(|| {
+            let (w, h, px) = touch_pad::image();
             let view = crate::loading::texture(device, queue, (w, h, &px));
-            // Draw only the control bounds, not two full-panel translucent quads every frame.
-            let (tw, th) = (w as f32, h as f32 / 2.0);
-            let controls = touch_pad::layout(tw, th);
-            let mut quads = Vec::with_capacity(2 * touch_pad::COUNT * QUAD_BYTES);
-            for (v, colour) in [(0.0, [0.02, 0.04, 0.02, 1.0]), (0.5, [0.85, 1.0, 0.8, 1.0])] {
-                for c in controls {
-                    let r = c.radius + 1.0;
-                    let (x, y, d) = (c.x - r, c.y - r, 2.0 * r);
-                    let rect = [
-                        2.0 * x / tw - 1.0,
-                        1.0 - 2.0 * (y + d) / th,
-                        2.0 * d / tw,
-                        2.0 * d / th,
-                    ];
-                    let uv = [x / tw, v + 0.5 * y / th, d / tw, 0.5 * d / th];
-                    for f in rect.into_iter().chain(uv).chain(colour) {
-                        quads.extend(f.to_le_bytes());
-                    }
-                }
-            }
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            });
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("touch controls"),
-                contents: &quads,
-                usage: wgpu::BufferUsages::STORAGE,
+                size: (touch_pad::MAX_QUADS * QUAD_BYTES) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("touch controls"),
@@ -598,7 +591,7 @@ impl Overlay {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        resource: wgpu::BindingResource::Sampler(&sampler),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -606,7 +599,21 @@ impl Overlay {
                     },
                 ],
             });
-            self.touch = Some((size, group));
+            TouchOverlay {
+                group,
+                buffer,
+                last: None,
+                count: 0,
+            }
+        });
+        let feedback = *touch_pad::FEEDBACK.lock().unwrap();
+        let menu = touch_pad::menu();
+        let state = (size, menu, feedback);
+        if touch.last != Some(state) {
+            let quads = touch_pad::quads(size, menu, feedback);
+            queue.write_buffer(&touch.buffer, 0, &quads);
+            touch.count = (quads.len() / QUAD_BYTES) as u32;
+            touch.last = Some(state);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("touch controls"),
@@ -622,8 +629,8 @@ impl Overlay {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.touch.as_ref().unwrap().1, &[]);
-        pass.draw(0..4, 0..(2 * touch_pad::COUNT) as u32);
+        pass.set_bind_group(0, &touch.group, &[]);
+        pass.draw(0..4, 0..touch.count);
     }
 
     /// Makes the notes `texts` ahead for a window whose glyphs are `glyph` pixels high

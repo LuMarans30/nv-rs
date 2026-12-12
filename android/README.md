@@ -6,7 +6,6 @@ You'll need:
 
 - A 64-bit ARM device running Android 8.0 (API 26) or newer
 - Your own extracted PC installation of **Fallout: New Vegas**
-- A **controller** (required for gameplay)
 
 To update, install the newer preview APK without uninstalling. Previews published before `2026-12-09` kept copies in app storage (`game/`, `folder mods/`, `modgame/`), and upgrading to this release deletes them when Home opens or before Play, freeing that space.
 
@@ -21,6 +20,16 @@ nv-rs reads the game and your mods **in place**: nothing is copied into app stor
 Both folders must stay available to nv-rs: if one is moved or its access grant is revoked, Play asks you to choose it again in Settings.
 
 The game needs seekable local storage (`FalloutNV.exe`, the `.bsa` archives, and plugins are opened with positional reads), so folders from cloud or virtual document providers are refused with a message before the game starts.
+
+## Touch controls
+
+With no physical controller connected, the on-screen controls act as an Xbox controller. Connect a controller to hide them; disconnect it to bring them back.
+
+- **Move:** touch and drag in the lower left. The stick centres where your thumb lands.
+- **Look:** swipe across the right half, starting outside a button. Stop moving your thumb to stop turning.
+- **Menus:** tap items directly or use the D-pad and buttons. Both sticks have fixed positions here so you can also navigate the map. The two icons at the top are Back and Start.
+
+You can move, look and hold buttons at the same time. Slide across the D-pad to change direction without lifting.
 
 ## Mods
 
