@@ -68,7 +68,9 @@ mod winit_window;
 use winit_window as window_layer;
 // The keyboard and mouse of a window layer other than Win32's, into [`Input`].
 mod input;
-pub use input::touch_pointer_active;
+#[cfg(not(target_os = "android"))]
+pub use input::polled_pad_activity;
+pub use input::{keyboard_mouse_active, touch_pointer_active};
 #[cfg(target_os = "android")]
 pub(crate) use window_layer::take_console_toggle;
 use window_layer::window_thread;

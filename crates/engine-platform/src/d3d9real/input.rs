@@ -195,8 +195,15 @@ pub(super) fn key_into(
     if code == DIK_F11 && counter(down, repeat, shift_held(i)) {
         return false;
     }
-    i.keys[usize::from(code)] = down;
+    set_key(i, code, down, repeat);
     down && !repeat && !alt && code == DIK_F12
+}
+
+pub(super) fn set_key(i: &mut Input, code: u8, down: bool, repeat: bool) {
+    if down && !repeat && !i.keys[usize::from(code)] {
+        i.touch.keyboard_mouse = Some(true);
+    }
+    i.keys[usize::from(code)] = down;
 }
 
 /// `DIK_LSHIFT`, `DIK_RSHIFT`.
@@ -216,14 +223,29 @@ pub(super) fn button(index: usize, down: bool) {
     }
 }
 
-fn button_into(i: &mut Input, index: usize, down: bool) {
+pub(super) fn button_into(i: &mut Input, index: usize, down: bool) {
     if let Some(b) = i.buttons.get_mut(index) {
+        if down && !*b {
+            i.touch.keyboard_mouse = Some(true);
+        }
         *b = down;
     }
 }
 
-/// The menu input mode sampled with the mouse buttons at the start of the guest frame.
-/// Android's touch pointer stays selected after lift; desktop's menu mode is unchanged.
+/// Physical keyboard/mouse selection applies in gameplay too. A finger outside the
+/// virtual controls only selects the menu pointer, never the gameplay mouse.
+static KEYBOARD_MOUSE: AtomicBool = AtomicBool::new(false);
+
+pub fn keyboard_mouse_active() -> bool {
+    KEYBOARD_MOUSE.load(Ordering::Relaxed)
+}
+
+/// Desktop XInput is polled after the frame's window input has been sampled.
+#[cfg(not(target_os = "android"))]
+pub fn polled_pad_activity() {
+    KEYBOARD_MOUSE.store(false, Ordering::Relaxed);
+}
+
 static TOUCH_POINTER: AtomicBool = AtomicBool::new(false);
 
 pub fn touch_pointer_active() -> bool {
@@ -243,6 +265,8 @@ enum Click {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TouchPointer {
     selected: bool,
+    // Pending window activity; consumed once, not repeated for a held input.
+    keyboard_mouse: Option<bool>,
     contact: bool,
     click: Click,
 }
@@ -275,6 +299,7 @@ impl TouchPointer {
     fn pad_activity(&mut self) {
         // A pad may take over only after the mouse-up has reached the guest.
         if self.click == Click::Idle {
+            self.keyboard_mouse = Some(false);
             self.selected = false;
         }
     }
@@ -333,6 +358,10 @@ pub(super) fn pad_activity() {
 
 pub(super) fn sample_touch(i: &mut Input, now: &mut Input) {
     let (down, moved) = i.touch.sample();
+    // Android delivers pad edges as window events; desktop detects them at XInput poll.
+    if let Some(selected) = i.touch.keyboard_mouse.take() {
+        KEYBOARD_MOUSE.store(selected, Ordering::Relaxed);
+    }
     now.buttons[0] |= down;
     now.pointer_moved |= moved;
     TOUCH_POINTER.store(
@@ -344,6 +373,33 @@ pub(super) fn sample_touch(i: &mut Input, now: &mut Input) {
 #[cfg(test)]
 mod touch_tests {
     use super::*;
+
+    #[test]
+    fn only_fresh_physical_input_selects_keyboard_mouse() {
+        let mut i = Input::default();
+        key_into(&mut i, 17, true, false, false, |_, _, _| false);
+        assert_eq!(i.touch.keyboard_mouse, Some(true));
+        i.touch.pad_activity();
+        assert_eq!(i.touch.keyboard_mouse.take(), Some(false));
+        set_key(&mut i, 17, true, true);
+        set_key(&mut i, 17, false, false);
+        add_motion(&mut i, 0, 0, 0);
+        assert_eq!(i.touch.keyboard_mouse, None);
+        button_into(&mut i, 0, true);
+        assert_eq!(i.touch.keyboard_mouse.take(), Some(true));
+        button_into(&mut i, 0, false);
+        assert_eq!(i.touch.keyboard_mouse, None);
+        add_motion(&mut i, 3, 0, 0);
+        assert_eq!(i.touch.keyboard_mouse.take(), Some(true));
+        add_motion(&mut i, 0, 0, 120);
+        assert_eq!(i.touch.keyboard_mouse.take(), Some(true));
+        assert!(i.touch.press());
+        add_motion(&mut i, 3, 0, 0);
+        assert_eq!(
+            i.touch.keyboard_mouse, None,
+            "touch look is not a physical mouse"
+        );
+    }
 
     #[test]
     fn touch_tap_keeps_pointer_mode_through_release_and_idle() {
@@ -407,6 +463,9 @@ pub(super) fn pointed(at: (f64, f64), size: (f64, f64)) {
         return;
     };
     if let Ok(mut i) = input().lock() {
+        if !i.touch.contact && i.pointer.is_some_and(|old| old != fraction) {
+            i.touch.keyboard_mouse = Some(true);
+        }
         point_into(&mut i, fraction);
     }
 }
@@ -554,7 +613,10 @@ pub(super) fn cursor_action(now: CursorNow, event: CursorEvent) -> CursorAction 
     a
 }
 
-fn add_motion(i: &mut Input, dx: i32, dy: i32, wheel: i32) {
+pub(super) fn add_motion(i: &mut Input, dx: i32, dy: i32, wheel: i32) {
+    if wheel != 0 || (!i.touch.contact && (dx != 0 || dy != 0)) {
+        i.touch.keyboard_mouse = Some(true);
+    }
     i.motion[0] = i.motion[0].wrapping_add(dx);
     i.motion[1] = i.motion[1].wrapping_add(dy);
     i.motion[2] = i.motion[2].wrapping_add(wheel);

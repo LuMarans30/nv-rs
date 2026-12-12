@@ -726,18 +726,7 @@ pub fn start() -> AndroidPads {
 /// releases, stick drift and repeated reports of a held control must not take it back.
 #[cfg(any(target_os = "android", test))]
 fn menu_input_started(before: Controls, after: Controls) -> bool {
-    // XInput's recommended left/right stick dead zones and trigger threshold.
-    let crossed = |old: i16, new: i16, dead: i16| {
-        (old <= dead && new > dead) || (old >= -dead && new < -dead)
-    };
-    let trigger = |old, new| old <= 30 && new > 30;
-    after.state(0).buttons & !before.state(0).buttons != 0
-        || crossed(before.left_x, after.left_x, 7849)
-        || crossed(before.left_y, after.left_y, 7849)
-        || crossed(before.right_x, after.right_x, 8689)
-        || crossed(before.right_y, after.right_y, 8689)
-        || trigger(before.left_trigger, after.left_trigger)
-        || trigger(before.right_trigger, after.right_trigger)
+    after.state(0).action_started(before.state(0))
 }
 
 /// Feeds a key into the pad. `None` lets the key reach DirectInput; `Some` consumes it, with

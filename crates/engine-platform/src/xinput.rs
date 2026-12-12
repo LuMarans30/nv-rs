@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod win32;
 
+// Android touch input uses winit, which is not part of the Win32 backend.
+#[cfg(not(windows))]
 pub mod android;
 pub mod chain;
 pub mod dinput_order;
@@ -93,6 +95,21 @@ pub struct PadState {
 }
 
 impl PadState {
+    /// Only a new press or a dead-zone crossing takes focus from the keyboard or pointer.
+    pub fn action_started(self, before: Self) -> bool {
+        let crossed = |old: i16, new: i16, dead: i16| {
+            (old <= dead && new > dead) || (old >= -dead && new < -dead)
+        };
+        let trigger = |old, new| old <= 30 && new > 30;
+        self.buttons & !before.buttons != 0
+            || crossed(before.thumb_lx, self.thumb_lx, 7849)
+            || crossed(before.thumb_ly, self.thumb_ly, 7849)
+            || crossed(before.thumb_rx, self.thumb_rx, 8689)
+            || crossed(before.thumb_ry, self.thumb_ry, 8689)
+            || trigger(before.left_trigger, self.left_trigger)
+            || trigger(before.right_trigger, self.right_trigger)
+    }
+
     /// The 16 bytes as the game reads them.
     pub fn to_bytes(self) -> [u8; 16] {
         let mut b = [0u8; 16];
