@@ -351,8 +351,7 @@ fn raw_mouse(lparam: LPARAM) {
         return;
     }
     if let Ok(mut i) = input().lock() {
-        i.motion[0] += mouse.lLastX;
-        i.motion[1] += mouse.lLastY;
+        input::add_motion(&mut i, mouse.lLastX, mouse.lLastY, 0);
     }
     if cursor_held() {
         let x = CURSOR_CENTRE[0].load(std::sync::atomic::Ordering::Relaxed);
@@ -391,7 +390,7 @@ fn dik(lparam: isize) -> Option<u8> {
 /// [`raw_mouse`]).
 fn window_input(_window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
     let Ok(mut i) = input().lock() else { return };
-    let button = |i: &mut Input, b: usize, down: bool| i.buttons[b] = down;
+    use super::input::button_into as button;
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             // F11: the port's frame-rate counter on or off (its first press; `d3d9_wgpu::frame_rate`),
@@ -408,7 +407,8 @@ fn window_input(_window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
                 shot::report_asked();
             }
             if let Some(code) = dik(lparam.0) {
-                i.keys[code as usize] = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+                let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+                input::set_key(&mut i, code, down, lparam.0 & (1 << 30) != 0);
             }
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP => button(&mut i, 0, message == WM_LBUTTONDOWN),
@@ -418,7 +418,7 @@ fn window_input(_window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
             let b = if (wparam.0 >> 16) & 0xffff == 2 { 4 } else { 3 };
             button(&mut i, b, message == WM_XBUTTONDOWN);
         }
-        WM_MOUSEWHEEL => i.motion[2] += ((wparam.0 >> 16) & 0xffff) as i16 as i32,
+        WM_MOUSEWHEEL => input::add_motion(&mut i, 0, 0, ((wparam.0 >> 16) & 0xffff) as i16 as i32),
         _ => {}
     }
 }

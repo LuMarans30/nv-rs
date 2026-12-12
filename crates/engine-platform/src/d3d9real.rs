@@ -651,6 +651,8 @@ pub struct Input {
     /// on Windows): the host then posts one to the game's window procedure
     /// (`crate::window::post_mouse_move`).
     pub pointer_moved: bool,
+    /// A new press, cursor motion or wheel movement, not a held key or button.
+    pub keyboard_mouse_activity: bool,
     /// The window became active again after it was not since the last frame: the `WM_ACTIVATE`
     /// word (`input::reactivated`), which the host hands to the game's window procedure
     /// (`crate::window::post_activate`).
@@ -665,6 +667,7 @@ impl Default for Input {
             buttons: [false; 8],
             pointer: None,
             pointer_moved: false,
+            keyboard_mouse_activity: false,
             reactivated: None,
         }
     }
@@ -749,6 +752,7 @@ pub fn take_input() -> Input {
             let now = *i;
             i.motion = [0; 3];
             i.pointer_moved = false;
+            i.keyboard_mouse_activity = false;
             i.reactivated = None;
             now
         }

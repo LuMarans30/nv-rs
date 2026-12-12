@@ -106,7 +106,15 @@ impl Keys {
     pub fn read(text: &str) -> Keys {
         let mut keys = Keys::default();
         for row in rows() {
-            let Some(raw) = value(text, row.section, row.key) else {
+            // Never append a second [Controls] to the generated sections: Windows
+            // only reads the first one. Honour the player's existing section first.
+            let raw = match row.key {
+                "bAutoInputSwitching" => {
+                    value(text, "Controls", row.key).or_else(|| value(text, row.section, row.key))
+                }
+                _ => value(text, row.section, row.key),
+            };
+            let Some(raw) = raw else {
                 continue;
             };
             let raw = raw.as_str();

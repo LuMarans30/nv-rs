@@ -194,8 +194,14 @@ pub(super) fn key_into(
     if code == DIK_F11 && counter(down, repeat, shift_held(i)) {
         return false;
     }
-    i.keys[usize::from(code)] = down;
+    set_key(i, code, down, repeat);
     down && !repeat && !alt && code == DIK_F12
+}
+
+pub(super) fn set_key(i: &mut Input, code: u8, down: bool, repeat: bool) {
+    let key = &mut i.keys[usize::from(code)];
+    i.keyboard_mouse_activity |= down && !repeat && !*key;
+    *key = down;
 }
 
 /// `DIK_LSHIFT`, `DIK_RSHIFT`.
@@ -215,8 +221,9 @@ pub(super) fn button(index: usize, down: bool) {
     }
 }
 
-fn button_into(i: &mut Input, index: usize, down: bool) {
+pub(super) fn button_into(i: &mut Input, index: usize, down: bool) {
     if let Some(b) = i.buttons.get_mut(index) {
+        i.keyboard_mouse_activity |= down && !*b;
         *b = down;
     }
 }
@@ -245,6 +252,7 @@ pub(super) fn pointed(at: (f64, f64), size: (f64, f64)) {
 }
 
 fn point_into(i: &mut Input, fraction: [f64; 2]) {
+    i.keyboard_mouse_activity |= i.pointer.is_some_and(|old| old != fraction);
     i.pointer = Some(fraction);
     i.pointer_moved = true;
 }
@@ -374,7 +382,8 @@ pub(super) fn cursor_action(now: CursorNow, event: CursorEvent) -> CursorAction 
     a
 }
 
-fn add_motion(i: &mut Input, dx: i32, dy: i32, wheel: i32) {
+pub(super) fn add_motion(i: &mut Input, dx: i32, dy: i32, wheel: i32) {
+    i.keyboard_mouse_activity |= dx != 0 || dy != 0 || wheel != 0;
     i.motion[0] = i.motion[0].wrapping_add(dx);
     i.motion[1] = i.motion[1].wrapping_add(dy);
     i.motion[2] = i.motion[2].wrapping_add(wheel);
@@ -669,6 +678,30 @@ pub(super) fn guarded(f: impl FnOnce()) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_requires_fresh_keyboard_or_mouse_activity() {
+        let mut i = Input::default();
+        set_key(&mut i, 17, true, false);
+        assert!(std::mem::take(&mut i.keyboard_mouse_activity));
+        set_key(&mut i, 17, true, true);
+        set_key(&mut i, 17, false, false);
+        add_motion(&mut i, 0, 0, 0);
+        point_into(&mut i, [0.5, 0.5]);
+        point_into(&mut i, [0.5, 0.5]);
+        assert!(!i.keyboard_mouse_activity);
+        button_into(&mut i, 0, true);
+        assert!(std::mem::take(&mut i.keyboard_mouse_activity));
+        button_into(&mut i, 0, true);
+        button_into(&mut i, 0, false);
+        assert!(!i.keyboard_mouse_activity);
+        point_into(&mut i, [0.6, 0.5]);
+        assert!(std::mem::take(&mut i.keyboard_mouse_activity));
+        add_motion(&mut i, 1, 0, 0);
+        assert!(std::mem::take(&mut i.keyboard_mouse_activity));
+        add_motion(&mut i, 0, 0, -120);
+        assert!(i.keyboard_mouse_activity);
+    }
 
     /// The table gives the key codes Windows' key messages give (`win32.rs`'s `dik` of the same
     /// keys' scan codes): plain keys their scan code, extended ones 0x80 added, NumLock and Pause

@@ -67,13 +67,23 @@ fn read_device(e: &mut Engine, device: u32, state: u32, size: u32) {
 /// (`GetDeviceState`: 0x50, 0x100, 0x14 bytes), else its state is cleared; the mouse also
 /// clears the 8 bytes at `+0x1b58` before and ends with `00a232c0`.
 pub fn controls_poll(e: &mut Engine, this: Ptr) {
+    poll_with_pad_selection(e, this, |_, _, _| true);
+}
+
+/// The host's input switching fix can leave a connected, enabled pad unselected.
+/// Always poll it so the next action is visible, even while using the mouse.
+pub fn poll_with_pad_selection(
+    e: &mut Engine,
+    this: Ptr,
+    selected: impl FnOnce(&Engine, u32, u32) -> bool,
+) {
     let base = this.addr();
     for i in 0..4 {
         let word = e.mem.u32(PAD_STATE + 4 * i);
         e.mem.set_u32(PAD_LAST + 4 * i, word);
     }
     let result = e.call(XINPUT_GET_STATE, &args![0u32, PAD_STATE]).u32();
-    let connected = result == 0 && e.mem.u8(base) == 0;
+    let connected = result == 0 && e.mem.u8(base) == 0 && selected(e, PAD_LAST, PAD_STATE);
     e.mem.set_u8(PAD_CONNECTED, u8::from(connected));
     let mut i: i32 = 0;
     while i < e.mem.i32(base + JOYSTICK_COUNT) {

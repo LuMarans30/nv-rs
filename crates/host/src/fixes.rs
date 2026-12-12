@@ -74,6 +74,7 @@ pub static FIXES: &[Fix] = &[
     crate::direct_files::FIX,
     crate::crash_fixes::FIX,
     crate::quit_audio_stop::FIX,
+    crate::input_switching::FIX,
     DRAW_THREAD,
     HAVOK_REF_COUNTS,
     GRID_STEPS,
@@ -2961,6 +2962,23 @@ bSunShadowsCharacters=0
         assert_eq!(empty.borderless, Some(true));
         let empty = Choice::from_parts(None, env_of(&[("NV_BORDERLESS", " ")])).unwrap();
         assert_eq!(empty.borderless, None);
+    }
+
+    #[test]
+    fn automatic_input_switching_follows_the_preset_and_its_override() {
+        let enabled = |file: &str| with_ini(None, file, &[]).is_on(&crate::input_switching::FIX);
+        for (preset, default) in [("fixes", true), ("vanilla", false)] {
+            for section in ["nv-rs Fixes", "Controls"] {
+                let base = format!("[nv-rs General]\nsPreset={preset}\n[{section}]\n");
+                assert_eq!(enabled(&base), default);
+                assert_eq!(enabled(&format!("{base};bAutoInputSwitching=1")), default);
+                assert!(!enabled(&format!("{base}bAutoInputSwitching=0")));
+                assert!(enabled(&format!("{base}bAutoInputSwitching=1")));
+            }
+        }
+        assert!(!enabled(
+            "[Controls]\nbAutoInputSwitching=0\n[nv-rs Fixes]\nbAutoInputSwitching=1"
+        ));
     }
 
     /// A commented fix line leaves the preset deciding; an uncommented one overrides that fix
