@@ -694,6 +694,15 @@ pub(crate) fn touch_event(event: &winit::event::Touch, size: (u32, u32)) -> bool
     list.touch_available() && list.touch.event(event, size)
 }
 
+/// Sample free look once on the main thread, not once per XInput query. An idle
+/// software pad still supplies zero so a later stick poll can't count a swipe twice.
+#[cfg(target_os = "android")]
+pub fn touch_camera_turn(menu: bool) -> Option<[f32; 2]> {
+    let mut list = shared().list();
+    let turn = list.touch.take_camera_turn(menu);
+    (!menu && list.touch_available()).then_some(turn.unwrap_or_default())
+}
+
 #[cfg(target_os = "android")]
 pub(crate) fn clear_touch() {
     shared().list().touch.clear();

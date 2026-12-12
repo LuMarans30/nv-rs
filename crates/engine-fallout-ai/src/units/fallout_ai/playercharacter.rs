@@ -8528,6 +8528,19 @@ fn apply_look_input(
                 pitch = pitch.wrapping_neg();
             }
         }
+        // A touchscreen swipe is displacement, not a held stick. Convert its angle
+        // to the counts below, before inversion, aiming scale and movement locks.
+        // Keep the stick path for vanity/zoom and for physical controllers.
+        #[cfg(target_os = "android")]
+        if e.mem.u8(SECOND_STICK_FLAG) == 0 && e.mem.u8(FREE_CAMERA_FLAG) == 0 {
+            if let Some([dx, dy]) = e.touch_look.take() {
+                let sensitivity = setting_float(e, 0x011e_0a6c);
+                if sensitivity > 0.0 {
+                    yaw = (dx / sensitivity).round() as i32;
+                    pitch = (dy / sensitivity).round() as i32;
+                }
+            }
+        }
     } else {
         yaw = e.call(0x00a2_39e0, &args![input, 1u32]).i32();
         pitch = e.call(0x00a2_39e0, &args![input, 2u32]).i32();

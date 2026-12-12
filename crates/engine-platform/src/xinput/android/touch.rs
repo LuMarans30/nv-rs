@@ -23,6 +23,9 @@ pub(super) struct TouchPad {
     // A quick down/up between game polls must still be visible on the next poll.
     taps: [bool; COUNT],
     look_delta: (f32, f32),
+    // XInput can be polled several times per frame, including by menu code.
+    // Keep the frame's actual travel independent of those stick queries.
+    camera_delta: (f32, f32),
     last_poll: Option<Instant>,
     last: Controls,
     packet: u32,
@@ -45,6 +48,7 @@ impl TouchPad {
         self.fingers.fill(None);
         self.taps.fill(false);
         self.look_delta = (0., 0.);
+        self.camera_delta = (0., 0.);
         self.last_poll = None;
         self.feedback();
     }
@@ -118,9 +122,14 @@ impl TouchPad {
             // Sum movement between polls, not the distance from the initial press.
             if menu || touch.phase == TouchPhase::Cancelled {
                 self.look_delta = (0., 0.);
+                self.camera_delta = (0., 0.);
             } else {
-                self.look_delta.0 += (x - f.origin.0 * w) / s;
-                self.look_delta.1 += (f.origin.1 * h - y) / s;
+                let dx = (x - f.origin.0 * w) / s;
+                let dy = (y - f.origin.1 * h) / s;
+                self.look_delta.0 += dx;
+                self.look_delta.1 -= dy;
+                self.camera_delta.0 += dx;
+                self.camera_delta.1 += dy;
             }
             f.origin = (x / w, y / h);
         }
@@ -141,6 +150,16 @@ impl TouchPad {
                 !f.sampled && touch.phase == TouchPhase::Ended && !matches!(b.control, Move | Look);
         }
         true
+    }
+
+    /// A horizontal swipe of half the landscape view height turns 180 degrees.
+    /// Pitch is gentler so small vertical deviations don't spoil a horizontal turn.
+    pub(super) fn take_camera_turn(&mut self, menu: bool) -> Option<[f32; 2]> {
+        let (dx, dy) = std::mem::take(&mut self.camera_delta);
+        if menu || dx.hypot(dy) <= 0.15 {
+            return None;
+        }
+        Some([dx.to_radians(), (dy * 0.6).to_radians()])
     }
 
     pub(super) fn state(&mut self) -> [u8; 16] {
@@ -270,6 +289,36 @@ mod tests {
         pad.handle(&touch(1, Cancelled, 500., 210.), size, false);
         assert_eq!(sample(&mut pad).thumb_rx, 0);
         assert_eq!(pad.snapshot().pressed, 1);
+    }
+
+    #[test]
+    fn camera_turn_depends_on_travel_not_frame_rate_or_xinput_polls() {
+        for (size, steps) in [((780, 360), 1), ((2772, 1280), 30)] {
+            let mut pad = TouchPad::default();
+            let swipe = |phase, step| {
+                touch(
+                    1,
+                    phase,
+                    size.0 as f32 * 0.52 + size.1 as f32 * 0.5 * step as f32 / steps as f32,
+                    180.,
+                )
+            };
+            pad.handle(&swipe(Started, 0), size, false);
+            let mut yaw = 0.;
+            for i in 1..=steps {
+                pad.handle(&swipe(Moved, i), size, false);
+                pad.sample(Instant::now(), false);
+                pad.sample(Instant::now(), false);
+                let [turn, pitch] = pad.take_camera_turn(false).unwrap();
+                assert_eq!(pitch, 0.);
+                yaw += turn;
+            }
+            assert!((yaw - std::f32::consts::PI).abs() < 0.0001);
+            assert_eq!(pad.take_camera_turn(false), None);
+            pad.handle(&swipe(Moved, 0), size, false);
+            assert_eq!(pad.take_camera_turn(true), None);
+            assert_eq!(pad.take_camera_turn(false), None);
+        }
     }
 
     #[test]

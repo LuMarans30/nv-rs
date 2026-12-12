@@ -1706,7 +1706,7 @@ impl crate::Host {
     pub fn mouse(&mut self, motion: [i32; 3], buttons: [bool; 8]) {
         self.join();
         #[cfg(target_os = "android")]
-        crate::touch_pointer::update_layout(&self.engine);
+        crate::touch_pointer::sample_touch(&mut self.engine);
         // The real game window's mouse (a backend drawing it, every system) moves and clicks too.
         let (motion, buttons, pointer, reactivated, deactivated) = {
             let w = engine_platform::d3d9real::take_input();
