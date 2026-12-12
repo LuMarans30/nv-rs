@@ -68,6 +68,15 @@ fn menu_open(e: &Engine) -> bool {
     manager != 0 && e.mem.u32(manager.wrapping_add(MENU_MODE)) != GAME_MODE
 }
 
+/// The touch layout follows the guest even when automatic input switching is disabled.
+/// Before the manager exists, keep direct taps available for startup screens.
+#[cfg(target_os = "android")]
+pub(crate) fn update_layout(e: &Engine) {
+    let in_game =
+        e.mem.is_mapped(MANAGER_SINGLETON) && e.mem.u32(MANAGER_SINGLETON) != 0 && !menu_open(e);
+    d3d9_wgpu::touch_pad::set_menu(!in_game);
+}
+
 /// [`pad_in_use_for_menus`] with the window layer's menu input mode.
 fn platform_swap_with_touch(e: &mut Engine) -> bool {
     !d3d9real::keyboard_mouse_active() && pad_in_use_for_menus(e, d3d9real::touch_pointer_active())

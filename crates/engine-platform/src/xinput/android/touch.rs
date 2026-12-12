@@ -1,7 +1,9 @@
-//! Touch-pad fingers own the control they started on, including while sliding outside it.
+//! A finger keeps its original control until lift. Only D-pad directions slide into
+//! one another. Gameplay gestures never capture the centre of an open menu.
 
 use super::{axis_unit, Controls};
-use d3d9_wgpu::touch_pad::{layout, Circle, Control, COUNT};
+use d3d9_wgpu::touch_pad::{self, hit, layout, scale, Control, Feedback, COUNT};
+use std::time::Instant;
 use winit::event::{DeviceId, Touch, TouchPhase};
 
 type Id = (DeviceId, u64);
@@ -10,7 +12,9 @@ type Id = (DeviceId, u64);
 struct Finger {
     id: Id,
     sampled: bool,
-    axes: (i16, i16),
+    origin: (f32, f32),
+    axes: (f32, f32),
+    swipe: bool,
 }
 
 #[derive(Default)]
@@ -18,33 +22,85 @@ pub(super) struct TouchPad {
     fingers: [Option<Finger>; COUNT],
     // A quick down/up between game polls must still be visible on the next poll.
     taps: [bool; COUNT],
+    look_delta: (f32, f32),
+    last_poll: Option<Instant>,
     last: Controls,
     packet: u32,
+}
+
+fn direction(c: Control) -> bool {
+    matches!(
+        c,
+        Control::Up | Control::Down | Control::Left | Control::Right
+    )
+}
+
+fn stick(dx: f32, dy: f32, radius: f32) -> (f32, f32) {
+    let divisor = radius.max(dx.hypot(dy));
+    (dx / divisor, dy / divisor)
 }
 
 impl TouchPad {
     pub(super) fn clear(&mut self) {
         self.fingers.fill(None);
         self.taps.fill(false);
+        self.look_delta = (0., 0.);
+        self.last_poll = None;
+        self.feedback();
     }
 
-    pub(super) fn event(&mut self, touch: &Touch, (w, h): (u32, u32)) -> bool {
-        if w == 0 || h == 0 {
+    fn feedback(&self) {
+        #[cfg(target_os = "android")]
+        touch_pad::update(self.snapshot());
+    }
+
+    fn snapshot(&self) -> Feedback {
+        let mut frame = Feedback::default();
+        for (i, finger) in self.fingers.iter().enumerate() {
+            if let Some(f) = finger {
+                frame.pressed |= 1 << i;
+                if i < 2 && !f.swipe {
+                    frame.sticks[i] = Some([f.origin.0, f.origin.1, f.axes.0, f.axes.1]);
+                }
+            }
+        }
+        frame
+    }
+
+    pub(super) fn event(&mut self, touch: &Touch, size: (u32, u32)) -> bool {
+        let handled = self.handle(touch, size, touch_pad::menu());
+        if handled {
+            self.feedback();
+        }
+        handled
+    }
+
+    fn handle(&mut self, touch: &Touch, size: (u32, u32), menu: bool) -> bool {
+        use Control::*;
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        if w == 0. || h == 0. {
             self.clear();
             return false;
         }
         let id = (touch.device_id, touch.id);
         let (x, y) = (touch.location.x as f32, touch.location.y as f32);
-        let circles = layout(w as f32, h as f32);
+        let s = scale(w, h);
+        let buttons = layout(w, h);
         if touch.phase == TouchPhase::Started {
-            let Some(i) = circles.iter().position(|c| c.hit(x, y)) else {
+            let Some(control) = hit(size, x, y, menu) else {
                 return false;
             };
+            let i = control as usize;
             if self.fingers[i].is_none() {
+                let b = buttons[i];
+                let fixed = menu && matches!(control, Move | Look);
+                let (cx, cy) = if fixed { (b.x, b.y) } else { (x, y) };
                 self.fingers[i] = Some(Finger {
                     id,
                     sampled: false,
-                    axes: axes(circles[i], x, y),
+                    origin: (cx / w, cy / h),
+                    axes: stick(x - cx, cy - y, b.half_width),
+                    swipe: !menu && control == Look,
                 });
             }
             return true;
@@ -56,30 +112,60 @@ impl TouchPad {
         else {
             return false;
         };
+        let mut f = self.fingers[i].take().unwrap();
+        let b = buttons[i];
+        if f.swipe {
+            // Sum movement between polls, not the distance from the initial press.
+            if menu || touch.phase == TouchPhase::Cancelled {
+                self.look_delta = (0., 0.);
+            } else {
+                self.look_delta.0 += (x - f.origin.0 * w) / s;
+                self.look_delta.1 += (f.origin.1 * h - y) / s;
+            }
+            f.origin = (x / w, y / h);
+        }
         if touch.phase == TouchPhase::Moved {
-            self.fingers[i].as_mut().unwrap().axes = axes(circles[i], x, y);
+            if direction(b.control) {
+                if let Some(next) = hit(size, x, y, menu).filter(|c| direction(*c)) {
+                    if self.fingers[next as usize].is_none() {
+                        self.fingers[next as usize] = Some(f);
+                        return true;
+                    }
+                }
+            } else if !f.swipe {
+                f.axes = stick(x - f.origin.0 * w, f.origin.1 * h - y, b.half_width);
+            }
+            self.fingers[i] = Some(f);
         } else {
-            let sampled = self.fingers[i].take().unwrap().sampled;
-            self.taps[i] |= !sampled
-                && touch.phase == TouchPhase::Ended
-                && !matches!(circles[i].control, Control::Move | Control::Look);
+            self.taps[i] |=
+                !f.sampled && touch.phase == TouchPhase::Ended && !matches!(b.control, Move | Look);
         }
         true
     }
 
     pub(super) fn state(&mut self) -> [u8; 16] {
+        self.sample(Instant::now(), touch_pad::menu())
+    }
+
+    fn sample(&mut self, now: Instant, menu: bool) -> [u8; 16] {
         use Control::*;
         let mut c = Controls::default();
-        for (i, circle) in layout(480.0, 360.0).iter().enumerate() {
+        let dt = self
+            .last_poll
+            .replace(now)
+            .map_or(1. / 60., |t| now.duration_since(t).as_secs_f32())
+            .clamp(1. / 120., 1. / 20.);
+        let delta = std::mem::take(&mut self.look_delta);
+        for (i, b) in layout(480., 360.).iter().enumerate() {
             let f = self.fingers[i].as_mut();
             let on = f.is_some() || self.taps[i];
             let axes = f
                 .map(|f| {
                     f.sampled = true;
-                    f.axes
+                    (axis_unit(f.axes.0), axis_unit(f.axes.1))
                 })
                 .unwrap_or_default();
-            match circle.control {
+            match b.control {
                 Move => (c.left_x, c.left_y) = axes,
                 Look => (c.right_x, c.right_y) = axes,
                 A => c.south = on,
@@ -100,6 +186,14 @@ impl TouchPad {
                 Start => c.start = on,
             }
         }
+        // A swipe of one view height per second reaches full deflection. Compensate
+        // for the game's right-stick dead zone, but ignore subpixel contact noise.
+        let length = delta.0.hypot(delta.1);
+        if !menu && length > 0.15 {
+            let gain = (0.27 + 0.73 * (length / (360. * dt)).min(1.)) / length;
+            c.right_x = axis_unit(delta.0 * gain);
+            c.right_y = axis_unit(delta.1 * gain);
+        }
         self.taps.fill(false);
         if c != self.last {
             self.last = c;
@@ -109,54 +203,92 @@ impl TouchPad {
     }
 }
 
-fn axes(c: Circle, x: f32, y: f32) -> (i16, i16) {
-    let (x, y) = (x - c.x, c.y - y);
-    let scale = c.radius.max(x.hypot(y));
-    (axis_unit(x / scale), axis_unit(y / scale))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::xinput::{buttons, PadState};
     use winit::dpi::PhysicalPosition;
+    use TouchPhase::*;
+
+    fn touch(id: u64, phase: TouchPhase, x: f32, y: f32) -> Touch {
+        Touch {
+            id,
+            phase,
+            device_id: DeviceId::dummy(),
+            location: PhysicalPosition::new(x.into(), y.into()),
+            force: None,
+        }
+    }
 
     #[test]
     fn touches_keep_ownership_and_a_short_tap_is_polled_once() {
         let mut pad = TouchPad::default();
         let size = (2772, 1280);
-        let circle = |which| {
-            layout(size.0 as f32, size.1 as f32)
-                .into_iter()
-                .find(|c| c.control == which)
-                .unwrap()
-        };
-        let device_id = DeviceId::dummy();
-        let touch = |id, phase, x: f32, y: f32| Touch {
-            id,
-            phase,
-            device_id,
-            location: PhysicalPosition::new(x.into(), y.into()),
-            force: None,
-        };
-        let a = circle(Control::A);
-        let stick = circle(Control::Move);
-        assert!(!pad.event(&touch(3, TouchPhase::Started, 1200.0, 680.0), size));
-        assert!(pad.event(&touch(0, TouchPhase::Started, stick.x, stick.y), size));
-        assert!(pad.event(&touch(1, TouchPhase::Started, a.x, a.y), size));
-        assert!(pad.event(&touch(0, TouchPhase::Moved, stick.x, stick.y - 500.0), size));
-        assert!(pad.event(&touch(1, TouchPhase::Ended, a.x, a.y), size));
-        // Cancelling a second finger on the same button must not eat the completed tap.
-        assert!(pad.event(&touch(2, TouchPhase::Started, a.x, a.y), size));
-        assert!(pad.event(&touch(2, TouchPhase::Cancelled, a.x, a.y), size));
+        let buttons = layout(size.0 as f32, size.1 as f32);
+        let a = buttons[Control::A as usize];
+        let stick = buttons[Control::Move as usize];
+        assert!(!pad.event(&touch(3, Started, 1200., 680.), size));
+        assert!(pad.event(&touch(0, Started, stick.x, stick.y), size));
+        assert!(pad.event(&touch(1, Started, a.x, a.y), size));
+        assert!(pad.event(&touch(0, Moved, stick.x, stick.y - 500.), size));
+        assert!(pad.event(&touch(1, Ended, a.x, a.y), size));
+        assert!(pad.event(&touch(2, Started, a.x, a.y), size));
+        assert!(pad.event(&touch(2, Cancelled, a.x, a.y), size));
         let both = PadState::from_bytes(&pad.state());
         assert_eq!((both.buttons, both.thumb_ly), (buttons::A, i16::MAX));
         let held = PadState::from_bytes(&pad.state());
         assert_eq!((held.buttons, held.thumb_ly), (0, i16::MAX));
-        assert!(pad.event(&touch(0, TouchPhase::Cancelled, stick.x, stick.y), size));
+        assert!(pad.event(&touch(0, Cancelled, stick.x, stick.y), size));
         assert_eq!(PadState::from_bytes(&pad.state()).thumb_ly, 0);
-        assert!(pad.event(&touch(1, TouchPhase::Started, a.x, a.y), size));
+        assert!(pad.event(&touch(1, Started, a.x, a.y), size));
         pad.clear();
         assert_eq!(PadState::from_bytes(&pad.state()).buttons, 0);
+        assert_eq!(pad.snapshot(), Feedback::default());
+    }
+
+    #[test]
+    fn floating_move_and_relative_look_are_independent() {
+        let mut pad = TouchPad::default();
+        let size = (780, 360);
+        let sample = |p: &mut TouchPad| PadState::from_bytes(&p.sample(Instant::now(), false));
+        assert!(pad.handle(&touch(0, Started, 197., 230.), size, false));
+        assert_eq!(sample(&mut pad).thumb_lx, 0);
+        assert!(pad.handle(&touch(0, Moved, 247., 230.), size, false));
+        assert!(!pad.handle(&touch(1, Started, 450., 210.), size, true));
+        assert!(pad.handle(&touch(1, Started, 450., 210.), size, false));
+        assert!(pad.handle(&touch(1, Moved, 480., 210.), size, false));
+        let state = sample(&mut pad);
+        assert_eq!((state.thumb_lx, state.thumb_rx), (i16::MAX, i16::MAX));
+        assert_eq!(
+            sample(&mut pad).thumb_rx,
+            0,
+            "holding still must stop turning"
+        );
+        pad.handle(&touch(1, Moved, 470., 210.), size, false);
+        assert!(sample(&mut pad).thumb_rx < 0);
+        pad.handle(&touch(1, Moved, 500., 210.), size, false);
+        pad.handle(&touch(1, Cancelled, 500., 210.), size, false);
+        assert_eq!(sample(&mut pad).thumb_rx, 0);
+        assert_eq!(pad.snapshot().pressed, 1);
+    }
+
+    #[test]
+    fn dpad_slides_but_face_buttons_keep_ownership() {
+        let mut pad = TouchPad::default();
+        let size = (780, 360);
+        let buttons = layout(780., 360.);
+        for (id, phase, key) in [
+            (0, Started, Control::Left),
+            (0, Moved, Control::Up),
+            (1, Started, Control::A),
+            (1, Moved, Control::X),
+        ] {
+            let b = buttons[key as usize];
+            assert!(pad.handle(&touch(id, phase, b.x, b.y), size, false));
+        }
+        assert_eq!(
+            PadState::from_bytes(&pad.state()).buttons,
+            buttons::DPAD_UP | buttons::A
+        );
     }
 }
