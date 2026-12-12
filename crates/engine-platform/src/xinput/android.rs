@@ -83,13 +83,32 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 const RUMBLE_DURATION_MS: i64 = 60_000;
 const RUMBLE_AGAIN: Duration = Duration::from_secs(25);
 
-/// Whether an `InputDevice` with `sources`, `is_virtual` and `(vendor, product)` is read as a pad.
+/// Initial pad filter. Button-only candidates also need a usable gamepad key.
 pub fn accepts_device(sources: u32, is_virtual: bool, id: (u16, u16), lists: &DeviceLists) -> bool {
     !is_virtual
         && ((sources & SOURCE_GAMEPAD) == SOURCE_GAMEPAD
             || (sources & SOURCE_JOYSTICK) == SOURCE_JOYSTICK)
         && !lists.leave_out(id)
 }
+
+// Android can label a system keyboard GAMEPAD for a single unmapped button (e.g.
+// uinput-xiaomi's BUTTON_C). D-pad arrows alone aren't evidence of a pad either.
+// Keep these in sync with the non-D-pad bindings in PadModel::key.
+#[cfg(any(target_os = "android", test))]
+const PAD_BUTTONS: &[u32] = &[
+    KEYCODE_BUTTON_A,
+    KEYCODE_BUTTON_B,
+    KEYCODE_BUTTON_X,
+    KEYCODE_BUTTON_Y,
+    KEYCODE_BUTTON_L1,
+    KEYCODE_BUTTON_R1,
+    KEYCODE_BUTTON_L2,
+    KEYCODE_BUTTON_R2,
+    KEYCODE_BUTTON_THUMBL,
+    KEYCODE_BUTTON_THUMBR,
+    KEYCODE_BUTTON_START,
+    KEYCODE_BUTTON_SELECT,
+];
 
 /// Whether `keycode` belongs to a gamepad (so a hybrid device does not also emit keyboard arrows
 /// or leave gamepad buttons unhandled).
@@ -948,7 +967,7 @@ fn probe_device(
     sdk: i32,
     lists: &DeviceLists,
 ) -> jni::errors::Result<Option<DeviceInfo>> {
-    use jni::objects::{JIntArray, JString};
+    use jni::objects::{JBooleanArray, JIntArray, JString};
     use jni::{jni_sig, jni_str, JValue};
 
     let device = env
@@ -976,6 +995,25 @@ fn probe_device(
         .i()? as u16;
     if !accepts_device(sources, is_virtual, (vendor, product), lists) {
         return Ok(None);
+    }
+    if sources & SOURCE_JOYSTICK != SOURCE_JOYSTICK {
+        let codes: Vec<i32> = PAD_BUTTONS.iter().map(|&key| key as i32).collect();
+        let keys = env.new_int_array(codes.len())?;
+        keys.set_region(env, 0, &codes)?;
+        let result = env
+            .call_method(
+                &device,
+                jni_str!("hasKeys"),
+                jni_sig!("([I)[Z"),
+                &[JValue::Object(&keys)],
+            )?
+            .l()?;
+        let mut supported = [false; PAD_BUTTONS.len()];
+        JBooleanArray::cast_local(env, result)?.get_region(env, 0, &mut supported)?;
+        if !supported.contains(&true) {
+            eprintln!("nv-rs: game pads: skipping {vendor:04x}:{product:04x} (no joystick or mapped gamepad buttons)");
+            return Ok(None);
+        }
     }
     let controller_number = env
         .call_method(
@@ -1279,6 +1317,19 @@ mod tests {
             range(AXIS_HAT_X, -1.0, 1.0),
             range(AXIS_HAT_Y, -1.0, 1.0),
         ]
+    }
+
+    #[test]
+    fn button_only_pad_requires_a_mapped_button() {
+        let qualifies = |keys: &[u32]| PAD_BUTTONS.iter().any(|key| keys.contains(key));
+        assert!(!qualifies(&[KEYCODE_BUTTON_C])); // uinput-xiaomi
+        assert!(!qualifies(&[
+            KEYCODE_DPAD_UP,
+            KEYCODE_BUTTON_MODE,
+            KEYCODE_BUTTON_1
+        ]));
+        assert!(qualifies(&[KEYCODE_DPAD_UP, KEYCODE_BUTTON_A]));
+        assert!(qualifies(&[KEYCODE_BUTTON_L2]));
     }
 
     #[test]
