@@ -1040,6 +1040,33 @@ fn nvse_version_at_0x127d() {
     assert_eq!(run(&mut e, 0x127d, 0, &[], false, 0.0), (1, 6.49));
 }
 
+/// JIP uses the same settings map for both setters. Even a positive double can
+/// round to zero when stored as the camera's float.
+#[test]
+fn fov_guard_covers_both_jip_setting_commands() {
+    let mut e = commands_world();
+    let name = b"fDefaultWorldFOV:Display";
+    setting(&mut e, SETTINGS, name, 90.0f32.to_bits());
+    e.mem.set_u32(GAME_SETTINGS, AREA + 0x7000);
+    for (i, at) in INI_COLLECTIONS.iter().enumerate() {
+        let coll = AREA + 0x8000 + 0x200 * i as u32;
+        e.mem.set_u32(*at, coll);
+        e.mem
+            .set_u32(coll + 0x10c, if i == 0 { SETTINGS } else { 0 });
+    }
+    nvse::commands::game::set_fov_guard(&mut e, true);
+    for op in [0x149b, 0x149d] {
+        for bad in [0.0, 1e-100, 179.9999999, f64::NAN] {
+            let args = [s(name), double_arg(bad)];
+            assert_eq!(run(&mut e, op, 0, &args, false, 1.0), (1, 0.0));
+            assert_eq!(e.mem.f32(SETTINGS + 4), 90.0);
+        }
+    }
+    let args = [s(name), double_arg(100.0)];
+    assert_eq!(run(&mut e, 0x149d, 0, &args, false, 0.0), (1, 1.0));
+    assert_eq!(e.mem.f32(SETTINGS + 4), 100.0);
+}
+
 /// The setting commands through their records: get by name, -1 for a string setting's name or an
 /// unknown one, "SETTING NOT FOUND" in the console for an unknown one; set with a double (1), an
 /// unknown one or a string setting's name leaving the result.

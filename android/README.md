@@ -60,6 +60,8 @@ You can move, look and hold buttons at the same time. Slide across the D-pad to 
 
 You can also tap **Add mod** to unpack a local ZIP or 7z into `mods/`. Archives that need an installer with choices or scripts aren't supported.
 
+An enabled `.esp` doesn't mean its Windows DLL is running. For example, FOV Slider relies on commands from `MCM.dll` that nv-rs doesn't provide. The default **fixes** preset keeps your previous field of view if a script tries to set it to zero after VATS. This doesn't enable MCM. To allow the original writes, set `bNVSEFOVGuard=0` under `[nv-rs Fixes]` in `Fallout.ini`.
+
 Enabled mods are layered over the base game. Two kinds of order matter:
 
 - **File priority** follows the Mod Manager list: lower enabled mods override matching files above them. Drag a mod's handle (or tap its name for move actions) to reorder. The order is saved in `mods/.nv-rs-order`.

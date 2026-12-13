@@ -1037,6 +1037,9 @@ fn set_numeric_setting(e: &mut Engine, w: &[u32]) -> Ret {
             .unwrap_or(0.0);
         if let Some(name) = numeric_name(e, &read, "SetNumericGameSetting") {
             match find_setting(e, &name) {
+                Some(_) if nvse::commands::game::reject_invalid_fov(e, &name, value as f32) => {
+                    a.set_result(e, 0.0);
+                }
                 Some(setting) => {
                     setting_set(e, setting, value);
                     a.set_result(e, 1.0);

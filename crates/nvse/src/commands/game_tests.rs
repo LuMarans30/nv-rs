@@ -439,6 +439,37 @@ fn numeric_game_settings_set_as_the_dll_converts() {
     assert_eq!(l[0].0, b"SetNumericGameSetting >> NOT FOUND");
 }
 
+/// A VATS exit script may restore two unset variables. Keep the actual user values,
+/// not fixed defaults, and leave unrelated settings and vanilla writes alone.
+#[test]
+fn fov_guard_keeps_camera_settings_on_invalid_script_writes() {
+    let mut e = setup();
+    let name = "fDefaultWorldFOV:Display";
+    let world = setting(&mut e, SETTINGS + 0x300, name, 90.0f32.to_bits());
+    let first = setting(
+        &mut e,
+        SETTINGS + 0x340,
+        "fDefault1stPersonFOV:Display",
+        60.0f32.to_bits(),
+    );
+    tlist(&mut e, PREFS + 0x10c, &[world, first], SETTINGS + 0x400);
+    set_fov_guard(&mut e, true);
+    for invalid in [0.0, -1.0, 180.0, 360.0, f64::INFINITY, f64::NAN] {
+        assert_eq!(run(&mut e, 0x149d, 0, &[s(name), z(invalid)]), 0.0);
+        assert_eq!(e.mem.f32(world + 4), 90.0);
+    }
+    let restore = [s("FDEFAULT1STPERSONFOV:display"), z(0.0)];
+    assert_eq!(run(&mut e, 0x149d, 0, &restore), 0.0);
+    assert_eq!(e.mem.f32(first + 4), 60.0);
+    assert_eq!(run(&mut e, 0x149d, 0, &[s(name), z(105.5)]), 1.0);
+    assert_eq!(e.mem.f32(world + 4), 105.5);
+    assert_eq!(run(&mut e, 0x149d, 0, &[s("fGamma:Display"), z(0.0)]), 1.0);
+    assert_eq!(run(&mut e, 0x149c, 0, &[s("fGamma:Display")]), 0.0);
+    set_fov_guard(&mut e, false);
+    assert_eq!(run(&mut e, 0x149d, 0, &restore), 1.0);
+    assert_eq!(e.mem.f32(first + 4), 0.0);
+}
+
 /// INI settings: the preferences' list first, then the INI's, by name without case; empty nodes
 /// and nameless settings passed over; an empty name is not found when read; set in memory.
 #[test]

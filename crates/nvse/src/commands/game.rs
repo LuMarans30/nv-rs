@@ -145,6 +145,9 @@ pub struct State {
     /// The whole square that byte was cut from (0 with none): what the list and scan guard row
     /// draws.
     pub grids_square: u32,
+    /// The fixes preset's camera setting guard, shared with JIP's command overrides.
+    guard_fov: bool,
+    reported_bad_fov: bool,
 }
 
 impl Default for State {
@@ -154,8 +157,47 @@ impl Default for State {
             restarted_informed: HashSet::new(),
             grids_override: -1,
             grids_square: 0,
+            guard_fov: false,
+            reported_bad_fov: false,
         }
     }
+}
+
+/// Keep a script from replacing the player's camera angles with an invalid projection.
+pub fn set_fov_guard(e: &mut Engine, on: bool) {
+    e.ext::<Nvse>().game.guard_fov = on;
+}
+
+/// Check the float that would be stored (JIP accepts a double). A zero FOV collapses
+/// the frustum, e.g. when a mod restores uninitialized settings on leaving VATS.
+/// Reject the write rather than guessing the player's preferred FOV.
+pub fn reject_invalid_fov(e: &mut Engine, name: &[u8], value: f32) -> bool {
+    if value > 0.0 && value < 180.0 {
+        return false;
+    }
+    if ![
+        "fDefaultFOV:Display",
+        "fDefaultWorldFOV:Display",
+        "fDefault1stPersonFOV:Display",
+        "fPipboy1stPersonFOV:Display",
+    ]
+    .iter()
+    .any(|key| name.eq_ignore_ascii_case(key.as_bytes()))
+    {
+        return false;
+    }
+    let game = &mut e.ext::<Nvse>().game;
+    if !game.guard_fov {
+        return false;
+    }
+    if !game.reported_bad_fov {
+        eprintln!(
+            "nv-rs: ignored invalid script setting {}={value}; keeping the previous FOV (reported once)",
+            String::from_utf8_lossy(name)
+        );
+        game.reported_bad_fov = true;
+    }
+    true
 }
 
 /// Whether `QueueUIMessage` returns at once (xNVSE's `ret` at its entry): one flag for every
@@ -302,7 +344,11 @@ fn set_numeric_ini_setting(e: &mut Engine, w: &[u32]) -> Ret {
         return handled(true);
     }
     let name = name_arg(e, &read, "SetNumericIniSetting");
-    let value = f64::from(read.float(1, 0.0));
+    let value = read.float(1, 0.0);
+    if reject_invalid_fov(e, &name, value) {
+        return handled(true);
+    }
+    let value = f64::from(value);
     match ini_setting(e, &name) {
         0 => {
             if is_console_mode(e) {

@@ -49,6 +49,7 @@ pub static FIXES: &[Fix] = &[
     JG_INSTALLED,
     UIO,
     SCRIPT_ERROR_GUARD,
+    SCRIPT_FOV_GUARD,
     IMOD_EVENT_FORM_CHECK,
     INVENTORY_REFERENCE_CHECKS,
     SCRIPT_SIZE_CAPS,
@@ -424,6 +425,15 @@ fn install_script_error_guard(e: &mut Engine) {
     nvse::events::set_error_guard(e, true);
 }
 
+pub const SCRIPT_FOV_GUARD: Fix = Fix {
+    name: "script FOV guard",
+    env: "NV_NVSE_FOV_GUARD",
+    addresses: &[],
+    summary:
+        "ignore invalid camera FOV settings from scripts so the world stays visible after VATS",
+    install: |e| nvse::commands::game::set_fov_guard(e, true),
+};
+
 pub const IMOD_EVENT_FORM_CHECK: Fix = Fix {
     name: "image-space event form check",
     env: "NV_NVSE_IMOD_CHECK",
@@ -667,6 +677,7 @@ const NO_ADDRESS: &[&str] = &[
     JG_INSTALLED.name,
     UIO.name,
     SCRIPT_ERROR_GUARD.name,
+    SCRIPT_FOV_GUARD.name,
     IMOD_EVENT_FORM_CHECK.name,
     INVENTORY_REFERENCE_CHECKS.name,
     SCRIPT_SIZE_CAPS.name,
@@ -3140,6 +3151,30 @@ bSunShadowsCharacters=0
         // The other JIP rows still follow the preset.
         assert!(choices[1].is_on(&JIP_GAME_PATCHES));
         assert!(!choices[0].is_on(&JIP_GAME_PATCHES));
+    }
+
+    #[test]
+    fn script_fov_guard_follows_the_preset_and_overrides() {
+        let fixes = Choice::from_parts(None, no_env).unwrap();
+        let off = with_ini(None, "[nv-rs Fixes]\nbNVSEFOVGuard=0\n", &[]);
+        let on = Choice::from_parts(
+            None,
+            env_of(&[("NV_PRESET", "vanilla"), ("NV_NVSE_FOV_GUARD", "1")]),
+        )
+        .unwrap();
+        for (choice, expected) in [
+            (fixes, true),
+            (Choice::vanilla(), false),
+            (off, false),
+            (on, true),
+        ] {
+            let mut e = Engine::new();
+            install(&mut e, &choice);
+            assert_eq!(
+                nvse::commands::game::reject_invalid_fov(&mut e, b"fDefaultWorldFOV:Display", 0.0),
+                expected
+            );
+        }
     }
 
     /// The thread heap: on in the fixes preset, off in vanilla, `bThreadHeap` or `NV_THREAD_HEAP` over

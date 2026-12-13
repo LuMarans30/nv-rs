@@ -184,7 +184,7 @@ impl List {
 /// notes are for readers of Fallout.ini): the key, the name ([`LABEL_MAX`] with any
 /// [`EXPERIMENTAL`] mark), the text ([`ABOUT_MAX`]). No key names, values or engine words; a
 /// row with none here gets [`plain_of`] its note.
-const PLAIN: [(&str, &str, &str); 49] = [
+const PLAIN: [(&str, &str, &str); 50] = [
     ("bAmbientOcclusion", "Ambient occlusion", "A soft shade in corners, creases and where things meet the ground. Costs a little speed."),
     ("fAmbientOcclusionStrength", "Ambient occlusion strength", "How strong the ambient occlusion's shade is, from 0.1 (faint) to 1.0 (all of it)."),
     ("bSunShadows", "Sun shadows", "Objects cast shadows on the ground and on each other from the sun, and faintly from the moon at night, out to about 140 m. Costs about 1 ms a frame."),
@@ -225,6 +225,7 @@ const PLAIN: [(&str, &str, &str); 49] = [
     ("bJGEditorIDs", "Forms keep their editor names", "Every form keeps its editor name, so the console and scripts made from text find things by name, as with JohnnyGuitar NVSE."),
     ("bUIO", "UI Organizer built in", "UI mods' HUD and menu additions (the lists in their uio folder) are put into the menus, as with the UIO plugin."),
     ("bNVSEErrorGuard", "Script error loop fix", "An error inside a mod script's own error handling is not sent back to it again, so it cannot go round forever."),
+    ("bNVSEFOVGuard", "Script field of view fix", "Keep your current field of view when a mod tries to set an invalid angle, such as zero after VATS."),
     ("bNVSEImodCheck", "Screen effect end check", "Mods hear that a screen effect ended only when it really ran out, not for depth of field or blur."),
     ("bNVSEInvRefCheck", "Script item and door checks", "A mod script asking about an item, door or container with parts missing gets 0 instead of stopping the game."),
     ("bNVSESizeCaps", "Script size limits", "Lists and texts a mod script makes stop at a safe size, and a bad text format no longer ends the game."),
