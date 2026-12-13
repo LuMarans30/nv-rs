@@ -1,9 +1,6 @@
 package org.nvrs.android;
 
 import android.app.Activity;
-import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -24,41 +21,20 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
-/** A device-local layout, separate from the game's bindings and player data folder. */
+import static org.nvrs.android.TouchSettings.DEFAULT_DEAD;
+import static org.nvrs.android.TouchSettings.DEFAULT_GAIN;
+
+/** Edits a snapshot of the selected Player data folder's touch controls. */
 public final class TouchLayoutActivity extends Activity {
-    static final String LAYOUT = "org.nvrs.android.touch.v1";
-    static final String MENU_TAPS = "org.nvrs.android.menuTaps";
-    static final String TUNING = "org.nvrs.android.touchTuning";
     private static final int MOVE = 0, LOOK = 1;
-    private static final int DEFAULT_GAIN = 100, DEFAULT_DEAD = 24;
-    private static final String HORIZONTAL = "swipeX", VERTICAL = "swipeY", DEAD = "moveDeadZone";
-    private static final String[] NAMES = {"Move", "Look", "A", "B", "X", "Y", "D-pad",
-            "LB", "RB", "LT", "RT", "L3 · Sneak", "R3", "Back", "Start"};
-
-    private static SharedPreferences prefs(Context context) {
-        return context.getSharedPreferences("touch", MODE_PRIVATE);
-    }
-
-    static boolean menuTaps(Context context) {
-        return prefs(context).getBoolean(MENU_TAPS, true);
-    }
-
-    static void setMenuTaps(Context context, boolean enabled) {
-        prefs(context).edit().putBoolean(MENU_TAPS, enabled).apply();
-    }
-
-    // :game has a separate process and SharedPreferences cache. Send a snapshot with Play.
-    static void attach(Context context, Intent game) {
-        SharedPreferences saved = prefs(context);
-        game.putExtra(LAYOUT, saved.getString(LAYOUT, ""));
-        game.putExtra(MENU_TAPS, menuTaps(context));
-        game.putExtra(TUNING, saved.getInt(HORIZONTAL, DEFAULT_GAIN) + ","
-                + saved.getInt(VERTICAL, DEFAULT_GAIN) + "," + saved.getInt(DEAD, DEFAULT_DEAD));
-    }
+    private static final String LAYOUT = "layout", HORIZONTAL = "swipeX", VERTICAL = "swipeY", DEAD = "moveDeadZone";
+    private static final String[] NAMES = TouchSettings.CONTROLS;
+    private LauncherWork.Operation<TouchSettings> saving;
 
     // The same two alpha masks and draw list as the game, rendered here by Canvas.
     private static native byte[] atlas(int[] info);
@@ -81,7 +57,8 @@ public final class TouchLayoutActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         System.loadLibrary("nv_android_settings");
-        String layout = state == null ? prefs(this).getString(LAYOUT, "") : state.getString(LAYOUT, "");
+        TouchSettings saved = TouchStore.snapshot(getIntent());
+        String layout = state == null ? saved.layout : state.getString(LAYOUT, saved.layout);
         String[] parts = layout.split(";", -1);
         Arrays.fill(edits, "");
         System.arraycopy(parts, 0, edits, 0, Math.min(parts.length, edits.length));
@@ -130,12 +107,12 @@ public final class TouchLayoutActivity extends Activity {
         moveOptions = new LinearLayout(this);
         moveOptions.setOrientation(LinearLayout.VERTICAL);
         panel.addView(moveOptions);
-        deadZone = slider(moveOptions, "Movement dead zone", 0, 50, initial(state, DEAD, DEFAULT_DEAD));
+        deadZone = slider(moveOptions, "Movement dead zone", 0, 50, initial(state, DEAD, saved.deadZone));
         lookOptions = new LinearLayout(this);
         lookOptions.setOrientation(LinearLayout.VERTICAL);
         panel.addView(lookOptions);
-        horizontal = slider(lookOptions, "Horizontal sensitivity", 25, 250, initial(state, HORIZONTAL, DEFAULT_GAIN));
-        vertical = slider(lookOptions, "Vertical sensitivity", 25, 250, initial(state, VERTICAL, DEFAULT_GAIN));
+        horizontal = slider(lookOptions, "Horizontal sensitivity", 25, 250, initial(state, HORIZONTAL, saved.horizontal));
+        vertical = slider(lookOptions, "Vertical sensitivity", 25, 250, initial(state, VERTICAL, saved.vertical));
         resetStick = action(panel, "Reset stick", () -> {
             if (selected != MOVE && selected != LOOK) return;
             edits[selected] = "";
@@ -156,15 +133,43 @@ public final class TouchLayoutActivity extends Activity {
                     resetTuning(LOOK);
                     editor.refresh();
                 })));
-        save = action(menuActions, "Save", () -> {
-            prefs(this).edit().putString(LAYOUT, String.join(";", edits))
-                    .putInt(HORIZONTAL, horizontal.getProgress()).putInt(VERTICAL, vertical.getProgress())
-                    .putInt(DEAD, deadZone.getProgress()).apply();
-            finish();
-        });
+        save = action(menuActions, "Save", this::saveLayout);
         // FrameLayout measures the menu before the editor gets its first onSizeChanged.
         updateMenuOptions(null);
         setContentView(root);
+        @SuppressWarnings("unchecked")
+        LauncherWork.Operation<TouchSettings> pending =
+                (LauncherWork.Operation<TouchSettings>) getLastNonConfigurationInstance();
+        if (pending != null) watchSave(pending);
+    }
+
+    private void saveLayout() {
+        if (saving != null) return;
+        String layout = String.join(";", edits);
+        int x = horizontal.getProgress(), y = vertical.getProgress(), dead = deadZone.getProgress();
+        LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, getIntent().getData(),
+                current -> new TouchSettings(layout, x, y, dead, current.menuTaps));
+        if (op == null) Toast.makeText(this, "Another operation is in progress. Try again.", Toast.LENGTH_SHORT).show();
+        else watchSave(op);
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() { return saving; }
+
+    private void watchSave(LauncherWork.Operation<TouchSettings> op) {
+        saving = op;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        save.setText("Saving…");
+        op.future.whenComplete((settings, failure) -> {
+            if (isFinishing() || isDestroyed() || isChangingConfigurations()) return;
+            saving = null;
+            if (failure == null) {
+                finish();
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+                save.setText("Save");
+                Toast.makeText(this, LauncherWork.message(failure), Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void immersive() {
@@ -189,7 +194,7 @@ public final class TouchLayoutActivity extends Activity {
     }
 
     private int initial(Bundle state, String key, int fallback) {
-        return state == null ? prefs(this).getInt(key, fallback) : state.getInt(key, fallback);
+        return state == null ? fallback : state.getInt(key, fallback);
     }
 
     private void resetTuning(int stick) {
@@ -245,7 +250,8 @@ public final class TouchLayoutActivity extends Activity {
         } else if (selected == NONE) {
             selection.setText("Drag to move\nTap empty space to toggle this menu");
         } else if (editor.unit > 0) {
-            selection.setText(NAMES[selected] + "  " + editor.percent() + "%");
+            String name = NAMES[selected];
+            selection.setText((name.equals("L3") ? "L3 · Sneak" : name) + "  " + editor.percent() + "%");
         }
     }
 

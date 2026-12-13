@@ -1,13 +1,14 @@
 package org.nvrs.android;
 
 import android.content.Context;
+import android.content.Intent;
 
 import java.io.File;
 import java.io.IOException;
 
 /** Play keeps the launcher slot from profile validation through the launch decision. */
 final class PlayOperation {
-    static final LauncherWork.Results<String> RESULTS = new LauncherWork.Results<>();
+    static final LauncherWork.Results<Intent> RESULTS = new LauncherWork.Results<>();
     static final LauncherWork.Results<Void> CLEANUP = new LauncherWork.Results<>();
 
     static final class PlayerDataFailure extends IOException {
@@ -17,7 +18,7 @@ final class PlayOperation {
         }
     }
 
-    static LauncherWork.Operation<String> start(Context context) {
+    static LauncherWork.Operation<Intent> start(Context context) {
         Context app = context.getApplicationContext();
         return RESULTS.keep(LauncherWork.start(LauncherWork.Kind.PLAY, "Opening Player data folder…", op -> {
             File files = app.getFilesDir();
@@ -95,8 +96,16 @@ final class PlayOperation {
                 } else {
                     GameVfs.removeMods(files);
                 }
+                TouchSettings touch;
+                try {
+                    touch = TouchStore.readLocked(app, player);
+                } catch (IOException | RuntimeException e) {
+                    LaunchLog.line("Play: using default touch controls: " + e);
+                    touch = TouchSettings.DEFAULT;
+                }
                 LaunchLog.stage("Play: ready for " + profile);
-                return profile;
+                Intent launch = new Intent(app, GameActivity.class).putExtra(GameActivity.MODDED, "mods".equals(profile));
+                return TouchStore.attach(launch, touch);
             } catch (SecurityException e) {
                 throw new IOException("Android lost access to Player data. Select the folder again.", e);
             }

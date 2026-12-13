@@ -69,11 +69,13 @@ jobs:
             "$sources/ProfileSession.java" android/tests/android/util/Log.java \
             android/tests/SnapshotTest.java
           java -cp "$classes" org.nvrs.android.SnapshotTest
-      - name: Test Android player data paths on the host
+      - name: Test Android player data paths and touch settings on the host
         run: |
           classes=$(mktemp -d)
           sources=android/app/src/main/java/org/nvrs/android
-          javac -d "$classes" "$sources/PlayerDataPaths.java" android/tests/PlayerDataPathsTest.java
+          javac -d "$classes" "$sources/PlayerDataPaths.java" android/tests/PlayerDataPathsTest.java \
+            "$sources/TouchSettings.java" android/tests/TouchSettingsTest.java
           java -cp "$classes" org.nvrs.android.PlayerDataPathsTest
+          java -cp "$classes" org.nvrs.android.TouchSettingsTest
       - name: Check the workspace for Android
         run: cargo check --locked --target aarch64-linux-android --workspace

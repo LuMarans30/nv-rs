@@ -29,6 +29,12 @@ public final class SettingsActivity extends Page {
         return Tab.SETTINGS;
     }
 
+    private TouchSettings touch;
+    private Switch menuTaps;
+    private Button editTouch;
+    private TextView touchStatus;
+    private int touchRead;
+    private boolean touchNeedsReload;
     private final Switch[] flags = new Switch[COUNT];
     private EditText limit;
     private String[] draft = new String[COUNT];
@@ -170,10 +176,47 @@ public final class SettingsActivity extends Page {
 
     private void touchSection() {
         section("Touch controls");
-        Switch taps = toggle("Tap to click in menus");
-        taps.setChecked(TouchLayoutActivity.menuTaps(this));
-        taps.setOnCheckedChangeListener((v, checked) -> TouchLayoutActivity.setMenuTaps(this, checked));
-        button("Edit touch layout", () -> startActivity(new Intent(this, TouchLayoutActivity.class)));
+        menuTaps = toggle("Tap to click in menus");
+        menuTaps.setOnCheckedChangeListener((v, checked) -> {
+            if (touch == null || checked == touch.menuTaps) return;
+            int read = touchRead;
+            LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, displayTree, current ->
+                    new TouchSettings(current.layout, current.horizontal, current.vertical, current.deadZone, checked));
+            if (op == null) {
+                menuTaps.setChecked(touch.menuTaps);
+                showStatus(touchStatus, BUSY);
+                return;
+            }
+            op.future.whenComplete((saved, failure) -> {
+                if (!resumed || read != touchRead) return;
+                if (failure == null) touch = saved;
+                menuTaps.setChecked(touch.menuTaps);
+                showStatus(touchStatus, failure == null ? "" : LauncherWork.message(failure));
+            });
+            refreshUi();
+        });
+        editTouch = button("Edit touch layout", () -> {
+            Intent editor = new Intent(this, TouchLayoutActivity.class).setData(displayTree);
+            startActivity(TouchStore.attach(editor, touch));
+        });
+        touchStatus = statusLabel();
+    }
+
+    private void loadTouch() {
+        int read = ++touchRead;
+        touch = null;
+        showStatus(touchStatus, displayTree == null ? "Choose a Player data folder to configure touch controls." : "");
+        if (displayTree == null) return;
+        TouchStore.load(this, displayTree).whenComplete((settings, failure) -> runOnUiThread(() -> {
+            if (!resumed || read != touchRead) return;
+            if (failure == null) {
+                touch = settings;
+                menuTaps.setChecked(touch.menuTaps);
+            } else {
+                showStatus(touchStatus, LauncherWork.message(failure));
+            }
+            refreshUi();
+        }));
     }
 
     private void flag(int key, String title) {
@@ -507,6 +550,7 @@ public final class SettingsActivity extends Page {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        touchNeedsReload = true;
         displayNeedsReload = true;
         LauncherWork.addListener(workListener);
         refreshUi();
@@ -516,6 +560,7 @@ public final class SettingsActivity extends Page {
     protected void onPause() {
         resumed = false;
         LauncherWork.removeListener(workListener);
+        touchRead++;
         displayRead++;
         displayNeedsReload |= refreshingDisplay;
         refreshingDisplay = false;
@@ -534,7 +579,7 @@ public final class SettingsActivity extends Page {
         LauncherWork.Operation<Void> player = PlayerData.CHOICES.take();
         if (player != null) player.future.whenComplete((unused, failure) -> {
             playerMessage(failure == null ? "Player data folder is ready." : LauncherWork.message(failure), failure != null);
-            if (failure == null) displayNeedsReload = true;
+            if (failure == null) touchNeedsReload = displayNeedsReload = true;
         });
         LauncherWork.Operation<Void> game = GameFolder.CHOICES.take();
         if (game != null) game.future.whenComplete((unused, failure) ->
@@ -548,8 +593,14 @@ public final class SettingsActivity extends Page {
             displayTree = location.tree;
             draft = new String[COUNT];
             loaded = null;
-            displayNeedsReload = true;
+            touchNeedsReload = displayNeedsReload = true;
         }
+        if (!busy && touchNeedsReload) {
+            touchNeedsReload = false;
+            loadTouch();
+        }
+        menuTaps.setEnabled(!busy && touch != null);
+        editTouch.setEnabled(!busy && touch != null);
         LauncherWork.Operation<Profile.Values> saved = Profile.SAVES.take();
         if (saved != null) saved.future.whenComplete((values, failure) -> {
             if (failure != null) {

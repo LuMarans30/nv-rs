@@ -144,7 +144,7 @@ final class PlayerDataTree {
         for (Item item : items) {
             if (item.directory || !item.name.startsWith(PREVIOUS)) continue;
             String original = item.name.substring(PREVIOUS.length());
-            if (PlayerDataPaths.managed(base + original) && names.add(PlayerDataPaths.key(original)))
+            if (PlayerDataPaths.recoverable(base + original) && names.add(PlayerDataPaths.key(original)))
                 requireName(rename(item.uri, original), original);
         }
     }
@@ -763,7 +763,23 @@ final class PlayerDataTree {
     byte[] readIni(String name) throws IOException {
         if (!PlayerDataPaths.INI.equals(name) && !PlayerDataPaths.PREFS.equals(name))
             throw new IOException("Not a profile INI.");
-        Item file = resolve(name);
+        return readIni(name, resolve(name));
+    }
+
+    byte[] readTouchLayout() throws IOException {
+        List<Item> items = children(root);
+        Item file = findIn(items, PlayerDataPaths.TOUCH);
+        // A read-only visit to Settings must also see the last complete file after a crash.
+        if (file == null) file = findIn(items, PREVIOUS + PlayerDataPaths.TOUCH);
+        return readIni(PlayerDataPaths.TOUCH, file);
+    }
+
+    void writeTouchLayout(byte[] bytes) throws IOException {
+        checkWritable();
+        replace(root, PlayerDataPaths.TOUCH, out -> out.write(bytes));
+    }
+
+    private byte[] readIni(String name, Item file) throws IOException {
         if (file == null) return null;
         if (file.directory) throw new IOException(name + " is not a file.");
         try (java.io.InputStream in = resolver.openInputStream(file.uri)) {

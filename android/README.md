@@ -41,7 +41,9 @@ Tap the **Move** stick to set the gameplay movement dead zone (0–50%). The def
 
 The fullscreen preview uses the same artwork and positions as the game. Back and Start sit on either side of the console gesture area, and controls snap clear of that area when moved or resized.
 
-Turn **Tap to click in menus** off to stop taps outside the controls from acting as mouse clicks in menus. The D-pad, sticks, buttons and console gesture still work. Both touch settings are saved on this device and apply on the next Play.
+Turn **Tap to click in menus** off to stop taps outside the controls from acting as mouse clicks in menus. The D-pad, sticks, buttons and console gesture still work. Changes apply on the next Play.
+
+The layout, stick tuning and menu-tap setting are saved in **`nv-rs-touch-layout.ini`** in your **Player data** folder. Copy that file to another device's Player data folder to transfer your controls. After reinstalling, select the same folder to use them again. On upgrade, opening Settings or starting Play imports your previous device settings once, unless the folder already has a touch INI.
 
 - **Move:** touch and drag in the lower left or on the Move stick. The stick centres where your thumb lands.
 - **Look:** swipe across the right half, starting outside a button. Stop moving your thumb to stop turning.
@@ -97,6 +99,7 @@ Your Player data folder (e.g. `Documents/nv-rs/`) holds:
 - **`Saves/`**: `.fos` saves and matching `.nvse` companion files
 - **`Fallout.ini`**: main game configuration
 - **`FalloutPrefs.ini`**: display and user preferences
+- **`nv-rs-touch-layout.ini`**: touch controls, created when you save or import touch settings
 - **`mods/`**: your mod folders
 - **`nv-rs mod files/`**: files mods write during play, such as settings. Not a mod installation folder.
 
@@ -156,4 +159,4 @@ cargo test --locked -p nv-android -p nv-android-settings
 cargo check --locked --target aarch64-linux-android --workspace
 ```
 
-The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for mod ordering, legacy cleanup, Player data paths, profile locking, driver archives, and the snapshot codec, walk and index.
+The [Android check workflow](../.github/workflows/android.yml) also runs the Java host tests for mod ordering, legacy cleanup, Player data paths, touch settings, profile locking, driver archives, and the snapshot codec, walk and index.

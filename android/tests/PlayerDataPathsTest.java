@@ -10,6 +10,11 @@ public final class PlayerDataPathsTest {
                 "nv-rs mod files/../Fallout.ini", "nv-rs mod files/a\\b", "nv-rs mod files/a\0b",
                 "nv-rs mod files/.nvrs-sync-new-config.ini", "nv-rs mod files/config.ini.part",
                 "nv-rs mod files/", "nv-rs mod files//config.ini");
+        expect(false, "nv-rs-touch-layout.ini", "NV-RS-TOUCH-LAYOUT.INI");
+        if (!PlayerDataPaths.recoverable("NV-RS-TOUCH-LAYOUT.INI")
+                || PlayerDataPaths.recoverable("Saves/nv-rs-touch-layout.ini")
+                || PlayerDataPaths.recoverable("../nv-rs-touch-layout.ini"))
+            throw new AssertionError("Only the root touch layout is recoverable");
         System.out.println("Player data path checks passed");
     }
 

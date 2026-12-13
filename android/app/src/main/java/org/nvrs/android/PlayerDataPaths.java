@@ -8,6 +8,8 @@ final class PlayerDataPaths {
     static final String MOD_FILES = "nv-rs mod files";
     static final String INI = "Fallout.ini";
     static final String PREFS = "FalloutPrefs.ini";
+    // Launcher-only: recover interrupted replacements without granting game access.
+    static final String TOUCH = "nv-rs-touch-layout.ini";
     static final String TEMP_PREFIX = ".nvrs-sync-";
     private static final int MAX_DEPTH = 32;
 
@@ -16,6 +18,10 @@ final class PlayerDataPaths {
     static boolean safeName(String name) {
         return name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..")
                 && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
+    }
+
+    static boolean recoverable(String path) {
+        return TOUCH.equalsIgnoreCase(path) || managed(path);
     }
 
     static boolean managed(String path) {

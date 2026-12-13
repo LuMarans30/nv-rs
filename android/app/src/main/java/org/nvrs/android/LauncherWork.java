@@ -16,7 +16,7 @@ import java.util.function.Consumer;
 
 /** Serializes launcher operations, independently of any Activity. ProfileSession still guards :game. */
 final class LauncherWork {
-    enum Kind { PLAY, RECOVERY, PLAYER_CHECK, PLAYER_CHOOSE, GAME_CHOOSE, DISPLAY_SAVE, MOD_CHANGE, MOD_FOLDER, DRIVER }
+    enum Kind { PLAY, RECOVERY, PLAYER_CHECK, PLAYER_CHOOSE, GAME_CHOOSE, DISPLAY_SAVE, TOUCH_SAVE, MOD_CHANGE, MOD_FOLDER, DRIVER }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();

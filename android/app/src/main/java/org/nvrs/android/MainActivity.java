@@ -37,7 +37,7 @@ public final class MainActivity extends Page {
     private boolean resumed, launching, checkPlayerDataOnResume, pendingAutoScroll = true;
     private boolean troubleshootingOpen;
     private boolean pendingForceScroll;
-    private LauncherWork.Operation<String> requestedPlay;
+    private LauncherWork.Operation<Intent> requestedPlay;
     private String cleanupError;
     private int launchState, logReadId;
     private File shownLogFile;
@@ -65,7 +65,7 @@ public final class MainActivity extends Page {
         super.onCreate(state);
         // Only a configuration replacement receives this in-process request, never a cold start.
         @SuppressWarnings("unchecked")
-        LauncherWork.Operation<String> retained = (LauncherWork.Operation<String>) getLastNonConfigurationInstance();
+        LauncherWork.Operation<Intent> retained = (LauncherWork.Operation<Intent>) getLastNonConfigurationInstance();
         requestedPlay = retained;
         page("nv-rs", false);
         // After `page`, which starts the log: before it, a cold start would only reach logcat.
@@ -195,17 +195,16 @@ public final class MainActivity extends Page {
     }
 
     private void attachLaunchDecision() {
-        requestedPlay.onReady = profile -> {
+        requestedPlay.onReady = game -> {
             requestedPlay = null;
-            launchGame(profile);
+            launchGame(game);
         };
     }
 
-    private void launchGame(String profile) {
+    private void launchGame(Intent game) {
         if (!resumed || isFinishing() || isDestroyed()) return;
+        String profile = game.getBooleanExtra(GameActivity.MODDED, false) ? "mods" : "game";
         LaunchLog.stage("launching the game activity (" + profile + ")");
-        Intent game = new Intent(this, GameActivity.class).putExtra(GameActivity.MODDED, "mods".equals(profile));
-        TouchLayoutActivity.attach(this, game);
         startActivity(game);
         launching = true;
     }
@@ -373,14 +372,14 @@ public final class MainActivity extends Page {
             return;
         }
 
-        LauncherWork.Operation<String> finished = PlayOperation.RESULTS.take();
+        LauncherWork.Operation<Intent> finished = PlayOperation.RESULTS.take();
         if (finished != null) {
             // Play can finish between the old Home pausing and the replacement resuming.
             boolean shouldLaunch = finished == requestedPlay && finished.isLatest();
             if (finished == requestedPlay) requestedPlay = null;
             try {
-                String profile = finished.future.join();
-                if (shouldLaunch) launchGame(profile);
+                Intent game = finished.future.join();
+                if (shouldLaunch) launchGame(game);
             } catch (RuntimeException failure) {
                 showPlayFailure(LauncherWork.cause(failure));
             }

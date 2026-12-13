@@ -78,7 +78,7 @@ final class ModStore {
      * them writes nothing and reads no mod folder.
      */
     static String prepareForPlay(File files, PlayerDataTree player, GameDocumentTree game,
-            LauncherWork.Operation<String> op, String modsFingerprint, String baseFingerprint)
+            LauncherWork.Operation<?> op, String modsFingerprint, String baseFingerprint)
             throws IOException {
         GameImport.deleteTree(files.toPath().resolve(".mod-upload"));
         String key = pluginsKey(files, modsFingerprint, baseFingerprint);
