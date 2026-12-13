@@ -8,6 +8,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".TouchLayoutActivity" android:exported="false" android:screenOrientation="landscape" android:theme="@style/GameTheme" />
         <activity android:name=".ModManagerActivity" android:exported="false" />
         <activity android:name=".GameActivity" android:process=":game" android:exported="false" android:theme="@style/GameTheme" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="nv_android" />

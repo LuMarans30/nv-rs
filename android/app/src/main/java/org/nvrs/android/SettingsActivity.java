@@ -64,6 +64,7 @@ public final class SettingsActivity extends Page {
         workStatus = statusLabel();
         gameSection();
         playerDataSection();
+        touchSection();
         displaySection(state);
         driverSection();
         maintenanceSection();
@@ -165,6 +166,14 @@ public final class SettingsActivity extends Page {
         styleSwitch(this, control);
         body.addView(control);
         return control;
+    }
+
+    private void touchSection() {
+        section("Touch controls");
+        Switch taps = toggle("Tap to click in menus");
+        taps.setChecked(TouchLayoutActivity.menuTaps(this));
+        taps.setOnCheckedChangeListener((v, checked) -> TouchLayoutActivity.setMenuTaps(this, checked));
+        button("Edit touch layout", () -> startActivity(new Intent(this, TouchLayoutActivity.class)));
     }
 
     private void flag(int key, String title) {

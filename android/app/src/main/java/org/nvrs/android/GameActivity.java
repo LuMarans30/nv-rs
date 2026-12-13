@@ -56,6 +56,12 @@ public final class GameActivity extends NativeActivity {
                 LaunchLog.beginGame(this);
                 LaunchLog.stage("opening profile");
                 android.system.Os.setenv("NV_RS_PROFILE", modded ? "mods" : "game", true);
+                String layout = getIntent().getStringExtra(TouchLayoutActivity.LAYOUT);
+                android.system.Os.setenv("NV_ANDROID_TOUCH_LAYOUT", layout == null ? "" : layout, true);
+                String tuning = getIntent().getStringExtra(TouchLayoutActivity.TUNING);
+                android.system.Os.setenv("NV_ANDROID_TOUCH_TUNING", tuning == null ? "" : tuning, true);
+                boolean taps = getIntent().getBooleanExtra(TouchLayoutActivity.MENU_TAPS, true);
+                android.system.Os.setenv("NV_ANDROID_MENU_TAPS", taps ? "1" : "0", true);
                 profileInUse = ProfileSession.open(getFilesDir(), true);
                 LaunchLog.stage("opening game folder");
                 gameFiles = GameFolder.open(this);

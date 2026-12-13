@@ -204,7 +204,9 @@ public final class MainActivity extends Page {
     private void launchGame(String profile) {
         if (!resumed || isFinishing() || isDestroyed()) return;
         LaunchLog.stage("launching the game activity (" + profile + ")");
-        startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.MODDED, "mods".equals(profile)));
+        Intent game = new Intent(this, GameActivity.class).putExtra(GameActivity.MODDED, "mods".equals(profile));
+        TouchLayoutActivity.attach(this, game);
+        startActivity(game);
         launching = true;
     }
 
