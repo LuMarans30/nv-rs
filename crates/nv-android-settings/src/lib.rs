@@ -1,4 +1,4 @@
-//! Player settings are the profile's actual Fallout.ini, never a preference-store mirror.
+//! Player settings are the profile's actual INIs, never a preference-store mirror.
 #![cfg(any(target_os = "android", test))]
 
 mod mods;
@@ -6,67 +6,76 @@ mod mods;
 use game_profile::{game_ini, settings::ini_value};
 use std::io;
 
-const DISPLAY: &str = "nv-rs Display";
-const FPS: &str = "bShowFrameRate";
-const LIMIT: &str = "iFrameLimit";
-
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-enum Ini<'a> {
-    Read,
-    Write(&'a [u8]),
-    /// The game's `Fallout_default.ini`, asked only when the profile has no INI yet: on Android
-    /// the launcher reads it out of the selected SAF folder, never a copy.
-    Default,
-}
+// Order matches Profile.java. -1 in a request leaves a key alone, including
+// hand-written values outside the launcher's choices. Strength is in percent.
+const DISPLAY: [&str; 7] = [
+    "bShowFrameRate",
+    "iFrameLimit",
+    "bAmbientOcclusion",
+    "fAmbientOcclusionStrength",
+    "bSunShadows",
+    "bSunLightFromSky",
+    "bSunShadowsCharacters",
+];
+const PREFS: [&str; 3] = ["iSize W", "iSize H", "iMaxAnisotropy"];
+const COUNT: usize = DISPLAY.len() + PREFS.len();
 
-/// The Java caller holds the exclusive profile lock for edits. Reads never write.
-fn settings_with(
-    fps: Option<bool>,
-    limit: Option<u32>,
-    mut access: impl FnMut(Ini<'_>) -> io::Result<Option<Vec<u8>>>,
-) -> io::Result<(bool, u32)> {
-    let (bytes, existing) = match access(Ini::Read)? {
-        Some(b) => (b, true),
-        None => (
-            // Never install a settings-only INI in place of the game's full defaults.
-            access(Ini::Default)?.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "Select the game folder (including Fallout_default.ini) to configure this profile",
-                )
-            })?,
-            false,
-        ),
-    };
-    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+fn edit(bytes: &[u8], prefs: bool, fields: &mut [i64; COUNT]) -> io::Result<Option<Vec<u8>>> {
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if body.contains(&0) || body.starts_with(b"\xff\xfe") || body.starts_with(b"\xfe\xff") {
         return Err(invalid(
-            "Fallout.ini must be 8-bit or UTF-8; file left unchanged",
+            "Display INIs must be 8-bit or UTF-8; files left unchanged",
         ));
     }
+    let (section, keys, values) = if prefs {
+        ("Display", &PREFS[..], &mut fields[DISPLAY.len()..])
+    } else {
+        ("nv-rs Display", &DISPLAY[..], &mut fields[..DISPLAY.len()])
+    };
     // The edits insert ASCII only; retain the original encoding and any UTF-8 BOM.
     let mut text: String = body.iter().copied().map(char::from).collect();
-    if let Some(on) = fps {
-        text = game_ini::set_key(&text, DISPLAY, FPS, if on { "1" } else { "0" });
-    }
-    if let Some(n) = limit {
-        text = game_ini::set_key(&text, DISPLAY, LIMIT, &n.to_string());
-    }
-    if fps.is_some() || limit.is_some() {
-        let mut edited = bytes[..bytes.len() - body.len()].to_vec();
-        edited.extend(text.chars().map(|c| c as u8));
-        if !existing || edited != bytes {
-            access(Ini::Write(&edited))?;
+    let mut changed = false;
+    for (&key, value) in keys.iter().zip(values) {
+        if *value != -1 {
+            let formatted = match key {
+                "iSize W" | "iSize H" if (1..=16384).contains(value) => value.to_string(),
+                "iMaxAnisotropy" if matches!(*value, 0 | 2 | 4 | 8 | 15) => value.to_string(),
+                "iFrameLimit" if u32::try_from(*value).is_ok() => value.to_string(),
+                "fAmbientOcclusionStrength" if (10..=100).contains(value) => {
+                    format!("{:.2}", *value as f32 / 100.)
+                }
+                _ if key.starts_with('b') && matches!(*value, 0 | 1) => value.to_string(),
+                _ => return Err(invalid("Invalid display setting")),
+            };
+            text = game_ini::set_key(&text, section, key, &formatted);
+            changed = true;
         }
+        let raw = ini_value(&text, section, key).unwrap_or_default();
+        *value = match key {
+            "fAmbientOcclusionStrength" => (raw
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.7)
+                .clamp(0.1, 1.)
+                * 100.)
+                .round() as i64,
+            "iMaxAnisotropy" => raw.parse::<u32>().map(i64::from).unwrap_or(-1),
+            "bSunLightFromSky" | "bSunShadowsCharacters" => i64::from(raw != "0"),
+            _ if key.starts_with('b') => i64::from(raw == "1"),
+            _ => raw.parse::<u32>().unwrap_or(0).into(),
+        };
     }
-    let fps = ini_value(&text, DISPLAY, FPS) == Some("1");
-    let limit = ini_value(&text, DISPLAY, LIMIT)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    Ok((fps, limit))
+    if !changed {
+        return Ok(None);
+    }
+    let mut edited = bytes[..bytes.len() - body.len()].to_vec();
+    edited.extend(text.chars().map(|c| c as u8));
+    Ok(Some(edited))
 }
 
 #[cfg(target_os = "android")]
@@ -74,96 +83,35 @@ mod bridge {
     use super::*;
     use jni::{
         errors::ThrowRuntimeExAndDefault,
-        jni_sig, jni_str,
-        objects::{JByteArray, JClass, JObject, JString, JValue},
-        refs::Reference,
+        objects::{JByteArray, JClass, JLongArray},
         EnvUnowned,
     };
 
-    /// Returns the effective FPS display flag and frame limit, one value per line.
     #[no_mangle]
     pub extern "system" fn Java_org_nvrs_android_Profile_update<'a>(
         mut env: EnvUnowned<'a>,
         _: JClass<'a>,
-        _path: JString<'a>,
-        tree: JObject<'a>,
-        game: JObject<'a>,
-        fps: i32,
-        limit: i64,
-    ) -> JString<'a> {
+        input: JByteArray<'a>,
+        prefs: bool,
+        values: JLongArray<'a>,
+    ) -> JByteArray<'a> {
         env.with_env(|env| -> jni::errors::Result<_> {
-            let result = match (fps, limit) {
-                (-1..=1, -1..=4294967295) => settings_with(
-                    (fps >= 0).then_some(fps == 1),
-                    u32::try_from(limit).ok(),
-                    |op| {
-                        let perform = || -> jni::errors::Result<Option<Vec<u8>>> {
-                            match op {
-                                Ini::Read if tree.is_null() => Ok(None),
-                                Ini::Read => {
-                                    let bytes = env
-                                        .call_method(
-                                            &tree,
-                                            jni_str!("readIni"),
-                                            jni_sig!("()[B"),
-                                            &[],
-                                        )?
-                                        .l()?;
-                                    if bytes.is_null() {
-                                        return Ok(None);
-                                    }
-                                    let bytes = JByteArray::cast_local(env, bytes)?;
-                                    Ok(Some(env.convert_byte_array(&bytes)?))
-                                }
-                                Ini::Write(bytes) => {
-                                    let ini = env.new_string("Fallout.ini")?;
-                                    let bytes = env.byte_array_from_slice(bytes)?;
-                                    env.call_method(
-                                        &tree,
-                                        jni_str!("writeFile"),
-                                        jni_sig!("(Ljava/lang/String;[B)V"),
-                                        &[JValue::Object(&ini), JValue::Object(&bytes)],
-                                    )?
-                                    .v()?;
-                                    Ok(None)
-                                }
-                                Ini::Default => {
-                                    if game.is_null() {
-                                        return Ok(None);
-                                    }
-                                    let bytes = env
-                                        .call_method(
-                                            &game,
-                                            jni_str!("readDefaultIni"),
-                                            jni_sig!("()[B"),
-                                            &[],
-                                        )?
-                                        .l()?;
-                                    if bytes.is_null() {
-                                        return Ok(None);
-                                    }
-                                    let bytes = JByteArray::cast_local(env, bytes)?;
-                                    Ok(Some(env.convert_byte_array(&bytes)?))
-                                }
-                            }
-                        };
-                        let mut perform = perform;
-                        perform().map_err(|e| io::Error::other(e.to_string()))
-                    },
-                ),
-                _ => Err(invalid("Invalid frame rate setting")),
-            };
-            match result {
-                Ok((fps, limit)) => env.new_string(format!("{}\n{limit}", u8::from(fps))),
-                Err(_) if env.exception_check() => Err(jni::errors::Error::JavaException),
+            let mut fields = [-1; COUNT];
+            values.get_region(env, 0, &mut fields)?;
+            let bytes = env.convert_byte_array(&input)?;
+            let result = match edit(&bytes, prefs, &mut fields) {
+                Ok(Some(out)) => env.byte_array_from_slice(&out)?,
+                Ok(None) => JByteArray::default(),
                 Err(e) => {
                     env.throw_new(
                         jni::jni_str!("java/io/IOException"),
                         jni::strings::JNIString::from(e.to_string()),
                     )?;
-                    Err(jni::errors::Error::JavaException)
+                    return Err(jni::errors::Error::JavaException);
                 }
-            }
+            };
+            values.set_region(env, 0, &fields)?;
+            Ok(result)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
     }
@@ -173,56 +121,82 @@ mod bridge {
 mod tests {
     use super::*;
 
-    fn access(
-        profile: &mut Option<Vec<u8>>,
-        default: &Option<Vec<u8>>,
-        op: Ini<'_>,
-    ) -> io::Result<Option<Vec<u8>>> {
-        match op {
-            Ini::Read => Ok(profile.clone()),
-            Ini::Write(bytes) => {
-                *profile = Some(bytes.to_vec());
-                Ok(None)
-            }
-            Ini::Default => Ok(default.clone()),
+    #[test]
+    fn edits_preserve_bom_first_section_and_unrelated_values() {
+        let ini = b"\xef\xbb\xbf[nv-rs Display]\r\nbShowFrameRate=1\r\n; Jos\xe9\r\nfAmbientOcclusionStrength=0.735\r\n[nv-rs Display]\r\nbShowFrameRate=1\r\n";
+        let mut values = [-1; COUNT];
+        assert_eq!(edit(ini, false, &mut values).unwrap(), None);
+        assert_eq!(values, [1, 0, 0, 74, 0, 1, 1, -1, -1, -1]);
+        let mut changes = [-1; COUNT];
+        changes[0] = 0;
+        let mut expected = ini.to_vec();
+        expected[ini.iter().position(|b| *b == b'1').unwrap()] = b'0';
+        assert_eq!(edit(ini, false, &mut changes).unwrap(), Some(expected));
+    }
+
+    #[test]
+    fn settings_round_trip_and_stay_in_the_right_file() {
+        let mut fields = [1, 60, 1, 35, 1, 0, 0, 1920, 1080, 8];
+        let original = fields;
+        let ini = edit(b"[General]\r\nname=Jos\xe9\r\n", false, &mut fields)
+            .unwrap()
+            .unwrap();
+        let prefs = edit(b"[Display]\niMultiSample=0\n", true, &mut fields)
+            .unwrap()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&ini).contains("iSize"));
+        assert!(String::from_utf8_lossy(&ini).contains("name=Jos\u{fffd}"));
+        let text = std::str::from_utf8(&prefs).unwrap();
+        assert!(text.contains("iMultiSample=0") && !text.contains("nv-rs Display"));
+        let mut read = [-1; COUNT];
+        assert_eq!(edit(&ini, false, &mut read).unwrap(), None);
+        assert_eq!(edit(&prefs, true, &mut read).unwrap(), None);
+        assert_eq!(read, original);
+    }
+
+    #[test]
+    fn graphics_reset_uses_display_defaults_and_high_filter_without_replacing_other_keys() {
+        let mut defaults = [-1; COUNT];
+        assert_eq!(edit(b"", false, &mut defaults).unwrap(), None);
+        assert_eq!(defaults, [0, 0, 0, 70, 0, 1, 1, -1, -1, -1]);
+        let ini = edit(
+            b"[nv-rs Display]\niMenuFrameLimit=45\n",
+            false,
+            &mut defaults,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(std::str::from_utf8(&ini)
+            .unwrap()
+            .contains("iMenuFrameLimit=45\n"));
+        let high = b"[Display]\niSize W=1280\niSize H=720\niMaxAnisotropy=8\niMultiSample=4\n";
+        assert_eq!(edit(high, true, &mut defaults).unwrap(), None);
+        defaults[DISPLAY.len()..DISPLAY.len() + 2].copy_from_slice(&[2772, 1280]);
+        let prefs = edit(
+            b"[Display]\niMultiSample=0\niMaxAnisotropy=2\n",
+            true,
+            &mut defaults,
+        )
+        .unwrap()
+        .unwrap();
+        let text = std::str::from_utf8(&prefs).unwrap();
+        for (key, value) in [
+            ("iSize W", "2772"),
+            ("iSize H", "1280"),
+            ("iMaxAnisotropy", "8"),
+            ("iMultiSample", "0"),
+        ] {
+            assert_eq!(ini_value(text, "Display", key), Some(value));
         }
     }
 
     #[test]
-    fn settings_preserve_a_bom_and_edit_the_first_section_in_place() {
-        let mut profile = Some(
-            "\u{feff}[nv-rs Display]\r\nbShowFrameRate=1\r\n; 日本語\r\n"
-                .as_bytes()
-                .to_vec(),
-        );
-        let default = None;
-        let settings =
-            settings_with(Some(false), None, |op| access(&mut profile, &default, op)).unwrap();
-        assert_eq!(settings, (false, 0));
-        assert_eq!(
-            profile.unwrap(),
-            "\u{feff}[nv-rs Display]\r\nbShowFrameRate=0\r\n; 日本語\r\n".as_bytes()
-        );
-    }
-
-    #[test]
-    fn reads_do_not_write_and_first_edit_uses_the_game_defaults() {
-        // The launcher supplies these bytes from the selected SAF folder, never a copy.
-        let mut default_ini: Option<Vec<u8>> = None;
-        let mut profile = None;
-        let run = |profile: &mut Option<Vec<u8>>, default_ini: &Option<Vec<u8>>, fps, limit| {
-            settings_with(fps, limit, |op| access(profile, default_ini, op))
-        };
-        assert!(run(&mut profile, &default_ini, Some(true), None).is_err());
-        let template = b"[General]\r\nname=Jos\xe9\r\n".to_vec();
-        default_ini = Some(template.clone());
-        let result = run(&mut profile, &default_ini, None, None).unwrap();
-        assert_eq!(result, (false, 0));
-        assert!(profile.is_none());
-        run(&mut profile, &default_ini, Some(false), Some(60)).unwrap();
-        let result = run(&mut profile, &default_ini, None, None).unwrap();
-        assert_eq!(result, (false, 60));
-        assert!(profile.unwrap().starts_with(&template));
-        assert_eq!(default_ini.unwrap(), template);
+    fn invalid_edits_and_wide_text_are_rejected() {
+        assert!(edit(b"\xff\xfe[\0", false, &mut [-1; COUNT]).is_err());
+        for (index, bad) in [(0, 2), (1, 4294967296), (3, 101), (7, 0), (9, 9)] {
+            let mut changes = [-1; COUNT];
+            changes[index] = bad;
+            assert!(edit(b"", index >= DISPLAY.len(), &mut changes).is_err());
+        }
     }
 }

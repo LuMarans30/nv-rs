@@ -221,19 +221,19 @@ final class GameDocumentTree {
         }
     }
 
-    /** The game's `Fallout_default.ini`, read only when a profile has no INI yet. */
-    byte[] readDefaultIni() throws IOException {
+    /** The game's first-run template, or the High preset when resetting graphics. */
+    byte[] readPresetIni(String name) throws IOException {
         if (!rootAvailable()) return null;
-        SnapshotCodec.Entry ini = find(children(rootId), GameImport.DEFAULT_INI, false);
+        SnapshotCodec.Entry ini = find(children(rootId), name, false);
         if (ini == null) return null;
         Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, ini.id);
         try (InputStream in = resolver.openInputStream(doc)) {
-            if (in == null) throw new IOException("Cannot read " + GameImport.DEFAULT_INI + ".");
+            if (in == null) throw new IOException("Cannot read " + name + ".");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             for (int n; (n = in.read(buffer)) != -1;) {
                 if (out.size() + n > MAX_SMALL_FILE) {
-                    throw new IOException(GameImport.DEFAULT_INI + " is larger than 256 KiB.");
+                    throw new IOException(name + " is larger than 256 KiB.");
                 }
                 out.write(buffer, 0, n);
             }

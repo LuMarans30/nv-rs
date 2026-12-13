@@ -7,14 +7,26 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Objects;
 
 /** Read or edit the actual game profile on a single IO thread, never SharedPreferences. */
 final class Profile {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     static final LauncherWork.Results<Values> SAVES = new LauncherWork.Results<>();
-    // Snapshot for the first frame; Fallout.ini is still the source of truth.
     private static volatile Values cached;
+
+    // Matches DISPLAY and PREFS in nv-android-settings. -1 leaves a key alone.
+    static final int FPS = 0, LIMIT = 1, AO = 2, STRENGTH = 3, SHADOWS = 4,
+            SKY = 5, CHARACTERS = 6, WIDTH = 7, HEIGHT = 8, FILTER = 9, COUNT = 10;
+
+    static final long[] FILTER_LEVELS = {0, 2, 4, 8, 15};
+
+    static long[] unchanged() {
+        long[] fields = new long[COUNT];
+        Arrays.fill(fields, -1);
+        return fields;
+    }
 
     static Values cached(Uri tree) {
         Values values = cached;
@@ -23,24 +35,43 @@ final class Profile {
 
     static void clearCache() { cached = null; }
 
-    private static native String update(String files, PlayerDataTree tree, GameDocumentTree game,
-            int showFps, long limit) throws IOException;
+    /** Fills fields with effective values and returns replacement bytes only for an edit. */
+    private static native byte[] update(byte[] input, boolean prefs, long[] fields) throws IOException;
 
-    private static Values updateValues(String path, PlayerDataTree tree, GameDocumentTree game,
-            int fps, long limit) throws IOException {
-        return new Values(tree == null ? null : tree.treeUri(), update(path, tree, game, fps, limit));
+    private static Values updateValues(PlayerDataTree tree, GameDocumentTree game, long[] changes)
+            throws IOException {
+        byte[] ini = tree == null ? null : tree.readIni(PlayerDataPaths.INI);
+        if (ini == null && game != null) ini = game.readPresetIni(GameImport.DEFAULT_INI);
+        if (ini == null) throw new IOException(
+                "Select the game folder (including Fallout_default.ini) to configure this profile");
+        // Play seeds FalloutPrefs.ini from high.ini with the device's safe first-run settings.
+        // Never create a partial preferences file that bypasses that initialization.
+        byte[] prefs = tree == null ? null : tree.readIni(PlayerDataPaths.PREFS);
+        if (prefs == null && (changes[WIDTH] != -1 || changes[HEIGHT] != -1 || changes[FILTER] != -1))
+            throw new IOException("Play once before changing resolution or texture filtering.");
+        long[] fields = changes.clone();
+        byte[] edited = update(ini, false, fields);
+        byte[] editedPrefs = prefs == null ? null : update(prefs, true, fields);
+        if (edited != null) tree.writeFile(PlayerDataPaths.INI, edited);
+        if (editedPrefs != null) {
+            try {
+                tree.writeFile(PlayerDataPaths.PREFS, editedPrefs);
+            } catch (IOException | RuntimeException e) {
+                if (edited == null) throw e;
+                throw new IOException("Fallout.ini was saved, but FalloutPrefs.ini could not be saved: "
+                        + LauncherWork.message(e), e);
+            }
+        }
+        return new Values(tree == null ? null : tree.treeUri(), fields);
     }
 
     interface Result { void done(Values values, String error); }
     static final class Values {
         final Uri tree;
-        final boolean fps;
-        final long limit;
-        Values(Uri tree, String result) {
+        final long[] fields;
+        Values(Uri tree, long[] fields) {
             this.tree = tree;
-            String[] fields = result.split("\n", 2);
-            fps = fields[0].equals("1");
-            limit = Long.parseLong(fields[1]);
+            this.fields = fields;
         }
     }
 
@@ -51,8 +82,7 @@ final class Profile {
             String error = null;
             try {
                 System.loadLibrary("nv_android_settings");
-                values = updateValues(app.getFilesDir().getAbsolutePath(),
-                        PlayerData.open(app), GameFolder.open(app), -1, -1);
+                values = updateValues(PlayerData.open(app), GameFolder.open(app), unchanged());
                 cached = values;
             } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
                 error = LauncherWork.message(e);
@@ -65,8 +95,29 @@ final class Profile {
         });
     }
 
-    // -1 leaves a key alone. Check the baseline's tree again under the profile lock.
-    static LauncherWork.Operation<Values> save(Context context, Uri expectedTree, int fps, long limit) {
+    static LauncherWork.Operation<Values> reset(Context context, Values current, int width, int height) {
+        return write(context, current.tree, game -> {
+            // Ask the normal INI reader for its defaults rather than duplicating them here.
+            long[] defaults = unchanged();
+            update(new byte[0], false, defaults);
+            if (current.fields[WIDTH] != -1) {
+                byte[] high = game == null ? null : game.readPresetIni("high.ini");
+                if (high != null) update(high, true, defaults);
+                defaults[WIDTH] = width;
+                defaults[HEIGHT] = height;
+                if (Arrays.binarySearch(FILTER_LEVELS, defaults[FILTER]) < 0) defaults[FILTER] = 0;
+            }
+            return defaults;
+        });
+    }
+
+    static LauncherWork.Operation<Values> save(Context context, Uri expectedTree, long[] changes) {
+        return write(context, expectedTree, game -> changes);
+    }
+
+    private interface Edits { long[] make(GameDocumentTree game) throws IOException; }
+
+    private static LauncherWork.Operation<Values> write(Context context, Uri expectedTree, Edits edits) {
         Context app = context.getApplicationContext();
         return SAVES.keep(LauncherWork.start(LauncherWork.Kind.DISPLAY_SAVE, "Saving display settings…", op -> {
             System.loadLibrary("nv_android_settings");
@@ -76,12 +127,15 @@ final class Profile {
                 if (tree == null || !tree.treeUri().equals(expectedTree)) {
                     throw new IOException("The Player data folder changed. Reload the display settings and try again.");
                 }
-                if (fps != -1 || limit != -1) {
+                GameDocumentTree game = GameFolder.open(app);
+                long[] changes = edits.make(game);
+                if (Arrays.stream(changes).anyMatch(value -> value != -1)) {
+                    clearCache();
+                    // Recover interrupted replacements before reading either INI as the edit baseline.
                     tree.checkWritable();
                     tree.ensureProfileDirectories();
                 }
-                values = updateValues(app.getFilesDir().getAbsolutePath(), tree,
-                        GameFolder.open(app), fps, limit);
+                values = updateValues(tree, game, changes);
             }
             cached = values;
             return values;

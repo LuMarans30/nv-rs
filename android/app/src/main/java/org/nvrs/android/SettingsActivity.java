@@ -3,6 +3,8 @@ package org.nvrs.android;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Point;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -19,19 +21,24 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 
+import static org.nvrs.android.Profile.*;
+
 public final class SettingsActivity extends Page {
     @Override
     Tab activeTab() {
         return Tab.SETTINGS;
     }
 
-    private Switch fps;
+    private final Switch[] flags = new Switch[COUNT];
     private EditText limit;
-    private Button save;
+    private String[] draft = new String[COUNT];
+    private Button resolution, save, reset;
+    private GraphicsSlider filter, strength;
+    private TextView prefsHint;
     private TextView status, workStatus;
     private Profile.Values loaded;
     private Uri displayTree;
-    private boolean fpsEdited, limitEdited, syncingDisplay;
+    private boolean syncingDisplay;
     private boolean resumed, refreshingDisplay, displayNeedsReload = true;
     private int displayRead;
     private static final int PICK_DRIVER = 8;
@@ -150,18 +157,26 @@ public final class SettingsActivity extends Page {
             playerMessage("Open this location with your file manager.", true);
     }
 
-    private void displaySection(Bundle state) {
-        section("Display");
-        fps = new Switch(this);
-        fps.setText("Show frame rate");
-        fps.setMinHeight(dp(48));
-        fps.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        styleSwitch(this, fps);
-        fps.setOnCheckedChangeListener((view, checked) -> {
-            if (!syncingDisplay) fpsEdited = true;
-        });
-        body.addView(fps);
+    private Switch toggle(String text) {
+        Switch control = new Switch(this);
+        control.setText(text);
+        control.setMinHeight(dp(48));
+        control.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        styleSwitch(this, control);
+        body.addView(control);
+        return control;
+    }
 
+    private void flag(int key, String title) {
+        flags[key] = toggle(title);
+        flags[key].setOnCheckedChangeListener((v, checked) -> {
+            if (syncingDisplay) return;
+            draft[key] = checked ? "1" : "0";
+            updateDisplayControls();
+        });
+    }
+
+    private void frameLimit() {
         LinearLayout limitRow = new LinearLayout(this);
         limitRow.setOrientation(LinearLayout.HORIZONTAL);
         limitRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -209,26 +224,141 @@ public final class SettingsActivity extends Page {
         });
         limitRow.addView(limit, new LinearLayout.LayoutParams(dp(96), -2));
 
-        save = primaryButton("Apply display", this::save);
-        status = statusLabel();
-        status.setTextColor(ERROR_INK);
-        status.setPadding(0, dp(8), 0, 0);
         onTextChanged(limit, () -> {
             if (!syncingDisplay) {
-                limitEdited = true;
+                draft[LIMIT] = limit.getText().toString();
                 displayError(null);
             }
         });
+    }
 
+    private void displaySection(Bundle state) {
+        section("Graphics & display");
+        resolution = button("Resolution", this::chooseResolution);
+        filter = new GraphicsSlider(FILTER, "Anisotropic filtering");
+        prefsHint = statusLabel();
+        flag(AO, "Ambient occlusion");
+        strength = new GraphicsSlider(STRENGTH, "Occlusion strength");
+        flag(SHADOWS, "Sun shadows");
+        flag(SKY, "Follow sun and moon position");
+        flag(CHARACTERS, "Characters cast sun shadows");
+        flag(FPS, "Show frame rate");
+        frameLimit();
+        save = primaryButton("Apply graphics", this::save);
+        reset = button("Reset graphics", this::resetGraphics);
+        status = statusLabel();
+        status.setTextColor(ERROR_INK);
+        status.setPadding(0, dp(8), 0, 0);
         displayTree = PlayerData.location(this).tree;
-        loaded = Profile.cached(displayTree);
-        fpsEdited = state != null && state.containsKey("fps");
-        limitEdited = state != null && state.containsKey("limit");
-        boolean initialFps = loaded != null && loaded.fps;
-        String initialLimit = loaded == null ? "" : Long.toString(loaded.limit);
-        syncDisplay(fpsEdited ? state.getBoolean("fps") : initialFps,
-                limitEdited ? state.getString("limit", "") : initialLimit);
+        if (state != null && Objects.equals(displayTree, state.getParcelable("displayTree"))) {
+            String[] restored = state.getStringArray("displayDraft");
+            if (restored != null && restored.length == COUNT) draft = restored;
+        }
+        show(Profile.cached(displayTree));
         updateDisplayControls();
+    }
+
+    private static String option(int key, long value) {
+        if (key == STRENGTH) return value + "%";
+        return value < 0 ? "Game default" : value == 0 ? "Off" : value + "×";
+    }
+
+    private final class GraphicsSlider {
+        private final int key;
+        private final String title;
+        private final TextView caption;
+        private final SeekBar bar = new SeekBar(SettingsActivity.this);
+
+        GraphicsSlider(int key, String title) {
+            this.key = key;
+            this.title = title;
+            caption = label(title);
+            caption.setPadding(0, dp(8), 0, 0);
+            caption.setTextColor(controlInk());
+            caption.setTypeface(Typeface.MONOSPACE);
+            bar.setContentDescription(title);
+            bar.setProgressTintList(controlInk());
+            bar.setThumbTintList(controlInk());
+            bar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+            bar.setMin(key == FILTER ? 0 : 10);
+            bar.setMax(key == FILTER ? FILTER_LEVELS.length - 1 : 100);
+            bar.setKeyProgressIncrement(1);
+            body.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {
+                    if (!fromUser) return;
+                    long value = key == FILTER ? FILTER_LEVELS[progress] : progress;
+                    draft[key] = Long.toString(value);
+                    describe(value);
+                }
+                @Override public void onStartTrackingTouch(SeekBar view) {}
+                @Override public void onStopTrackingTouch(SeekBar view) {}
+            });
+        }
+
+        private void describe(long value) {
+            String text = option(key, value);
+            caption.setText(title + ": " + text);
+            if (android.os.Build.VERSION.SDK_INT >= 30) bar.setStateDescription(text);
+        }
+
+        void showValue(long value) {
+            // Approximate hand-written filtering values on the track, not in the file or label.
+            if (key == FILTER) {
+                int nearest = 0;
+                for (int i = 1; i < FILTER_LEVELS.length; i++) {
+                    if (Math.abs(value - FILTER_LEVELS[i]) < Math.abs(value - FILTER_LEVELS[nearest])) nearest = i;
+                }
+                bar.setProgress(nearest);
+            } else {
+                bar.setProgress((int) value);
+            }
+            describe(value);
+        }
+
+        void setEnabled(boolean enabled) {
+            bar.setEnabled(enabled);
+            caption.setEnabled(enabled);
+        }
+    }
+
+    private Point nativeResolution() {
+        Point size = new Point();
+        getWindowManager().getDefaultDisplay().getRealSize(size);
+        return new Point(Math.max(size.x, size.y), Math.min(size.x, size.y));
+    }
+
+    private void resetGraphics() {
+        Profile.Values current = loaded;
+        if (current == null || !reset.isEnabled()) return;
+        showDialog(this, dialogBuilder(this, "Reset graphics?")
+                .setMessage("Restore native resolution, default filtering, lighting and frame limits. "
+                        + "This saves immediately and replaces unsaved graphics changes. Touch controls and GPU driver stay unchanged.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Reset", (dialog, which) -> {
+                    if (!reset.isEnabled() || !Objects.equals(displayTree, current.tree)) return;
+                    Point size = nativeResolution();
+                    displayError(null);
+                    if (Profile.reset(this, current, size.x, size.y) == null) displayError(BUSY);
+                    refreshUi();
+                }));
+    }
+
+    private void chooseResolution() {
+        Point size = nativeResolution();
+        int w = size.x, h = size.y;
+        int[] percentages = {100, 90, 80, 75, 67, 60, 50};
+        int[] widths = new int[percentages.length], heights = new int[percentages.length];
+        String[] labels = new String[percentages.length];
+        for (int i = 0; i < labels.length; i++) {
+            widths[i] = Math.round(w * percentages[i] / 100f);
+            heights[i] = Math.round(h * percentages[i] / 100f);
+            labels[i] = (i == 0 ? "Native" : percentages[i] + "%") + "  ·  " + widths[i] + " × " + heights[i];
+        }
+        showChoices(this, "Game resolution", labels, (dialog, i) -> {
+            draft[WIDTH] = Integer.toString(widths[i]);
+            draft[HEIGHT] = Integer.toString(heights[i]);
+            show(loaded);
+        });
     }
 
     private static void onTextChanged(EditText input, Runnable changed) {
@@ -311,7 +441,6 @@ public final class SettingsActivity extends Page {
         int read = ++displayRead;
         refreshingDisplay = true;
         updateDisplayControls();
-        displayError(null);
         Profile.load(this, (values, error) -> {
             if (!resumed || read != displayRead) return;
             refreshingDisplay = false;
@@ -408,14 +537,18 @@ public final class SettingsActivity extends Page {
 
         if (!Objects.equals(displayTree, location.tree)) {
             displayTree = location.tree;
+            draft = new String[COUNT];
             loaded = null;
             displayNeedsReload = true;
         }
         LauncherWork.Operation<Profile.Values> saved = Profile.SAVES.take();
         if (saved != null) saved.future.whenComplete((values, failure) -> {
-            if (failure != null) displayError(LauncherWork.message(failure));
-            else if (Objects.equals(displayTree, values.tree)) {
-                fpsEdited = limitEdited = false;
+            if (failure != null) {
+                // The two INIs publish separately. Keep the draft, but refresh its baseline.
+                displayNeedsReload = true;
+                displayError(LauncherWork.message(failure));
+            } else if (Objects.equals(displayTree, values.tree)) {
+                draft = new String[COUNT];
                 show(values);
                 displayNeedsReload = false;
                 Toast.makeText(this, "Display settings saved", Toast.LENGTH_SHORT).show();
@@ -423,6 +556,7 @@ public final class SettingsActivity extends Page {
         });
         if (!busy && displayNeedsReload && !refreshingDisplay) {
             displayNeedsReload = false;
+            if (saved == null) displayError(null);
             loadDisplay();
         }
         updateDisplayControls();
@@ -543,20 +677,24 @@ public final class SettingsActivity extends Page {
 
     private void save() {
         if (!save.isEnabled() || loaded == null || LauncherWork.active() != null) return;
-        long n;
-        try {
-            n = Long.parseLong(limit.getText().toString().trim());
-        } catch (NumberFormatException ignored) {
-            n = -1;
+        long[] changes = Profile.unchanged();
+        for (int i = 0; i < COUNT; i++) {
+            if (draft[i] == null) continue;
+            long n;
+            try {
+                n = Long.parseLong(draft[i].trim());
+            } catch (NumberFormatException ignored) {
+                n = -1;
+            }
+            if (n < 0 || n > 0xffffffffL) {
+                displayError("Enter a whole number from 0 to 4294967295.");
+                if (i == LIMIT) limit.requestFocus();
+                return;
+            }
+            if (n != loaded.fields[i]) changes[i] = n;
         }
-        if (n < 0 || n > 0xffffffffL) {
-            displayError("Enter a whole number from 0 to 4294967295.");
-            limit.requestFocus();
-            return;
-        }
-        int changeFps = fps.isChecked() == loaded.fps ? -1 : (fps.isChecked() ? 1 : 0);
         displayError(null);
-        if (Profile.save(this, loaded.tree, changeFps, n == loaded.limit ? -1 : n) == null) displayError(BUSY);
+        if (Profile.save(this, loaded.tree, changes) == null) displayError(BUSY);
         refreshUi();
     }
 
@@ -564,34 +702,49 @@ public final class SettingsActivity extends Page {
         showStatus(status, error == null ? "" : error);
     }
 
-    private void show(Profile.Values values) {
-        loaded = values;
-        syncDisplay(fpsEdited ? fps.isChecked() : values.fps,
-                limitEdited ? limit.getText().toString() : Long.toString(values.limit));
+    private long value(int key) {
+        return draft[key] == null ? loaded.fields[key] : Long.parseLong(draft[key]);
     }
 
-    private void syncDisplay(boolean checked, String limitText) {
+    private void show(Profile.Values values) {
+        loaded = values;
+        if (values == null) return;
         syncingDisplay = true;
-        if (fps.isChecked() != checked) {
-            fps.setChecked(checked);
-            fps.jumpDrawablesToCurrentState();
+        for (int i = 0; i < COUNT; i++) {
+            if (flags[i] != null) {
+                flags[i].setChecked(value(i) == 1);
+                flags[i].jumpDrawablesToCurrentState();
+            }
         }
-        if (!limitText.contentEquals(limit.getText())) limit.setText(limitText);
+        String text = draft[LIMIT] == null ? Long.toString(values.fields[LIMIT]) : draft[LIMIT];
+        if (!text.contentEquals(limit.getText())) limit.setText(text);
+        resolution.setText("Resolution: " + (value(WIDTH) <= 0 || value(HEIGHT) <= 0 ? "Game default"
+                : value(WIDTH) + " × " + value(HEIGHT)));
+        filter.showValue(value(FILTER));
+        strength.showValue(value(STRENGTH));
         syncingDisplay = false;
     }
 
     private void updateDisplayControls() {
         boolean editable = loaded != null && loaded.tree != null && LauncherWork.active() == null;
-        fps.setEnabled(editable);
+        for (Switch flag : flags) if (flag != null) flag.setEnabled(editable);
         limit.setEnabled(editable);
+        boolean prefs = loaded != null && loaded.fields[WIDTH] != -1;
+        resolution.setEnabled(editable && prefs);
+        filter.setEnabled(editable && prefs);
+        showStatus(prefsHint, loaded != null && !prefs ? "Play once to enable resolution and filtering." : "");
+        strength.setEnabled(editable && flags[AO].isChecked());
+        flags[SKY].setEnabled(editable && flags[SHADOWS].isChecked());
+        flags[CHARACTERS].setEnabled(editable && flags[SHADOWS].isChecked());
         // Cached settings are safe to show immediately, but don't save against a stale baseline.
         save.setEnabled(editable && !refreshingDisplay);
+        reset.setEnabled(editable && !refreshingDisplay);
     }
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        if (fpsEdited) state.putBoolean("fps", fps.isChecked());
-        if (limitEdited) state.putString("limit", limit.getText().toString());
+        state.putParcelable("displayTree", displayTree);
+        state.putStringArray("displayDraft", draft.clone());
     }
 }

@@ -759,17 +759,19 @@ final class PlayerDataTree {
         return true;
     }
 
-    /** Settings reads only the INI, never an arbitrarily large document. */
-    byte[] readIni() throws IOException {
-        Item file = resolve(PlayerDataPaths.INI);
+    /** Settings reads only bounded profile INIs. */
+    byte[] readIni(String name) throws IOException {
+        if (!PlayerDataPaths.INI.equals(name) && !PlayerDataPaths.PREFS.equals(name))
+            throw new IOException("Not a profile INI.");
+        Item file = resolve(name);
         if (file == null) return null;
-        if (file.directory) throw new IOException("Fallout.ini is not a file.");
+        if (file.directory) throw new IOException(name + " is not a file.");
         try (java.io.InputStream in = resolver.openInputStream(file.uri)) {
-            if (in == null) throw new IOException("Cannot read Fallout.ini.");
+            if (in == null) throw new IOException("Cannot read " + name + ".");
             java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             for (int n; (n = in.read(buffer)) != -1;) {
-                if (data.size() + n > 256 * 1024) throw new IOException("Fallout.ini is larger than 256 KiB.");
+                if (data.size() + n > 256 * 1024) throw new IOException(name + " is larger than 256 KiB.");
                 data.write(buffer, 0, n);
             }
             return data.toByteArray();

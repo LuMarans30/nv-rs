@@ -318,7 +318,7 @@ abstract class Page extends Activity {
         btn.setPadding(h, v, h, v);
     }
 
-    private static ColorStateList controlInk() {
+    static ColorStateList controlInk() {
         return new ColorStateList(
                 new int[][] { new int[] { -android.R.attr.state_enabled }, new int[0] },
                 new int[] { AMBER_DISABLED, AMBER });
