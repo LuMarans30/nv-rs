@@ -42,12 +42,11 @@ impl ConsoleGesture {
             *self = Self::default();
             return Gesture::Ignore;
         }
-        let (w, h) = (f64::from(w), f64::from(h));
-        // Match the virtual pad's scale, keeping the gesture between its Back and Start circles.
-        let scale = (h / 360.0).min(w / 480.0);
+        let (w, h) = (w as f32, h as f32);
+        let [left, top, right, bottom] = d3d9_wgpu::touch_pad::console_zone(w, h).map(f64::from);
+        let scale = f64::from(d3d9_wgpu::touch_pad::scale(w, h));
         let at = touch.location;
-        let in_zone =
-            (at.x - w * 0.5).abs() <= 24.0 * scale && (12.0 * scale..=56.0 * scale).contains(&at.y);
+        let in_zone = (left..=right).contains(&at.x) && (top..=bottom).contains(&at.y);
         let id = (touch.device_id, touch.id);
         if touch.phase == TouchPhase::Started {
             if !in_zone {

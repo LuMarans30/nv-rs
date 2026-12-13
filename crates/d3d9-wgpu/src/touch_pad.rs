@@ -1,5 +1,9 @@
 //! Android touch controls. The renderer and hit test use the same landscape coordinates.
 
+#[path = "touch_pad/geometry.rs"]
+pub(crate) mod geometry;
+pub use geometry::{console_zone, scale};
+use geometry::{Group, Layout};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_os = "android")]
@@ -58,6 +62,7 @@ pub struct Button {
     pub half_width: f32,
     pub half_height: f32,
     corner: f32,
+    unit: f32,
 }
 
 impl Button {
@@ -69,59 +74,81 @@ impl Button {
     }
 }
 
-pub fn scale(width: f32, height: f32) -> f32 {
-    (height / 360.0).min(width / 480.0)
+pub(crate) fn buttons(from: &Layout, width: f32, height: f32) -> [Button; COUNT] {
+    use Control::*;
+    let [mv, look, a, b, x, y, d, lb, rb, lt, rt, l3, r3, back, start] = from.groups(width, height);
+    let button = |control, g: Group| Button {
+        control,
+        x: g.x,
+        y: g.y,
+        half_width: g.half_width,
+        half_height: g.half_height,
+        corner: g.corner,
+        unit: g.unit,
+    };
+    let arm = |control, dx: f32, dy: f32| Button {
+        control,
+        x: d.x + dx * d.unit,
+        y: d.y + dy * d.unit,
+        half_width: 13.5 * d.unit,
+        half_height: 13.5 * d.unit,
+        corner: 4. * d.unit,
+        unit: d.unit,
+    };
+    [
+        button(Move, mv),
+        button(Look, look),
+        button(A, a),
+        button(B, b),
+        button(X, x),
+        button(Y, y),
+        arm(Up, 0., -29.),
+        arm(Down, 0., 29.),
+        arm(Left, -29., 0.),
+        arm(Right, 29., 0.),
+        button(LB, lb),
+        button(RB, rb),
+        button(LT, lt),
+        button(RT, rt),
+        button(L3, l3),
+        button(R3, r3),
+        button(Back, back),
+        button(Start, start),
+    ]
 }
 
-/// Inset side controls from gesture edges; keep the centre free for menu targets.
 pub fn layout(width: f32, height: f32) -> [Button; COUNT] {
-    use Control::*;
-    let s = scale(width, height);
-    let w = width / s;
-    let h = height / s;
-    let button = |control, x: f32, y: f32, a: f32, b: f32, r: f32| Button {
-        control,
-        x: x * s,
-        y: y * s,
-        half_width: a * s,
-        half_height: b * s,
-        corner: r * s,
-    };
-    let round = |c, x, y, r| button(c, x, y, r, r, r);
-    let arm = |c, x, y| button(c, x, y, 13.5, 13.5, 4.0);
-    let shoulder = |c, x, y| button(c, x, y, 26.0, 15.0, 8.0);
-    [
-        round(Move, 81.0, h - 75.0, 43.0),
-        round(Look, w - 143.0, h - 67.0, 40.0),
-        round(A, w - 69.0, h - 89.0, 21.0),
-        round(B, w - 30.0, h - 129.0, 18.0),
-        round(X, w - 108.0, h - 129.0, 18.0),
-        round(Y, w - 69.0, h - 169.0, 18.0),
-        arm(Up, 68.0, h - 207.0),
-        arm(Down, 68.0, h - 149.0),
-        arm(Left, 39.0, h - 178.0),
-        arm(Right, 97.0, h - 178.0),
-        // Triggers (L2/R2) sit above the bumpers (L1/R1) on each side.
-        shoulder(LB, 51.0, 77.0),
-        shoulder(RB, w - 51.0, 77.0),
-        shoulder(LT, 119.0, 55.0),
-        shoulder(RT, w - 119.0, 55.0),
-        button(L3, 157.0, h - 35.0, 19.0, 14.0, 10.0),
-        button(R3, w - 49.0, h - 35.0, 19.0, 14.0, 10.0),
-        button(Back, w * 0.5 - 29.0, 26.0, 21.0, 13.0, 7.0),
-        button(Start, w * 0.5 + 29.0, 26.0, 21.0, 13.0, 7.0),
-    ]
+    static CONFIG: std::sync::LazyLock<Layout> = std::sync::LazyLock::new(|| {
+        #[cfg(target_os = "android")]
+        if let Ok(saved) = std::env::var("NV_ANDROID_TOUCH_LAYOUT") {
+            return Layout::parse(&saved);
+        }
+        Layout::default()
+    });
+    buttons(&CONFIG, width, height)
 }
 
 /// The nearest padded button wins over a gesture, even at the edge of its artwork.
 pub fn hit(size: (u32, u32), x: f32, y: f32, menu: bool) -> Option<Control> {
-    use Control::*;
     let (w, h) = (size.0 as f32, size.1 as f32);
+    hit_buttons(&layout(w, h), w, h, x, y, menu)
+}
+
+fn hit_buttons(
+    buttons: &[Button; COUNT],
+    w: f32,
+    h: f32,
+    x: f32,
+    y: f32,
+    menu: bool,
+) -> Option<Control> {
+    use Control::*;
     let s = scale(w, h);
     // A sliding thumb can change direction through the cross without lifting.
-    let dx = x / s - 68.;
-    let dy = (y - h) / s + 178.;
-    if dx.abs().max(dy.abs()) <= 16. && dx.abs().max(dy.abs()) >= 3. {
+    let up = buttons[Up as usize];
+    let dx = (x - up.x) / up.unit;
+    let dy = (y - buttons[Left as usize].y) / up.unit;
+    if (3.0..=16.0).contains(&dx.abs().max(dy.abs())) {
         return Some(if dx.abs() > dy.abs() {
             if dx < 0. {
                 Left
@@ -135,8 +162,8 @@ pub fn hit(size: (u32, u32), x: f32, y: f32, menu: bool) -> Option<Control> {
         });
     }
     let mut closest = None;
-    let mut best = 6.0 * s;
-    for b in layout(w, h) {
+    let mut best = geometry::HIT_PADDING * s;
+    for b in buttons {
         if !menu && matches!(b.control, Move | Look) {
             continue;
         }
@@ -149,7 +176,8 @@ pub fn hit(size: (u32, u32), x: f32, y: f32, menu: bool) -> Option<Control> {
     if menu || closest.is_some() {
         return closest;
     }
-    if x < w * 0.42 && y > h - 143.0 * s {
+    let stick = buttons[Move as usize];
+    if (x < w * 0.42 && y > h - 143.0 * s) || stick.distance(x - stick.x, y - stick.y) <= 0. {
         Some(Move)
     } else if x >= w * 0.5 {
         Some(Look)
@@ -178,13 +206,30 @@ pub fn update(feedback: Feedback) {
 }
 
 #[cfg(any(target_os = "android", test))]
-mod artwork;
+#[path = "touch_pad/artwork.rs"]
+pub(crate) mod artwork;
 #[cfg(target_os = "android")]
 pub(crate) use artwork::{image, quads, MAX_QUADS};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_controls_and_cross_use_their_drawn_positions() {
+        let layout = Layout::parse("0.6,0.6,1;;;;;;0.3,0.4,1.5;;;;;0.8,0.5,1.5");
+        let buttons = buttons(&layout, 800., 360.);
+        for menu in [true, false] {
+            let hit = |x, y| hit_buttons(&buttons, 800., 360., x, y, menu);
+            assert_eq!(hit(480., 216.), Some(Control::Move));
+            assert_eq!(hit(640., 180.), Some(Control::L3));
+            assert_eq!(hit(666., 180.), Some(Control::L3));
+            assert_eq!(hit(240., 134.), Some(Control::Up));
+            assert_eq!(hit(283., 144.), Some(Control::Right));
+            assert_ne!(hit(157., 325.), Some(Control::L3));
+            assert_ne!(hit(68., 172.), Some(Control::Up));
+        }
+    }
 
     #[test]
     fn targets_match_their_art_and_leave_menu_centre_free() {

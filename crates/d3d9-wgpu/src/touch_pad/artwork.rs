@@ -1,7 +1,7 @@
 //! A static two-mask atlas. Only the positions and tints change during play.
-use super::{layout, scale, Button, Control::*, Feedback, COUNT};
+use super::{buttons, layout, Button, Control::*, Feedback, Layout, COUNT};
 
-const TILE: u32 = 192;
+pub(crate) const TILE: u32 = 192;
 const W: u32 = TILE * 5;
 const H: u32 = TILE * 4;
 const KNOB: usize = COUNT;
@@ -96,6 +96,7 @@ fn knob() -> Button {
         half_width: 17.,
         half_height: 17.,
         corner: 17.,
+        unit: 1.,
     }
 }
 
@@ -110,7 +111,8 @@ fn cross() -> Button {
 
 pub(crate) fn image() -> (u32, u32, Vec<u8>) {
     let mut pixels = vec![0; (W * H * 8) as usize];
-    for (i, b) in layout(480., 360.)
+    // Always rasterize at unit size. Custom sizes are applied to the quads only.
+    for (i, b) in buttons(&Layout::default(), 480., 360.)
         .into_iter()
         .chain([knob(), cross()])
         .enumerate()
@@ -162,40 +164,61 @@ pub(crate) fn image() -> (u32, u32, Vec<u8>) {
 /// Coordinates for the shared alpha-mask pipeline. Draw plates before their ink.
 pub(crate) fn quads(size: (u32, u32), menu: bool, feedback: Feedback) -> Vec<u8> {
     let (w, h) = (size.0 as f32, size.1 as f32);
-    let s = scale(w, h);
     let mut bytes = Vec::with_capacity(MAX_QUADS * 48);
-    let mut draw = |i, x: f32, y: f32, radius: f32, layer: u32, colour: [f32; 4]| {
+    let opacity = if menu { 0.58 } else { 0.85 };
+    layers(
+        &layout(w, h),
+        (w, h),
+        menu,
+        opacity,
+        feedback,
+        |[u, v], x, y, radius, colour| {
+            let rect = [
+                2. * (x - radius) / w - 1.,
+                1. - 2. * (y + radius) / h,
+                4. * radius / w,
+                4. * radius / h,
+            ];
+            let uv = [
+                u as f32 / W as f32,
+                v as f32 / (2 * H) as f32,
+                TILE as f32 / W as f32,
+                TILE as f32 / (2 * H) as f32,
+            ];
+            for f in rect.into_iter().chain(uv).chain(colour) {
+                bytes.extend(f.to_le_bytes());
+            }
+        },
+    );
+    bytes
+}
+
+/// The launcher draws these same atlas tiles on a Canvas, without loading wgpu.
+pub(crate) fn layers(
+    buttons: &[Button; COUNT],
+    (w, h): (f32, f32),
+    menu: bool,
+    opacity: f32,
+    feedback: Feedback,
+    mut emit: impl FnMut([u32; 2], f32, f32, f32, [f32; 4]),
+) {
+    let mut draw = |i, x, y, radius, layer, colour| {
         let (u, v) = tile(i);
-        let rect = [
-            2. * (x - radius) / w - 1.,
-            1. - 2. * (y + radius) / h,
-            4. * radius / w,
-            4. * radius / h,
-        ];
-        let uv = [
-            u as f32 / W as f32,
-            (v + H * layer) as f32 / (2 * H) as f32,
-            TILE as f32 / W as f32,
-            TILE as f32 / (2 * H) as f32,
-        ];
-        for f in rect.into_iter().chain(uv).chain(colour) {
-            bytes.extend(f.to_le_bytes());
-        }
+        emit([u, v + H * layer], x, y, radius, colour);
     };
-    let buttons = layout(w, h);
     for layer in 0..2 {
-        let opacity = if menu { 0.58 } else { 0.85 };
         let plate = [0.075, 0.052, 0.029, 0.46 * opacity];
         let amber = [1., 0.82, 0.49, opacity];
         draw(
             CROSS,
             buttons[Up as usize].x,
             buttons[Left as usize].y,
-            extent(cross()) * s,
+            extent(cross()) * buttons[Up as usize].unit,
             layer,
             if layer == 0 { plate } else { amber },
         );
         for (i, b) in buttons.iter().enumerate() {
+            let s = b.unit;
             let active = feedback.pressed & (1 << i) != 0;
             if b.control == Look && !menu {
                 continue;
@@ -238,7 +261,6 @@ pub(crate) fn quads(size: (u32, u32), menu: bool, feedback: Feedback) -> Vec<u8>
             }
         }
     }
-    bytes
 }
 
 #[test]
