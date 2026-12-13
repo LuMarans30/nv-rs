@@ -808,10 +808,23 @@ enum TouchAction {
 
 impl TouchMouse {
     fn event(&mut self, touch: &Touch) -> Option<TouchAction> {
+        #[cfg(target_os = "android")]
+        static MENU_TAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var("NV_ANDROID_MENU_TAPS").as_deref() != Ok("0")
+        });
+        #[cfg(target_os = "android")]
+        let allow_press = *MENU_TAPS || !d3d9_wgpu::touch_pad::menu();
+        #[cfg(not(target_os = "android"))]
+        let allow_press = true;
+        self.pointer_event(touch, allow_press)
+    }
+
+    fn pointer_event(&mut self, touch: &Touch, allow_press: bool) -> Option<TouchAction> {
         let id = (touch.device_id, touch.id);
         let at = (touch.location.x, touch.location.y);
         if touch.phase == TouchPhase::Started {
-            if self.primary.is_some() {
+            // A click begun before a menu opened must still lift.
+            if !allow_press || self.primary.is_some() {
                 return None;
             }
             self.primary = Some(PrimaryFinger { id, at });
@@ -1478,6 +1491,19 @@ mod tests {
             force: None,
             id,
         }
+    }
+
+    #[test]
+    fn disabled_menu_taps_drop_new_contacts_but_release_existing_clicks() {
+        use TouchPhase::*;
+        let mut mouse = TouchMouse::default();
+        let mut event = |phase, allow| mouse.pointer_event(&touch(0, phase, 10., 20.), allow);
+        assert_eq!(event(Started, false), None);
+        assert_eq!(event(Moved, false), None);
+        assert_eq!(event(Ended, true), None);
+        assert_eq!(event(Started, true), Some(TouchAction::Press));
+        assert_eq!(event(Ended, false), Some(TouchAction::Lift));
+        assert_eq!(event(Started, false), None);
     }
 
     #[test]

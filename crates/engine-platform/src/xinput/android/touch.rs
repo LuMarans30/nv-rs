@@ -17,8 +17,62 @@ struct Finger {
     swipe: bool,
 }
 
+/// Percentages sent once with Play by TouchLayoutActivity. Only the virtual pad uses them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tuning {
+    horizontal: f32,
+    vertical: f32,
+    dead_zone: u8,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        #[cfg(target_os = "android")]
+        if let Ok(text) = std::env::var("NV_ANDROID_TOUCH_TUNING") {
+            return Self::parse(&text);
+        }
+        Self::parse("")
+    }
+}
+
+impl Tuning {
+    fn parse(text: &str) -> Self {
+        let mut values = text.split(',').map(|s| s.parse::<u8>().ok());
+        let mut percent = |min, max, fallback| {
+            values
+                .next()
+                .flatten()
+                .filter(|v| (min..=max).contains(v))
+                .unwrap_or(fallback)
+        };
+        Self {
+            horizontal: f32::from(percent(25, 250, 100)) / 100.,
+            vertical: f32::from(percent(25, 250, 100)) / 100.,
+            dead_zone: percent(0, 50, 24),
+        }
+    }
+
+    fn movement_axis(self, axis: f32) -> f32 {
+        // PlayerCharacter::Update already thresholds each axis at 7849/32767 (~24%).
+        // Map the requested travel onto the game's usable range, not a second dead zone.
+        // Leave the stock signal untouched at 24%, including any mod's own threshold.
+        if self.dead_zone == 24 {
+            return axis;
+        }
+        let start = f32::from(self.dead_zone) / 100.;
+        // Even at 0%, don't amplify a rounding error in the normalized finger origin.
+        if axis.abs() <= start || axis_unit(axis) == 0 {
+            return 0.;
+        }
+        let stock = 7849. / 32767.;
+        let travel = (axis.abs() - start) / (1. - start);
+        (stock + travel * (1. - stock)).copysign(axis)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TouchPad {
+    tuning: Tuning,
     fingers: [Option<Finger>; COUNT],
     // A quick down/up between game polls must still be visible on the next poll.
     taps: [bool; COUNT],
@@ -152,14 +206,17 @@ impl TouchPad {
         true
     }
 
-    /// A horizontal swipe of half the landscape view height turns 180 degrees.
+    /// At 100%, a horizontal swipe of half the landscape view height turns 180 degrees.
     /// Pitch is gentler so small vertical deviations don't spoil a horizontal turn.
     pub(super) fn take_camera_turn(&mut self, menu: bool) -> Option<[f32; 2]> {
         let (dx, dy) = std::mem::take(&mut self.camera_delta);
         if menu || dx.hypot(dy) <= 0.15 {
             return None;
         }
-        Some([dx.to_radians(), (dy * 0.6).to_radians()])
+        Some([
+            (dx * self.tuning.horizontal).to_radians(),
+            (dy * self.tuning.vertical * 0.6).to_radians(),
+        ])
     }
 
     pub(super) fn state(&mut self) -> [u8; 16] {
@@ -181,7 +238,14 @@ impl TouchPad {
             let axes = f
                 .map(|f| {
                     f.sampled = true;
-                    (axis_unit(f.axes.0), axis_unit(f.axes.1))
+                    let axis = |v| {
+                        if b.control == Move && !menu {
+                            axis_unit(self.tuning.movement_axis(v))
+                        } else {
+                            axis_unit(v)
+                        }
+                    };
+                    (axis(f.axes.0), axis(f.axes.1))
                 })
                 .unwrap_or_default();
             match b.control {
@@ -207,11 +271,13 @@ impl TouchPad {
         }
         // A swipe of one view height per second reaches full deflection. Compensate
         // for the game's right-stick dead zone, but ignore subpixel contact noise.
-        let length = delta.0.hypot(delta.1);
-        if !menu && length > 0.15 {
+        if !menu && delta.0.hypot(delta.1) > 0.15 {
+            let dx = delta.0 * self.tuning.horizontal;
+            let dy = delta.1 * self.tuning.vertical;
+            let length = dx.hypot(dy);
             let gain = (0.27 + 0.73 * (length / (360. * dt)).min(1.)) / length;
-            c.right_x = axis_unit(delta.0 * gain);
-            c.right_y = axis_unit(delta.1 * gain);
+            c.right_x = axis_unit(dx * gain);
+            c.right_y = axis_unit(dy * gain);
         }
         self.taps.fill(false);
         if c != self.last {
@@ -236,6 +302,67 @@ mod tests {
             device_id: DeviceId::dummy(),
             location: PhysicalPosition::new(x.into(), y.into()),
             force: None,
+        }
+    }
+
+    #[test]
+    fn tuning_defaults_are_transparent_and_bad_fields_fall_back_independently() {
+        let stock = Tuning::parse("100,100,24");
+        assert_eq!(Tuning::parse(""), stock);
+        assert_eq!(Tuning::parse("0,255,51"), stock);
+        assert_eq!(Tuning::parse("NaN,125,-1"), Tuning::parse("100,125,24"));
+        for v in [-1., -0.2, 0., 0.5, 1.] {
+            assert_eq!(stock.movement_axis(v), v);
+        }
+    }
+
+    #[test]
+    fn swipe_gains_are_independent_and_do_not_change_menu_sticks() {
+        let mut pad = TouchPad {
+            tuning: Tuning::parse("200,50,45"),
+            ..Default::default()
+        };
+        let size = (780, 360);
+        pad.handle(&touch(0, Started, 400., 170.), size, false);
+        pad.handle(&touch(0, Moved, 430., 150.), size, false);
+        // The finger origin makes a pixel -> normalized -> pixel round trip.
+        let [yaw, pitch] = pad.take_camera_turn(false).unwrap();
+        assert!((yaw - 60f32.to_radians()).abs() < 0.00001);
+        assert!((pitch + 6f32.to_radians()).abs() < 0.00001);
+        pad.clear();
+        for (i, b) in layout(780., 360.)[..2].iter().enumerate() {
+            pad.handle(
+                &touch(i as u64, Started, b.x + b.half_width * 0.25, b.y),
+                size,
+                true,
+            );
+        }
+        let state = PadState::from_bytes(&pad.sample(Instant::now(), true));
+        assert_eq!(
+            (state.thumb_lx, state.thumb_rx),
+            (axis_unit(0.25), axis_unit(0.25))
+        );
+    }
+
+    #[test]
+    fn move_dead_zone_can_be_lower_or_higher_than_the_game_threshold() {
+        for setting in [0, 10, 40, 50] {
+            let mut pad = TouchPad {
+                tuning: Tuning::parse(&format!("100,100,{setting}")),
+                ..Default::default()
+            };
+            let size = (780, 360);
+            pad.handle(&touch(0, Started, 80., 290.), size, false);
+            let mut move_x = |travel| {
+                pad.handle(&touch(0, Moved, 80. + 43. * travel, 290.), size, false);
+                PadState::from_bytes(&pad.sample(Instant::now(), false)).thumb_lx
+            };
+            let threshold = setting as f32 / 100.;
+            assert_eq!(move_x((threshold - 0.01).max(0.)), 0);
+            assert!(move_x(threshold + 0.01) >= 7849);
+            assert!(move_x(-threshold - 0.01) <= -7849);
+            assert_eq!(move_x(1.1), i16::MAX);
+            assert_eq!(move_x(-1.1), i16::MIN);
         }
     }
 
