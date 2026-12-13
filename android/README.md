@@ -21,13 +21,31 @@ Both folders must stay available to nv-rs: if one is moved or its access grant i
 
 The game needs seekable local storage (`FalloutNV.exe`, the `.bsa` archives, and plugins are opened with positional reads), so folders from cloud or virtual document providers are refused with a message before the game starts.
 
+## Graphics and display
+
+Open **Settings → Graphics & display**, choose your settings and tap **Apply graphics**. The next Play uses the updated settings in your Player data folder. You don't need to edit either INI by hand.
+
+- **Resolution** and **anisotropic filtering** are available after the first Play creates `FalloutPrefs.ini`. Try 75% resolution for better performance, or choose **Native** for the sharpest picture. The percentages scale both dimensions of your screen. The filtering slider steps through Off, 2×, 4×, 8× and 15×.
+- **Ambient occlusion** shades corners and contact points. Turn it on to adjust strength from 10% to 100%. **Sun shadows** can follow the sun and moon and include characters. Both effects cost GPU time; leave them off if frame rate is low.
+- **Show frame rate** toggles the FPS counter. Set **Gameplay frame limit** to `0` for uncapped play.
+
+**Reset graphics** below **Apply graphics** restores the graphics and frame-rate defaults, including native resolution. Confirming the reset saves immediately. It doesn't change your touch controls or GPU driver.
+
 ## Touch controls
 
 With no physical controller connected, the on-screen controls act as an Xbox controller. Connect a controller to hide them; disconnect it to bring them back.
 
-- **Move:** touch and drag in the lower left. The stick centres where your thumb lands.
+In **Settings → Touch controls → Edit touch layout**, drag a control to move it, or select it and use **− / +** to resize it. **L3** is Sneak with the default bindings. The D-pad moves as one piece. Tap empty space to deselect a control and return to the menu. Tap empty space again to hide or show the menu. Choose **Save** to keep your changes, **Cancel** to discard them, or **Reset** then **Save** to restore the preset.
+
+Tap the **Move** stick to set the gameplay movement dead zone (0–50%). The default, 24%, preserves the game's original response. Tap **Look** to adjust horizontal and vertical swipe sensitivity independently (25–250%, default 100%). These sliders don't change menu navigation or physical controllers. **Reset stick** restores the selected stick's position, size and sliders. Tap **Save** to keep the changes.
+
+The fullscreen preview uses the same artwork and positions as the game. Back and Start sit on either side of the console gesture area, and controls snap clear of that area when moved or resized.
+
+Turn **Tap to click in menus** off to stop taps outside the controls from acting as mouse clicks in menus. The D-pad, sticks, buttons and console gesture still work. Both touch settings are saved on this device and apply on the next Play.
+
+- **Move:** touch and drag in the lower left or on the Move stick. The stick centres where your thumb lands.
 - **Look:** swipe across the right half, starting outside a button. Stop moving your thumb to stop turning.
-- **Menus:** tap items directly or use the D-pad and buttons. Both sticks have fixed positions here so you can also navigate the map. The two icons at the top are Back and Start.
+- **Menus:** tap items directly (if enabled) or use the D-pad and buttons. Both sticks have fixed positions here so you can also navigate the map. Moving the Look stick changes its menu position, not the gameplay swipe area. The two icons at the top of the preset are Back and Start.
 
 You can move, look and hold buttons at the same time. Slide across the D-pad to change direction without lifting.
 
