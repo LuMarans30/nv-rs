@@ -1474,6 +1474,8 @@ pub(crate) struct ExtendState {
     /// Which of JIP LN NVSE's game patches are on ([`jip_patches`], [`Engine::jip_patches`]), one word
     /// for the whole game, shared like [`ExtendState::controls_alt`].
     pub(crate) jip_patches: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Per-run guard for the queued animation transition in Actor::PickAnimations.
+    missing_anim_form_guard: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// JIP LN NVSE's hooks' user counts ([`Hook`]), one table every engine of a game shares.
     pub(crate) hooks: std::sync::Arc<HookUsers>,
     /// The caller marks set around the calls whose hooks read their return address
@@ -1803,6 +1805,7 @@ impl ExtendState {
             tables: ScriptTables::default(),
             controls_alt: Default::default(),
             jip_patches: Default::default(),
+            missing_anim_form_guard: Default::default(),
             hooks: Default::default(),
             marks: Default::default(),
             words: Default::default(),
@@ -1835,6 +1838,7 @@ impl ExtendState {
             tables: self.tables,
             controls_alt: self.controls_alt.clone(),
             jip_patches: self.jip_patches.clone(),
+            missing_anim_form_guard: self.missing_anim_form_guard.clone(),
             hooks: self.hooks.clone(),
             marks: self.marks.clone(),
             words: self.words.clone(),
@@ -2369,6 +2373,20 @@ impl Engine {
             .pad_dead_zones
             .right
             .store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Enable the missing-form crash fix for this run, including AI worker threads.
+    pub fn enable_missing_anim_form_guard(&self) {
+        self.extend
+            .missing_anim_form_guard
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether to skip a queued animation transition whose form is missing.
+    pub fn missing_anim_form_guard(&self) -> bool {
+        self.extend
+            .missing_anim_form_guard
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Which of JIP LN NVSE's game patches are on ([`jip_patches`]'s bits), 0 while JIP answers
