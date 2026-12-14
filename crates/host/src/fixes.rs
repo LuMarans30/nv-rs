@@ -80,7 +80,29 @@ pub static FIXES: &[Fix] = &[
     HAVOK_REF_COUNTS,
     GRID_STEPS,
     crate::touch_pointer::FIX,
+    CONTROLLER_UI_SYNC,
 ];
+
+/// The initial XInput answer can predate the first controls poll. Idle normally
+/// treats its first sample as a baseline, so the XML never hears about the pad.
+pub const CONTROLLER_UI_SYNC: Fix = Fix {
+    name: "controller UI synchronization",
+    env: "NV_CONTROLLER_UI_SYNC",
+    addresses: &[0x0070_c4a0],
+    summary: "refresh controller prompts and menu actions after the first controller poll",
+    install: install_controller_ui_sync,
+};
+
+fn install_controller_ui_sync(e: &mut Engine) {
+    use engine::units::fallout_interface::interfacemanager::{
+        interface_manager_idle_synced, InterfaceManager,
+    };
+    let (at, f) = engine::entry!(
+        0x0070_c4a0,
+        interface_manager_idle_synced(Ptr<InterfaceManager>)
+    );
+    e.register(at, f);
+}
 
 /// The IO manager's wait for queued loads (`00c3dfa0`: main at a cell border, a load, a save) sleeps
 /// 50 ms a turn while the completed work is short of what is in flight; here the sleep ends as
@@ -3151,6 +3173,23 @@ bSunShadowsCharacters=0
         // The other JIP rows still follow the preset.
         assert!(choices[1].is_on(&JIP_GAME_PATCHES));
         assert!(!choices[0].is_on(&JIP_GAME_PATCHES));
+    }
+
+    #[test]
+    fn controller_ui_sync_is_independent_of_input_switching() {
+        let fixes = Choice::from_parts(None, no_env).unwrap();
+        assert!(fixes.is_on(&CONTROLLER_UI_SYNC));
+        assert!(!Choice::vanilla().is_on(&CONTROLLER_UI_SYNC));
+        let off = with_ini(None, "[nv-rs Fixes]\nbControllerUISync=0\n", &[]);
+        assert!(!off.is_on(&CONTROLLER_UI_SYNC));
+        assert!(off.is_on(&crate::touch_pointer::FIX));
+        let on = Choice::from_parts(
+            None,
+            env_of(&[("NV_PRESET", "vanilla"), ("NV_CONTROLLER_UI_SYNC", "1")]),
+        )
+        .unwrap();
+        assert!(on.is_on(&CONTROLLER_UI_SYNC));
+        assert!(!on.is_on(&crate::touch_pointer::FIX));
     }
 
     #[test]

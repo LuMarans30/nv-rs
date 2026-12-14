@@ -393,6 +393,19 @@ mod tests {
     }
 
     #[test]
+    fn menu_x_tap_between_polls_sends_x_then_release() {
+        let mut pad = TouchPad::default();
+        let x = layout(2400., 1080.)[Control::X as usize];
+        for phase in [Started, Ended] {
+            assert!(pad.handle(&touch(0, phase, x.x, x.y), (2400, 1080), true));
+        }
+        for expected in [buttons::X, 0] {
+            let state = PadState::from_bytes(&pad.sample(Instant::now(), true));
+            assert_eq!(state.buttons, expected);
+        }
+    }
+
+    #[test]
     fn floating_move_and_relative_look_are_independent() {
         let mut pad = TouchPad::default();
         let size = (780, 360);

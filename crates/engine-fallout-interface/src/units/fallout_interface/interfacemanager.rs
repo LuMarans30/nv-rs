@@ -1824,12 +1824,7 @@ pub fn interface_manager_init(e: &mut Engine, this: Ptr<InterfaceManager>, load_
         let globals = e.get(this, InterfaceManager::pStringRoot);
         tile_set_float(e, globals, trait_id, alpha);
 
-        let has_controller = e.call(HAS_360_CONTROLLER_GETTER, &args![]).u8() as u32;
-        let trait_id = e
-            .call(TILE_TEXT_TO_TRAIT, &args![HAS_360_CONTROLLER_NAME])
-            .u32();
-        let globals = e.get(this, InterfaceManager::pStringRoot);
-        tile_set_int(e, globals, trait_id, has_controller);
+        publish_controller_trait(e, this);
 
         let debug_root = construct_new(e, NI_ALLOC, 0xac, |e, block| {
             e.call(NI_NODE_CONSTRUCT, &args![block, 0u32]).ptr()
@@ -2150,9 +2145,18 @@ pub fn fn_0070bba0(e: &mut Engine, this: Ptr) {
 /// the console's own controls) are kept as `input_0`, `input_1`, `input_2`;
 /// the code never names them.
 pub fn interface_manager_idle(e: &mut Engine, this: Ptr<InterfaceManager>) {
+    idle_with_controller_ui::<false>(e, this);
+}
+
+/// Fixes preset variant of `0070c4a0`: synchronize XML on the first pad poll.
+pub fn interface_manager_idle_synced(e: &mut Engine, this: Ptr<InterfaceManager>) {
+    idle_with_controller_ui::<true>(e, this);
+}
+
+fn idle_with_controller_ui<const SYNC: bool>(e: &mut Engine, this: Ptr<InterfaceManager>) {
     with_scope_guard(e, 0x47a, |e| {
         let mut state = IdleState::default();
-        idle_controller_state(e, this);
+        idle_controller_state::<SYNC>(e, this);
         if e.get(this, InterfaceManager::bPreLoadMainMenus) != 0 {
             e.call(PRELOAD_MAIN_MENUS, &args![this]);
         }
@@ -2210,9 +2214,18 @@ struct IdleState {
     keyboard_handled: bool,
 }
 
+fn publish_controller_trait(e: &mut Engine, this: Ptr<InterfaceManager>) {
+    let has_controller = e.call(HAS_360_CONTROLLER_GETTER, &args![]).u8() as u32;
+    let trait_id = e
+        .call(TILE_TEXT_TO_TRAIT, &args![HAS_360_CONTROLLER_NAME])
+        .u32();
+    let globals = e.get(this, InterfaceManager::pStringRoot);
+    tile_set_int(e, globals, trait_id, has_controller);
+}
+
 /// Part of `Idle`: copies the previous controller state words, polls
 /// `XInputGetState` and reports a change of the connected state.
-fn idle_controller_state(e: &mut Engine, this: Ptr<InterfaceManager>) {
+fn idle_controller_state<const SYNC: bool>(e: &mut Engine, this: Ptr<InterfaceManager>) {
     for (from, to) in [
         (0x011d_8a6cu32, 0x011d_8a54u32),
         (0x011d_8a70, 0x011d_8a58),
@@ -2232,6 +2245,12 @@ fn idle_controller_state(e: &mut Engine, this: Ptr<InterfaceManager>) {
         e.set_global(LAST_HAS_CONTROLLER_GUARD, guard | 1);
         let now: u8 = e.global(HAS_360_CONTROLLER);
         e.set_global(LAST_HAS_CONTROLLER, now);
+        // Init can see JIP's initial disconnected result before Controls::Poll.
+        // The first Idle seeds `last` without sending CONTROLLER_CHANGED, so
+        // publish the actual pad state to XML without a connection dialog.
+        if SYNC && e.get(this, InterfaceManager::pStringRoot) != 0 {
+            publish_controller_trait(e, this);
+        }
     }
     let last: u8 = e.global(LAST_HAS_CONTROLLER);
     let now: u8 = e.global(HAS_360_CONTROLLER);
@@ -9912,6 +9931,37 @@ mod tests {
             vec![vec![m.addr() + 0x4d4]]
         );
         assert_eq!(calls(&e, SCOPE_GUARD_END).len(), 1);
+    }
+
+    #[test]
+    fn first_pad_poll_corrects_startup_xml_without_a_connection_dialog() {
+        let (mut e, m) = idle_world(1);
+        e.set(m, InterfaceManager::pStringRoot, 0x7777);
+        returns(&mut e, TILE_TEXT_TO_TRAIT, 0x1234);
+        returns(&mut e, HAS_360_CONTROLLER_GETTER, 0);
+        publish_controller_trait(&mut e, m);
+        returns(&mut e, XINPUT_GET_STATE, 0);
+        returns(&mut e, HAS_360_CONTROLLER_GETTER, 1);
+        idle_controller_state::<true>(&mut e, m);
+        idle_controller_state::<true>(&mut e, m);
+        assert_eq!(
+            calls(&e, TILE_SET_INT),
+            vec![vec![0x7777, 0x1234, 0], vec![0x7777, 0x1234, 1]]
+        );
+        assert!(calls(&e, SHOW_MESSAGE_BOX).is_empty());
+        assert!(calls(&e, CONTROLLER_CHANGED).is_empty());
+    }
+
+    #[test]
+    fn vanilla_first_pad_poll_only_seeds_the_connection_baseline() {
+        let (mut e, m) = idle_world(1);
+        e.set(m, InterfaceManager::pStringRoot, 0x7777);
+        returns(&mut e, XINPUT_GET_STATE, 0);
+        returns(&mut e, HAS_360_CONTROLLER_GETTER, 1);
+        idle_controller_state::<false>(&mut e, m);
+        assert_eq!(e.global::<u8>(LAST_HAS_CONTROLLER), 1);
+        assert!(calls(&e, TILE_SET_INT).is_empty());
+        assert!(calls(&e, CONTROLLER_CHANGED).is_empty());
     }
 
     #[test]
