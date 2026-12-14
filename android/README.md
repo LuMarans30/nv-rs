@@ -23,13 +23,13 @@ The game needs seekable local storage (`FalloutNV.exe`, the `.bsa` archives, and
 
 ## Graphics and display
 
-Open **Settings → Graphics & display**, choose your settings and tap **Apply graphics**. The next Play uses the updated settings in your Player data folder. You don't need to edit either INI by hand.
+Changes in **Settings → Graphics & display** save automatically. Sliders save on release. The frame limit saves when you pause typing or tap **Done**. The next Play uses the updated settings in your Player data folder. You don't need to edit either INI by hand.
 
 - **Resolution** and **anisotropic filtering** are available after the first Play creates `FalloutPrefs.ini`. If the top or bottom of a menu is cut off, try **16:9**, then choose a resolution. The picture fits the screen with black bars when needed. Touch controls still use the full screen. Choose **Native** to scale the display resolution from 50% to 100% while keeping the screen’s proportions, **Custom resolution** to enter a width and height in pixels, or try **16:9 → 1280 × 720** for better performance. The filtering slider steps through Off, 2×, 4×, 8× and 15×.
 - **Ambient occlusion** shades corners and contact points. Turn it on to adjust strength from 10% to 100%. **Sun shadows** can follow the sun and moon and include characters. Both effects cost GPU time; leave them off if frame rate is low.
 - **Show frame rate** toggles the FPS counter. Set **Gameplay frame limit** to `0` for uncapped play.
 
-**Reset graphics** below **Apply graphics** restores the graphics and frame-rate defaults, including native resolution. Confirming the reset saves immediately. It doesn't change your touch controls or GPU driver.
+**Reset graphics** restores the graphics and frame-rate defaults, including native resolution. Confirming the reset saves immediately. It doesn't change your touch controls or GPU driver.
 
 ## Touch controls
 

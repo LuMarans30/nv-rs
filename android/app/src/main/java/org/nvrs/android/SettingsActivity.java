@@ -41,7 +41,8 @@ public final class SettingsActivity extends Page {
     private final Switch[] flags = new Switch[COUNT];
     private EditText limit;
     private String[] draft = new String[COUNT];
-    private Button resolution, save, reset;
+    private Button resolution, reset;
+    private final Runnable saveLimit = this::save;
     private GraphicsSlider filter, strength;
     private TextView prefsHint;
     private TextView status, workStatus;
@@ -257,7 +258,7 @@ public final class SettingsActivity extends Page {
         flags[key].setOnCheckedChangeListener((v, checked) -> {
             if (syncingDisplay) return;
             draft[key] = checked ? "1" : "0";
-            updateDisplayControls();
+            save();
         });
     }
 
@@ -305,6 +306,7 @@ public final class SettingsActivity extends Page {
             InputMethodManager keyboard = getSystemService(InputMethodManager.class);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(view.getWindowToken(), 0);
             view.clearFocus();
+            save();
             return true;
         });
         limitRow.addView(limit, new LinearLayout.LayoutParams(dp(96), -2));
@@ -313,6 +315,8 @@ public final class SettingsActivity extends Page {
             if (!syncingDisplay) {
                 draft[LIMIT] = limit.getText().toString();
                 displayError(null);
+                limit.removeCallbacks(saveLimit);
+                limit.postDelayed(saveLimit, 800);
             }
         });
     }
@@ -329,7 +333,6 @@ public final class SettingsActivity extends Page {
         flag(CHARACTERS, "Characters cast sun shadows");
         flag(FPS, "Show frame rate");
         frameLimit();
-        save = primaryButton("Apply graphics", this::save);
         reset = button("Reset graphics", this::resetGraphics);
         status = statusLabel();
         status.setTextColor(ERROR_INK);
@@ -433,14 +436,22 @@ public final class SettingsActivity extends Page {
             super(title, key == FILTER ? 0 : 10, key == FILTER ? FILTER_LEVELS.length - 1 : 100);
             this.key = key;
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                private boolean dragging;
                 @Override public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {
                     if (!fromUser) return;
                     long value = key == FILTER ? FILTER_LEVELS[progress] : progress;
                     draft[key] = Long.toString(value);
                     describe(option(key, value));
+                    if (!dragging) save(); // Keyboard or accessibility.
                 }
-                @Override public void onStartTrackingTouch(SeekBar view) {}
-                @Override public void onStopTrackingTouch(SeekBar view) {}
+                @Override public void onStartTrackingTouch(SeekBar view) {
+                    dragging = true;
+                    limit.removeCallbacks(saveLimit);
+                }
+                @Override public void onStopTrackingTouch(SeekBar view) {
+                    dragging = false;
+                    save();
+                }
             });
         }
 
@@ -470,11 +481,13 @@ public final class SettingsActivity extends Page {
         if (current == null || !reset.isEnabled()) return;
         showDialog(this, dialogBuilder(this, "Reset graphics?")
                 .setMessage("Restore native resolution, default filtering, lighting and frame limits. "
-                        + "This saves immediately and replaces unsaved graphics changes. Touch controls and GPU driver stay unchanged.")
+                        + "Touch controls and GPU driver stay unchanged.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset", (dialog, which) -> {
                     if (!reset.isEnabled() || !Objects.equals(displayTree, current.tree)) return;
                     Point size = nativeResolution();
                     displayError(null);
+                    limit.removeCallbacks(saveLimit);
+                    draft = new String[COUNT];
                     if (Profile.reset(this, current, size.x, size.y) == null) displayError(BUSY);
                     refreshUi();
                 }));
@@ -577,6 +590,7 @@ public final class SettingsActivity extends Page {
         draft[WIDTH] = Integer.toString(width);
         draft[HEIGHT] = Integer.toString(height);
         show(loaded);
+        save();
     }
 
     private static void onTextChanged(EditText input, Runnable changed) {
@@ -674,6 +688,7 @@ public final class SettingsActivity extends Page {
                 displayError(error);
             }
             updateDisplayControls();
+            if (loaded != null) save(); // Resume any edit deferred by other launcher work.
         });
     }
 
@@ -725,6 +740,7 @@ public final class SettingsActivity extends Page {
     @Override
     protected void onPause() {
         resumed = false;
+        if (draft[LIMIT] != null) save();
         LauncherWork.removeListener(workListener);
         touchRead++;
         displayRead++;
@@ -771,14 +787,16 @@ public final class SettingsActivity extends Page {
         LauncherWork.Operation<Profile.Values> saved = Profile.SAVES.take();
         if (saved != null) saved.future.whenComplete((values, failure) -> {
             if (failure != null) {
-                // The two INIs publish separately. Keep the draft, but refresh its baseline.
+                // Reload both INIs rather than displaying a change that failed to save.
+                draft = new String[COUNT];
                 displayNeedsReload = true;
                 displayError(LauncherWork.message(failure));
             } else if (Objects.equals(displayTree, values.tree)) {
+                String invalidLimit = draft[LIMIT] != null && !validLimit(draft[LIMIT]) ? draft[LIMIT] : null;
                 draft = new String[COUNT];
+                draft[LIMIT] = invalidLimit;
                 show(values);
                 displayNeedsReload = false;
-                Toast.makeText(this, "Display settings saved", Toast.LENGTH_SHORT).show();
             }
         });
         if (!busy && displayNeedsReload && !refreshingDisplay) {
@@ -902,25 +920,36 @@ public final class SettingsActivity extends Page {
         }
     }
 
-    private void save() {
-        if (!save.isEnabled() || loaded == null || LauncherWork.active() != null) return;
-        long[] changes = Profile.unchanged();
-        for (int i = 0; i < COUNT; i++) {
-            if (draft[i] == null) continue;
-            long n;
-            try {
-                n = Long.parseLong(draft[i].trim());
-            } catch (NumberFormatException ignored) {
-                n = -1;
-            }
-            if (n < 0 || n > 0xffffffffL) {
-                displayError("Enter a whole number from 0 to 4294967295.");
-                if (i == LIMIT) limit.requestFocus();
-                return;
-            }
-            if (n != loaded.fields[i]) changes[i] = n;
+    private static boolean validLimit(String text) {
+        try {
+            long value = Long.parseLong(text.trim());
+            return value >= 0 && value <= 0xffffffffL;
+        } catch (NumberFormatException ignored) {
+            return false;
         }
-        displayError(null);
+    }
+
+    private void save() {
+        limit.removeCallbacks(saveLimit);
+        if (loaded == null || loaded.tree == null || refreshingDisplay) return;
+        if (LauncherWork.active() != null) {
+            if (draft[LIMIT] != null) displayNeedsReload = true;
+            return;
+        }
+        long[] changes = Profile.unchanged();
+        boolean changed = false;
+        boolean invalidLimit = draft[LIMIT] != null && !validLimit(draft[LIMIT]);
+        if (invalidLimit) displayError("Enter a whole number from 0 to 4294967295.");
+        for (int i = 0; i < COUNT; i++) {
+            if (draft[i] == null || (i == LIMIT && invalidLimit)) continue;
+            long n = Long.parseLong(draft[i].trim());
+            if (n != loaded.fields[i]) {
+                changes[i] = n;
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        if (!invalidLimit) displayError(null);
         if (Profile.save(this, loaded.tree, changes) == null) displayError(BUSY);
         refreshUi();
     }
@@ -953,7 +982,8 @@ public final class SettingsActivity extends Page {
     }
 
     private void updateDisplayControls() {
-        boolean editable = loaded != null && loaded.tree != null && LauncherWork.active() == null;
+        // Never autosave against a cached baseline while its refresh is in flight.
+        boolean editable = loaded != null && loaded.tree != null && !refreshingDisplay && LauncherWork.active() == null;
         for (Switch flag : flags) if (flag != null) flag.setEnabled(editable);
         limit.setEnabled(editable);
         boolean prefs = loaded != null && loaded.fields[WIDTH] != -1;
@@ -963,9 +993,7 @@ public final class SettingsActivity extends Page {
         strength.setEnabled(editable && flags[AO].isChecked());
         flags[SKY].setEnabled(editable && flags[SHADOWS].isChecked());
         flags[CHARACTERS].setEnabled(editable && flags[SHADOWS].isChecked());
-        // Cached settings are safe to show immediately, but don't save against a stale baseline.
-        save.setEnabled(editable && !refreshingDisplay);
-        reset.setEnabled(editable && !refreshingDisplay);
+        reset.setEnabled(editable);
     }
 
     @Override
