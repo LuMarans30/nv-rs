@@ -8166,6 +8166,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
         format: (wgpu::TextureFormat, bool),
         target_rect: [f32; 4],
         linear: bool,
+        load: wgpu::LoadOp<wgpu::Color>,
         ramp: Option<&wgpu::Buffer>,
     ) {
         self.end_pass();
@@ -8233,7 +8234,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -8358,6 +8359,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
             (dst.format.wgpu, dst.format.opaque),
             f(dr),
             filter >= 2,
+            wgpu::LoadOp::Load,
             None,
         );
         for s in [&src, &dst] {
@@ -12253,7 +12255,16 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
             let copyable = usage.contains(wgpu::TextureUsages::COPY_SRC);
             let sv = b.view.clone().expect("the back buffer's view");
             let size = (b.width, b.height);
-            // Over the whole client area, as Direct3D 9's windowed Present without
+            #[cfg(target_os = "android")]
+            let picture = crate::android_view::present(size, cw, ch);
+            #[cfg(not(target_os = "android"))]
+            let picture = [0.0, 0.0, cw as f32, ch as f32];
+            let load = if picture[0] > 0. || picture[1] > 0. {
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+            } else {
+                wgpu::LoadOp::Load
+            };
+            // Except for Android's bars, as Direct3D 9's windowed Present without
             // rectangles: a copy at the same size, filtered when the window's differs; through
             // the game's gamma ramp when it set one that changes the picture ([`crate::ramp`]:
             // not the original's, which shows a ramp only in exclusive full screen).
@@ -12264,8 +12275,9 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                 [0.0, 0.0, size.0 as f32, size.1 as f32],
                 &view,
                 (format, false),
-                [0.0, 0.0, cw as f32, ch as f32],
+                picture,
                 size != (cw, ch),
+                load,
                 ramp.as_ref(),
             );
             // The start: the loading screen over the frame while the game has drawn nothing.

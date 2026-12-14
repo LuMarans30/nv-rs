@@ -25,6 +25,8 @@
 //!   Direct3D 9 shows a ramp only in exclusive full screen).
 
 mod ahead;
+#[cfg(any(target_os = "android", test))]
+pub mod android_view;
 mod answers;
 // Used off Windows only; its tests run everywhere.
 #[cfg_attr(windows, allow(dead_code))]

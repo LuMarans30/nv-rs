@@ -1319,6 +1319,14 @@ impl ApplicationHandler for Layer {
                 // Outside the overlay, only the primary finger acts as the guest's mouse.
                 let at = (touch.location.x, touch.location.y);
                 let size = (f64::from(size.width), f64::from(size.height));
+                #[cfg(target_os = "android")]
+                if touch.phase == TouchPhase::Started
+                    && d3d9_wgpu::android_view::pointer(at, size)
+                        .iter()
+                        .any(|v| !(0.0..=1.0).contains(v))
+                {
+                    return;
+                }
                 match self.touch_mouse.event(&touch) {
                     Some(TouchAction::Press) => {
                         if !input::touch_press(at, size) {

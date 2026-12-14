@@ -397,20 +397,101 @@ public final class SettingsActivity extends Page {
 
     private void chooseResolution() {
         Point size = nativeResolution();
-        int w = size.x, h = size.y;
-        int[] percentages = {100, 90, 80, 75, 67, 60, 50};
-        int[] widths = new int[percentages.length], heights = new int[percentages.length];
-        String[] labels = new String[percentages.length];
-        for (int i = 0; i < labels.length; i++) {
-            widths[i] = Math.round(w * percentages[i] / 100f);
-            heights[i] = Math.round(h * percentages[i] / 100f);
-            labels[i] = (i == 0 ? "Native" : percentages[i] + "%") + "  ·  " + widths[i] + " × " + heights[i];
-        }
-        showChoices(this, "Game resolution", labels, (dialog, i) -> {
-            draft[WIDTH] = Integer.toString(widths[i]);
-            draft[HEIGHT] = Integer.toString(heights[i]);
-            show(loaded);
+        java.util.LinkedHashMap<String, int[][]> presets = new java.util.LinkedHashMap<>();
+        presets.put("16:9", new int[][]{
+                {960, 540}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}});
+        presets.put("16:10", new int[][]{
+                {960, 600}, {1280, 800}, {1440, 900}, {1680, 1050}, {1920, 1200}, {2560, 1600}});
+        presets.put("4:3", new int[][]{
+                {800, 600}, {1024, 768}, {1280, 960}, {1400, 1050}, {1600, 1200}, {2048, 1536}});
+        presets.put("18:9", new int[][]{
+                {1080, 540}, {1440, 720}, {1800, 900}, {2160, 1080}, {2880, 1440}});
+        presets.put("20:9", new int[][]{
+                {1200, 540}, {1600, 720}, {2000, 900}, {2400, 1080}, {3200, 1440}});
+        presets.put("21:9", new int[][]{
+                {1680, 720}, {2520, 1080}, {2560, 1080}, {3440, 1440}});
+        List<String> options = new java.util.ArrayList<>();
+        options.add("Native");
+        options.add("Custom resolution");
+        options.addAll(presets.keySet());
+        showChoices(this, "Resolution", options.toArray(new String[0]), (dialog, i) -> {
+            if (i == 0) chooseNativeScale(size);
+            else if (i == 1) customResolution(size);
+            else choosePreset(options.get(i), presets.get(options.get(i)));
         });
+    }
+
+    private void chooseNativeScale(Point size) {
+        int[] percentages = {100, 90, 80, 75, 67, 60, 50};
+        Point[] sizes = new Point[percentages.length];
+        String[] labels = new String[percentages.length];
+        for (int i = 0; i < percentages.length; i++) {
+            float scale = percentages[i] / 100f;
+            Point scaled = new Point(Math.round(size.x * scale), Math.round(size.y * scale));
+            sizes[i] = scaled;
+            labels[i] = percentages[i] + "% · " + scaled.x + " × " + scaled.y;
+        }
+        showChoices(this, "Native resolution", labels,
+                (dialog, i) -> setResolution(sizes[i].x, sizes[i].y));
+    }
+
+    private void customResolution(Point nativeSize) {
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(dp(20), dp(8), dp(20), dp(8));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        EditText width = dimensionInput("Width", value(WIDTH) > 0 ? value(WIDTH) : nativeSize.x);
+        EditText height = dimensionInput("Height", value(HEIGHT) > 0 ? value(HEIGHT) : nativeSize.y);
+        row.addView(width, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView separator = new TextView(this);
+        separator.setText("  ×  ");
+        separator.setTextColor(AMBER);
+        row.addView(separator);
+        row.addView(height, new LinearLayout.LayoutParams(0, -2, 1));
+        AlertDialog dialog = showDialog(this, dialogBuilder(this, "Custom resolution")
+                .setView(row).setNegativeButton("Cancel", null).setPositiveButton("Set", null));
+        Button set = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable validate = () -> set.setEnabled(dimension(width) > 0 && dimension(height) > 0);
+        onTextChanged(width, validate);
+        onTextChanged(height, validate);
+        validate.run();
+        set.setOnClickListener(v -> {
+            setResolution(dimension(width), dimension(height));
+            dialog.dismiss();
+        });
+    }
+
+    private EditText dimensionInput(String name, long initial) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint(name);
+        input.setContentDescription(name);
+        input.setText(Long.toString(initial));
+        input.setSelectAllOnFocus(true);
+        styleInput(this, input);
+        return input;
+    }
+
+    private static int dimension(EditText input) {
+        try {
+            int pixels = Integer.parseInt(input.getText().toString());
+            return pixels >= 1 && pixels <= 16384 ? pixels : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private void choosePreset(String ratio, int[][] sizes) {
+        String[] labels = new String[sizes.length];
+        for (int i = 0; i < sizes.length; i++) labels[i] = sizes[i][0] + " × " + sizes[i][1];
+        showChoices(this, ratio + " · Game resolution", labels,
+                (dialog, i) -> setResolution(sizes[i][0], sizes[i][1]));
+    }
+
+    private void setResolution(int width, int height) {
+        draft[WIDTH] = Integer.toString(width);
+        draft[HEIGHT] = Integer.toString(height);
+        show(loaded);
     }
 
     private static void onTextChanged(EditText input, Runnable changed) {

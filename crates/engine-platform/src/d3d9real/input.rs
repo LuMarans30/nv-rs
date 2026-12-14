@@ -485,7 +485,11 @@ pub(super) fn pointer_fraction(at: (f64, f64), size: (f64, f64)) -> Option<[f64;
     if !(w > 0.0 && h > 0.0) || !x.is_finite() || !y.is_finite() {
         return None;
     }
-    Some([(x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0)])
+    #[cfg(target_os = "android")]
+    let fraction = d3d9_wgpu::android_view::pointer(at, size);
+    #[cfg(not(target_os = "android"))]
+    let fraction = [x / w, y / h];
+    Some(fraction.map(|v| v.clamp(0.0, 1.0)))
 }
 
 /// A `WM_MOUSEMOVE`'s place from its `lParam`: x in the low word, y in the high word, each signed
