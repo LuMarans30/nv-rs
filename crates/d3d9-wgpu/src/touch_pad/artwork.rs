@@ -165,6 +165,14 @@ pub(crate) fn image() -> (u32, u32, Vec<u8>) {
 pub(crate) fn quads(size: (u32, u32), menu: bool, feedback: Feedback) -> Vec<u8> {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let mut bytes = Vec::with_capacity(MAX_QUADS * 48);
+    static STRENGTH: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        std::env::var("NV_ANDROID_TOUCH_OPACITY")
+            .ok()
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|&n| n <= 100)
+            .unwrap_or(100) as f32
+            / 100.
+    });
     let opacity = if menu { 0.58 } else { 0.85 };
     layers(
         &layout(w, h),
@@ -172,7 +180,9 @@ pub(crate) fn quads(size: (u32, u32), menu: bool, feedback: Feedback) -> Vec<u8>
         menu,
         opacity,
         feedback,
-        |[u, v], x, y, radius, colour| {
+        |[u, v], x, y, radius, mut colour| {
+            // Include the pressed highlights and stick bases, not just idle ink.
+            colour[3] *= *STRENGTH;
             let rect = [
                 2. * (x - radius) / w - 1.,
                 1. - 2. * (y + radius) / h,

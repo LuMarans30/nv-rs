@@ -8,16 +8,19 @@ public final class TouchSettingsTest {
     public static void main(String[] args) {
         TouchSettings defaults = TouchSettings.decode(new byte[0]);
         check(defaults.menuTaps && defaults.horizontal == 100 && defaults.vertical == 100 && defaults.deadZone == 24);
+        check(defaults.opacity == 100);
+        check(TouchSettings.decode("[Touch]\nOpacity=101".getBytes(StandardCharsets.UTF_8)).opacity == 100);
+        check(TouchSettings.decode("[Touch]\nOpacity=0".getBytes(StandardCharsets.UTF_8)).opacity == 0);
         check(defaults.layout.equals(";;;;;;;;;;;;;;"));
 
         String legacy = "0.1,0.8,1.0;;0.75,0.5,1.8;;;;0.3,0.4,0.6;;;;;;;;0.61,0.1,1";
-        TouchSettings original = new TouchSettings(legacy, 25, 250, 0, false);
+        TouchSettings original = new TouchSettings(legacy, 25, 250, 0, false, 40);
         byte[] file = original.encode();
         String ini = new String(file, StandardCharsets.UTF_8);
         check(ini.contains("Move=0.1,0.8,1.0\nLook=\nA=0.75,0.5,1.8\n"));
         check(ini.contains("D-pad=0.3,0.4,0.6\n") && ini.contains("Start=0.61,0.1,1\n"));
         TouchSettings restored = TouchSettings.decode(file);
-        check(restored.layout.equals(legacy));
+        check(restored.layout.equals(legacy) && restored.opacity == 40);
         check(!restored.menuTaps && restored.horizontal == 25 && restored.vertical == 250 && restored.deadZone == 0);
         check(Arrays.equals(file, restored.encode()));
 

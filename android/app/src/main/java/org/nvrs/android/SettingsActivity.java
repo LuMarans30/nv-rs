@@ -4,6 +4,8 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -32,6 +34,7 @@ public final class SettingsActivity extends Page {
     private TouchSettings touch;
     private Switch menuTaps;
     private Button editTouch;
+    private Slider opacity;
     private TextView touchStatus;
     private int touchRead;
     private boolean touchNeedsReload;
@@ -179,21 +182,23 @@ public final class SettingsActivity extends Page {
         menuTaps = toggle("Tap to click in menus");
         menuTaps.setOnCheckedChangeListener((v, checked) -> {
             if (touch == null || checked == touch.menuTaps) return;
-            int read = touchRead;
-            LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, displayTree, current ->
-                    new TouchSettings(current.layout, current.horizontal, current.vertical, current.deadZone, checked));
-            if (op == null) {
-                menuTaps.setChecked(touch.menuTaps);
-                showStatus(touchStatus, BUSY);
-                return;
+            saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
+                    current.deadZone, checked, current.opacity));
+        });
+        View stick = new StickPreview();
+        opacity = new Slider("Controller opacity", 0, 100, stick);
+        opacity.bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            @Override public void onProgressChanged(SeekBar view, int value, boolean fromUser) {
+                stick.setAlpha(value / 100f);
+                opacity.describe(value == 0 ? "0% · Invisible, still active" : value + "%");
+                if (fromUser && !dragging) saveOpacity(value); // Keyboard or accessibility.
             }
-            op.future.whenComplete((saved, failure) -> {
-                if (!resumed || read != touchRead) return;
-                if (failure == null) touch = saved;
-                menuTaps.setChecked(touch.menuTaps);
-                showStatus(touchStatus, failure == null ? "" : LauncherWork.message(failure));
-            });
-            refreshUi();
+            @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar view) {
+                dragging = false;
+                saveOpacity(view.getProgress());
+            }
         });
         editTouch = button("Edit touch layout", () -> {
             Intent editor = new Intent(this, TouchLayoutActivity.class).setData(displayTree);
@@ -202,9 +207,36 @@ public final class SettingsActivity extends Page {
         touchStatus = statusLabel();
     }
 
+    private void saveOpacity(int value) {
+        if (touch == null || value == touch.opacity) return;
+        saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
+                current.deadZone, current.menuTaps, value));
+    }
+
+    private void saveTouch(java.util.function.UnaryOperator<TouchSettings> edit) {
+        int read = touchRead;
+        LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, displayTree, edit);
+        if (op == null) {
+            menuTaps.setChecked(touch.menuTaps);
+            opacity.bar.setProgress(touch.opacity);
+            showStatus(touchStatus, BUSY);
+            return;
+        }
+        op.future.whenComplete((saved, failure) -> runOnUiThread(() -> {
+            if (!resumed || read != touchRead) return;
+            if (failure == null) touch = saved;
+            menuTaps.setChecked(touch.menuTaps);
+            opacity.bar.setProgress(touch.opacity);
+            showStatus(touchStatus, failure == null ? "" : LauncherWork.message(failure));
+            refreshUi();
+        }));
+        refreshUi();
+    }
+
     private void loadTouch() {
         int read = ++touchRead;
         touch = null;
+        opacity.bar.setProgress(TouchSettings.DEFAULT_OPACITY);
         showStatus(touchStatus, displayTree == null ? "Choose a Player data folder to configure touch controls." : "");
         if (displayTree == null) return;
         TouchStore.load(this, displayTree).whenComplete((settings, failure) -> runOnUiThread(() -> {
@@ -212,6 +244,7 @@ public final class SettingsActivity extends Page {
             if (failure == null) {
                 touch = settings;
                 menuTaps.setChecked(touch.menuTaps);
+                opacity.bar.setProgress(touch.opacity);
             } else {
                 showStatus(touchStatus, LauncherWork.message(failure));
             }
@@ -315,14 +348,50 @@ public final class SettingsActivity extends Page {
         return value < 0 ? "Game default" : value == 0 ? "Off" : value + "×";
     }
 
-    private final class GraphicsSlider {
-        private final int key;
+    // A miniature idle Move stick without loading the editor's full control atlas.
+    private final class StickPreview extends View {
+        private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        StickPreview() {
+            super(SettingsActivity.this);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float unit = Math.min(getWidth(), getHeight()) / 40f;
+            canvas.save();
+            canvas.translate(getWidth() / 2f, getHeight() / 2f);
+            canvas.scale(unit, unit);
+            ink.setStyle(Paint.Style.FILL);
+            ink.setColor(0x40130d07);
+            canvas.drawCircle(0, 0, 18, ink);
+            ink.setColor(0x4affd17d);
+            canvas.drawCircle(0, 0, 6, ink);
+            ink.setStyle(Paint.Style.STROKE);
+            ink.setStrokeWidth(1);
+            ink.setColor(0x6cffd17d);
+            canvas.drawCircle(0, 0, 18, ink);
+            ink.setColor(0x9cffd17d);
+            canvas.drawCircle(0, 0, 7.5f, ink);
+            ink.setColor(0xceffd17d);
+            for (int i = 0; i < 4; i++) {
+                canvas.drawLine(0, 15, 0, 17, ink);
+                canvas.rotate(90);
+            }
+            canvas.restore();
+        }
+    }
+
+    private class Slider {
         private final String title;
         private final TextView caption;
-        private final SeekBar bar = new SeekBar(SettingsActivity.this);
+        final SeekBar bar = new SeekBar(SettingsActivity.this);
 
-        GraphicsSlider(int key, String title) {
-            this.key = key;
+        Slider(String title, int min, int max) {
+            this(title, min, max, null);
+        }
+
+        Slider(String title, int min, int max, View preview) {
             this.title = title;
             caption = label(title);
             caption.setPadding(0, dp(8), 0, 0);
@@ -332,26 +401,47 @@ public final class SettingsActivity extends Page {
             bar.setProgressTintList(controlInk());
             bar.setThumbTintList(controlInk());
             bar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
-            bar.setMin(key == FILTER ? 0 : 10);
-            bar.setMax(key == FILTER ? FILTER_LEVELS.length - 1 : 100);
+            bar.setMin(min);
+            bar.setMax(max);
             bar.setKeyProgressIncrement(1);
-            body.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+            if (preview == null) {
+                body.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+            } else {
+                LinearLayout row = new LinearLayout(SettingsActivity.this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
+                row.addView(preview, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                body.addView(row, new LinearLayout.LayoutParams(-1, dp(48)));
+            }
+        }
+
+        void describe(String text) {
+            caption.setText(title + ": " + text);
+            if (android.os.Build.VERSION.SDK_INT >= 30) bar.setStateDescription(text);
+        }
+
+        void setEnabled(boolean enabled) {
+            bar.setEnabled(enabled);
+            caption.setEnabled(enabled);
+        }
+    }
+
+    private final class GraphicsSlider extends Slider {
+        private final int key;
+
+        GraphicsSlider(int key, String title) {
+            super(title, key == FILTER ? 0 : 10, key == FILTER ? FILTER_LEVELS.length - 1 : 100);
+            this.key = key;
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {
                     if (!fromUser) return;
                     long value = key == FILTER ? FILTER_LEVELS[progress] : progress;
                     draft[key] = Long.toString(value);
-                    describe(value);
+                    describe(option(key, value));
                 }
                 @Override public void onStartTrackingTouch(SeekBar view) {}
                 @Override public void onStopTrackingTouch(SeekBar view) {}
             });
-        }
-
-        private void describe(long value) {
-            String text = option(key, value);
-            caption.setText(title + ": " + text);
-            if (android.os.Build.VERSION.SDK_INT >= 30) bar.setStateDescription(text);
         }
 
         void showValue(long value) {
@@ -365,12 +455,7 @@ public final class SettingsActivity extends Page {
             } else {
                 bar.setProgress((int) value);
             }
-            describe(value);
-        }
-
-        void setEnabled(boolean enabled) {
-            bar.setEnabled(enabled);
-            caption.setEnabled(enabled);
+            describe(option(key, value));
         }
     }
 
@@ -682,6 +767,7 @@ public final class SettingsActivity extends Page {
         }
         menuTaps.setEnabled(!busy && touch != null);
         editTouch.setEnabled(!busy && touch != null);
+        opacity.setEnabled(!busy && touch != null);
         LauncherWork.Operation<Profile.Values> saved = Profile.SAVES.take();
         if (saved != null) saved.future.whenComplete((values, failure) -> {
             if (failure != null) {

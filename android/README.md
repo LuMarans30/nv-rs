@@ -43,7 +43,9 @@ The fullscreen preview uses the same artwork and positions as the game. Back and
 
 Turn **Tap to click in menus** off to stop taps outside the controls from acting as mouse clicks in menus. The D-pad, sticks, buttons and console gesture still work. Changes apply on the next Play.
 
-The layout, stick tuning and menu-tap setting are saved in **`nv-rs-touch-layout.ini`** in your **Player data** folder. Copy that file to another device's Player data folder to transfer your controls. After reinstalling, select the same folder to use them again. On upgrade, opening Settings or starting Play imports your previous device settings once, unless the folder already has a touch INI.
+The **Controller opacity** slider adjusts the on-screen controls from 100% (original appearance) to 0% (invisible but still active). The layout editor stays visible even at 0%.
+
+The layout, opacity, stick tuning and menu-tap setting are saved in **`nv-rs-touch-layout.ini`** in your **Player data** folder. Copy that file to another device's Player data folder to transfer your controls. After reinstalling, select the same folder to use them again. On upgrade, opening Settings or starting Play imports your previous device settings once, unless the folder already has a touch INI.
 
 - **Move:** touch and drag in the lower left or on the Move stick. The stick centres where your thumb lands.
 - **Look:** swipe across the right half, starting outside a button. Stop moving your thumb to stop turning.

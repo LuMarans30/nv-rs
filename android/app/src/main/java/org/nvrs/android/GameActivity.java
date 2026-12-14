@@ -58,6 +58,7 @@ public final class GameActivity extends NativeActivity {
                 android.system.Os.setenv("NV_RS_PROFILE", modded ? "mods" : "game", true);
                 TouchSettings touch = TouchStore.snapshot(getIntent());
                 android.system.Os.setenv("NV_ANDROID_TOUCH_LAYOUT", touch.layout, true);
+                android.system.Os.setenv("NV_ANDROID_TOUCH_OPACITY", Integer.toString(touch.opacity), true);
                 String tuning = touch.horizontal + "," + touch.vertical + "," + touch.deadZone;
                 android.system.Os.setenv("NV_ANDROID_TOUCH_TUNING", tuning, true);
                 android.system.Os.setenv("NV_ANDROID_MENU_TAPS", touch.menuTaps ? "1" : "0", true);

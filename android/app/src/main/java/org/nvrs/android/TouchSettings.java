@@ -9,14 +9,14 @@ final class TouchSettings {
     // Same order as geometry::Layout. Empty entries retain the preset's edge anchors.
     static final String[] CONTROLS = {"Move", "Look", "A", "B", "X", "Y", "D-pad",
             "LB", "RB", "LT", "RT", "L3", "R3", "Back", "Start"};
-    static final int DEFAULT_GAIN = 100, DEFAULT_DEAD = 24;
-    static final TouchSettings DEFAULT = new TouchSettings("", DEFAULT_GAIN, DEFAULT_GAIN, DEFAULT_DEAD, true);
+    static final int DEFAULT_GAIN = 100, DEFAULT_DEAD = 24, DEFAULT_OPACITY = 100;
+    static final TouchSettings DEFAULT = new TouchSettings("", DEFAULT_GAIN, DEFAULT_GAIN, DEFAULT_DEAD, true, DEFAULT_OPACITY);
 
     final String layout;
-    final int horizontal, vertical, deadZone;
+    final int horizontal, vertical, deadZone, opacity;
     final boolean menuTaps;
 
-    TouchSettings(String layout, int horizontal, int vertical, int deadZone, boolean menuTaps) {
+    TouchSettings(String layout, int horizontal, int vertical, int deadZone, boolean menuTaps, int opacity) {
         String[] parts = layout.split(";", -1);
         String[] entries = new String[CONTROLS.length];
         for (int i = 0; i < entries.length; i++) {
@@ -27,6 +27,7 @@ final class TouchSettings {
         this.vertical = vertical >= 25 && vertical <= 250 ? vertical : DEFAULT_GAIN;
         this.deadZone = deadZone >= 0 && deadZone <= 50 ? deadZone : DEFAULT_DEAD;
         this.menuTaps = menuTaps;
+        this.opacity = opacity >= 0 && opacity <= 100 ? opacity : DEFAULT_OPACITY;
     }
 
     private static boolean valid(String entry) {
@@ -55,7 +56,7 @@ final class TouchSettings {
             entries[i] = entry.contains(";") ? "" : entry;
         }
         return new TouchSettings(String.join(";", entries), number(values, "SwipeX"), number(values, "SwipeY"),
-                number(values, "MoveDeadZone"), !"0".equals(values.get("MenuTaps")));
+                number(values, "MoveDeadZone"), !"0".equals(values.get("MenuTaps")), number(values, "Opacity"));
     }
 
     private static int number(Map<String, String> values, String key) {
@@ -66,6 +67,7 @@ final class TouchSettings {
     byte[] encode() {
         StringBuilder text = new StringBuilder("[Touch]\n");
         text.append("MenuTaps=").append(menuTaps ? 1 : 0).append('\n');
+        text.append("Opacity=").append(opacity).append('\n');
         text.append("SwipeX=").append(horizontal).append('\n');
         text.append("SwipeY=").append(vertical).append('\n');
         text.append("MoveDeadZone=").append(deadZone).append('\n');

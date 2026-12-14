@@ -13,6 +13,7 @@ import java.util.function.UnaryOperator;
 /** Launcher-only access to the selected folder's touch INI, never on the UI thread. */
 final class TouchStore {
     private static final String LAYOUT = "org.nvrs.android.touch.v1";
+    private static final String OPACITY = "org.nvrs.android.touchOpacity";
     private static final String MENU_TAPS = "org.nvrs.android.menuTaps";
     private static final String HORIZONTAL = "swipeX", VERTICAL = "swipeY", DEAD = "moveDeadZone";
 
@@ -29,7 +30,7 @@ final class TouchStore {
         } else {
             settings = new TouchSettings(old.getString(LAYOUT, ""),
                     old.getInt(HORIZONTAL, TouchSettings.DEFAULT_GAIN), old.getInt(VERTICAL, TouchSettings.DEFAULT_GAIN),
-                    old.getInt(DEAD, TouchSettings.DEFAULT_DEAD), old.getBoolean(MENU_TAPS, true));
+                    old.getInt(DEAD, TouchSettings.DEFAULT_DEAD), old.getBoolean(MENU_TAPS, true), TouchSettings.DEFAULT_OPACITY);
             tree.writeTouchLayout(settings.encode());
         }
         old.edit().clear().apply();
@@ -69,7 +70,7 @@ final class TouchStore {
     static Intent attach(Intent intent, TouchSettings settings) {
         return intent.putExtra(LAYOUT, settings.layout).putExtra(MENU_TAPS, settings.menuTaps)
                 .putExtra(HORIZONTAL, settings.horizontal).putExtra(VERTICAL, settings.vertical)
-                .putExtra(DEAD, settings.deadZone);
+                .putExtra(DEAD, settings.deadZone).putExtra(OPACITY, settings.opacity);
     }
 
     static TouchSettings snapshot(Intent intent) {
@@ -77,6 +78,7 @@ final class TouchStore {
         return new TouchSettings(layout == null ? "" : layout,
                 intent.getIntExtra(HORIZONTAL, TouchSettings.DEFAULT_GAIN),
                 intent.getIntExtra(VERTICAL, TouchSettings.DEFAULT_GAIN),
-                intent.getIntExtra(DEAD, TouchSettings.DEFAULT_DEAD), intent.getBooleanExtra(MENU_TAPS, true));
+                intent.getIntExtra(DEAD, TouchSettings.DEFAULT_DEAD), intent.getBooleanExtra(MENU_TAPS, true),
+                intent.getIntExtra(OPACITY, TouchSettings.DEFAULT_OPACITY));
     }
 }
