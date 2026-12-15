@@ -2,7 +2,6 @@ package org.nvrs.android;
 
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
@@ -62,21 +61,20 @@ public final class ModManagerActivity extends Page {
         }
 
         void updateAppearance() {
-            row.setBackground(box(ModManagerActivity.this, Color.argb(enabled ? 135 : 75, 10, 8, 3),
-                    enabled ? BORDER : BORDER_DISABLED, 2));
-            title.setTextColor(enabled ? AMBER : AMBER_DISABLED);
-            phosphorGlow(title, enabled);
+            row.setBackground(modRowBackground(ModManagerActivity.this, enabled, false));
+            title.setTextColor(enabled ? AMBER_BRIGHT : AMBER_DISABLED);
             int ink = enabled ? AMBER_DIM : AMBER_DISABLED;
-            priority.setTextColor(ink);
+            priority.setTextColor(enabled ? AMBER : AMBER_DISABLED);
             handle.setColorFilter(ink);
             remove.setColorFilter(ink);
         }
     }
 
     private final List<Mod> folderMods = new ArrayList<>();
-    private LinearLayout folderRows;
+    private LinearLayout folderRows, filePriorityHeader;
     private Button add, openMods, choosePlayerData;
-    private TextView status, filePriorityHeader, modFolderLocation;
+    private TextView status, modFolderLocation;
+    private String lastModFolderPath;
     private boolean ready;
     private Object openingMods;
     private Uri selectedTree;
@@ -105,10 +103,15 @@ public final class ModManagerActivity extends Page {
         super.onCreate(state);
         page("Mod Manager");
         section("Installed mods");
-        label("Import a [ .ZIP · .7Z ] archive, or place one folder per mod in Files. Changes apply when you tap Play.");
-        modFolderLocation = label("Mod folder location: Not set");
-        modFolderLocation.setTextColor(AMBER);
-        modFolderLocation.setPadding(0, dp(4), 0, dp(4));
+        label("Import a .ZIP or .7z archive, or place one folder per mod in Files. Changes apply when you tap Play.");
+        modFolderLocation = label("");
+        styleReadout(this, modFolderLocation);
+        LinearLayout.LayoutParams pathParams = (LinearLayout.LayoutParams) modFolderLocation.getLayoutParams();
+        pathParams.topMargin = dp(8);
+        pathParams.bottomMargin = dp(2);
+        modFolderLocation.setLayoutParams(pathParams);
+        modFolderLocation.setText(labelValue("Mods folder: ", "Not set"));
+
         LinearLayout tools = buttonRow();
         add = rowButton(tools, "Add mod", () -> {
             if (canEdit()) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -124,14 +127,15 @@ public final class ModManagerActivity extends Page {
         });
         choosePlayerData.setVisibility(View.GONE);
         status = statusLabel();
-        status.setMinLines(1);
-        status.setVisibility(View.VISIBLE); // Keep the rows in place when a save starts.
-        status.setPadding(0, dp(8), 0, dp(4));
+        status.setPadding(0, dp(8), 0, 0);
+        endSection();
 
-        filePriorityHeader = subHeader("File priority · lower overrides");
+        filePriorityHeader = subHeader("File priority", "Lower overrides");
         filePriorityHeader.setVisibility(View.GONE);
         body.addView(filePriorityHeader);
         folderRows = column(body);
+        folderRows.setClipChildren(false);
+        folderRows.setClipToPadding(false);
         updateControls();
     }
 
@@ -170,16 +174,35 @@ public final class ModManagerActivity extends Page {
         return child;
     }
 
-    private TextView subHeader(String text) {
-        TextView header = new TextView(this);
-        header.setText("[ " + text.toUpperCase(Locale.ROOT) + " ]");
-        header.setTextSize(11);
-        header.setTextColor(AMBER_DIM);
-        header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        header.setLetterSpacing(0.06f);
-        header.setPadding(0, dp(10), 0, dp(6));
-        phosphorGlow(header, false);
-        return header;
+    private LinearLayout subHeader(String leftTitle, String rightHint) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(2), dp(14), dp(2), dp(8));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        wrap.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView left = new TextView(this);
+        left.setText("[ " + leftTitle.toUpperCase(Locale.ROOT) + " ]");
+        left.setTextSize(12.5f);
+        left.setTextColor(AMBER);
+        left.setTypeface(condensedTypeface(true));
+        left.setLetterSpacing(0.09f);
+        phosphorGlow(left, false);
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView right = new TextView(this);
+        right.setText(rightHint.toUpperCase(Locale.ROOT));
+        right.setTextSize(11f);
+        right.setTextColor(AMBER_DIM);
+        right.setTypeface(monoTypeface(false));
+        right.setLetterSpacing(0.05f);
+        row.addView(right, new LinearLayout.LayoutParams(-2, -2));
+
+        hairline(this, wrap, 5, 0);
+        return wrap;
     }
 
     private ImageButton borderlessIcon(int resource, String description) {
@@ -199,7 +222,7 @@ public final class ModManagerActivity extends Page {
 
     private void showMessage(String text, boolean error) {
         status.setTextColor(error ? ERROR_INK : AMBER_DIM);
-        if (!text.contentEquals(status.getText())) status.setText(text);
+        showStatus(status, text);
     }
 
     private void updateControls() {
@@ -325,8 +348,10 @@ public final class ModManagerActivity extends Page {
         selectedTree = location.tree;
         String path = selectedTree == null ? "Not set" : location.label
                 + (location.label.endsWith("/") ? "" : "/") + PlayerDataTree.MODS_FOLDER + "/";
-        String text = "Mod folder location: " + path;
-        if (!text.contentEquals(modFolderLocation.getText())) modFolderLocation.setText(text);
+        if (!path.equals(lastModFolderPath)) {
+            lastModFolderPath = path;
+            modFolderLocation.setText(labelValue("Mods folder: ", path));
+        }
         choosePlayerData.setVisibility(selectedTree == null ? View.VISIBLE : View.GONE);
     }
 
@@ -382,23 +407,25 @@ public final class ModManagerActivity extends Page {
     private void addMod(String key, boolean enabled, String widestBadge) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(2), dp(3), dp(2), dp(3));
+        row.setPadding(dp(6), dp(5), dp(4), dp(5));
+
         ImageButton handle = borderlessIcon(R.drawable.ic_drag_handle, "Reorder " + key);
-        row.addView(handle, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        row.addView(handle, new LinearLayout.LayoutParams(dp(36), dp(48)));
+
         TextView priority = new TextView(this);
         priority.setText("#" + (folderMods.size() + 1));
-        priority.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        priority.setTextSize(12);
+        priority.setTypeface(monoTypeface(true));
+        priority.setTextSize(11.5f);
         priority.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         priority.setSingleLine(true);
-        phosphorGlow(priority, false);
         int badgeWidth = (int) Math.ceil(priority.getPaint().measureText(widestBadge)) + dp(6);
         row.addView(priority, new LinearLayout.LayoutParams(badgeWidth, -2));
 
         TextView title = new TextView(this);
         title.setText(key);
-        title.setTextSize(14);
-        title.setTypeface(Typeface.MONOSPACE);
+        title.setTextSize(14.5f);
+        title.setTypeface(condensedTypeface(false));
+        title.setLineSpacing(0f, 1.12f);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setFocusable(true);
@@ -414,10 +441,12 @@ public final class ModManagerActivity extends Page {
         toggle.setMinHeight(dp(48));
         toggle.setChecked(enabled);
         row.addView(toggle);
+
         ImageButton remove = borderlessIcon(R.drawable.ic_delete_mod, "Delete " + key);
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(38), dp(48));
         removeParams.setMarginStart(dp(2));
         row.addView(remove, removeParams);
+
         Mod mod = new Mod(key, enabled, row, priority, title, toggle, handle, remove);
         remove.setOnClickListener(v -> confirmDelete(mod));
         title.setOnClickListener(v -> showActions(mod));
@@ -436,7 +465,7 @@ public final class ModManagerActivity extends Page {
         mod.updateAppearance();
         folderMods.add(mod);
         LinearLayout.LayoutParams card = new LinearLayout.LayoutParams(-1, -2);
-        card.bottomMargin = dp(6);
+        card.bottomMargin = dp(7);
         folderRows.addView(row, card);
     }
 
@@ -503,7 +532,7 @@ public final class ModManagerActivity extends Page {
                 // The row lights up first and only follows the finger once the touch is held:
                 // a scroll that starts on the handle must not reorder anything.
                 armed = true;
-                mod.row.setBackground(box(this, INPUT_BG, AMBER_DIM, 2));
+                mod.row.setBackground(modRowBackground(this, mod.enabled, true));
                 mod.handle.setPressed(true);
                 MAIN.postDelayed(holdElapsed, DRAG_HOLD_MS);
                 return true;
@@ -545,7 +574,7 @@ public final class ModManagerActivity extends Page {
         armed = false;
         dragging = true;
         dragged.row.setTranslationZ(dp(6));
-        dragged.row.setBackground(box(this, INPUT_BG, AMBER, 2));
+        dragged.row.setBackground(modRowBackground(this, dragged.enabled, true));
         previewDrag();
     }
 

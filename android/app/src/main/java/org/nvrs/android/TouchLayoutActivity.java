@@ -1,7 +1,6 @@
 package org.nvrs.android;
 
 import android.app.Activity;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -79,11 +78,11 @@ public final class TouchLayoutActivity extends Activity {
         editor = new Editor();
         root.addView(editor, new FrameLayout.LayoutParams(-1, -1));
         tools = new ScrollView(this);
-        tools.setBackground(Page.box(this, Page.PANEL, Page.BORDER, 4));
+        tools.setBackground(Page.panelBackground(this, true));
         tools.setClickable(true);
-        int pad = Page.dp(this, 8);
+        int pad = Page.dp(this, 10);
         tools.setPadding(pad, pad, pad, pad);
-        root.addView(tools, new FrameLayout.LayoutParams(Page.dp(this, 308), -2, Gravity.CENTER));
+        root.addView(tools, new FrameLayout.LayoutParams(Page.dp(this, 312), -2, Gravity.CENTER));
         tools.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> editor.positionTools());
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -95,14 +94,17 @@ public final class TouchLayoutActivity extends Activity {
         smaller = action(size, "−", () -> resize(-10));
         smaller.setContentDescription("Shrink selected control");
         selection = new TextView(this);
-        selection.setTextColor(Page.AMBER);
-        selection.setTypeface(Typeface.MONOSPACE);
+        selection.setTextColor(Page.AMBER_BRIGHT);
+        selection.setTypeface(Page.condensedTypeface(true));
         selection.setGravity(Gravity.CENTER);
-        selection.setTextSize(13);
+        selection.setTextSize(13.5f);
+        selection.setLineSpacing(0f, 1.15f);
         selection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         size.addView(selection, new LinearLayout.LayoutParams(0, -2, 1));
         larger = action(size, "+", () -> resize(10));
         larger.setContentDescription("Enlarge selected control");
+
+        Page.hairline(this, panel, 6, 4);
 
         moveOptions = new LinearLayout(this);
         moveOptions.setOrientation(LinearLayout.VERTICAL);
@@ -121,7 +123,7 @@ public final class TouchLayoutActivity extends Activity {
         });
         menuActions = new LinearLayout(this);
         LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, Page.dp(this, 48));
-        row.topMargin = pad;
+        row.topMargin = Page.dp(this, 4);
         panel.addView(menuActions, row);
         action(menuActions, "Cancel", this::finish);
         action(menuActions, "Reset", () -> Page.showDialog(this, Page.dialogBuilder(this, "Restore default layout?")
@@ -206,24 +208,37 @@ public final class TouchLayoutActivity extends Activity {
     }
 
     private SeekBar slider(LinearLayout parent, String title, int min, int max, int value) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = Page.dp(this, 4);
+        header.setPadding(Page.dp(this, 6), 0, Page.dp(this, 6), 0);
+        parent.addView(header, lp);
+
         TextView caption = new TextView(this);
-        caption.setTextColor(Page.AMBER);
-        caption.setTypeface(Typeface.MONOSPACE);
-        caption.setTextSize(13);
-        caption.setPadding(Page.dp(this, 12), Page.dp(this, 6), 0, 0);
-        parent.addView(caption);
+        caption.setText(title);
+        caption.setTextColor(Page.AMBER_BODY);
+        caption.setTypeface(Page.condensedTypeface(false));
+        caption.setTextSize(13.5f);
+        header.addView(caption, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView readout = new TextView(this);
+        readout.setTextColor(Page.AMBER_BRIGHT);
+        readout.setTypeface(Page.monoTypeface(true));
+        readout.setTextSize(12.5f);
+        header.addView(readout, new LinearLayout.LayoutParams(-2, -2));
+
         SeekBar bar = new SeekBar(this);
         bar.setContentDescription(title);
-        bar.setProgressTintList(Page.controlInk());
-        bar.setThumbTintList(Page.controlInk());
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(Page.BORDER));
+        Page.styleSeekBar(this, bar);
         bar.setMin(min);
         bar.setMax(max);
         bar.setKeyProgressIncrement(1);
         bar.setProgress(value);
         SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {
-                caption.setText(title + ": " + progress + "%");
+                readout.setText(progress + "%");
                 if (Build.VERSION.SDK_INT >= 30) view.setStateDescription(progress + "%");
             }
             @Override public void onStartTrackingTouch(SeekBar view) {}
@@ -231,7 +246,7 @@ public final class TouchLayoutActivity extends Activity {
         };
         bar.setOnSeekBarChangeListener(listener);
         listener.onProgressChanged(bar, bar.getProgress(), false);
-        parent.addView(bar, new LinearLayout.LayoutParams(-1, Page.dp(this, 48)));
+        parent.addView(bar, new LinearLayout.LayoutParams(-1, Page.dp(this, 40)));
         return bar;
     }
 
@@ -242,7 +257,7 @@ public final class TouchLayoutActivity extends Activity {
         moveOptions.setVisibility(selected == MOVE ? View.VISIBLE : View.GONE);
         lookOptions.setVisibility(selected == LOOK ? View.VISIBLE : View.GONE);
         resetStick.setVisibility(selected == MOVE || selected == LOOK ? View.VISIBLE : View.GONE);
-        selection.setTextColor(warning != null && selected != CONSOLE_HELP ? Page.ERROR_INK : Page.AMBER);
+        selection.setTextColor(warning != null && selected != CONSOLE_HELP ? Page.ERROR_INK : Page.AMBER_BRIGHT);
         if (selected == CONSOLE_HELP) {
             selection.setText("Double-tap this area in game\nto open the console.");
         } else if (warning != null) {

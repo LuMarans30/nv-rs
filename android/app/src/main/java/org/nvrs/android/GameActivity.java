@@ -3,6 +3,8 @@ package org.nvrs.android;
 import android.app.Dialog;
 import android.app.NativeActivity;
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -137,22 +139,36 @@ public final class GameActivity extends NativeActivity {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int padding = Math.round(8 * getResources().getDisplayMetrics().density);
-        row.setPadding(padding, 0, padding, 0);
+        row.setBackground(Page.box(this, Color.argb(244, 16, 12, 5), Page.AMBER_DIM, 2));
+        int padding = Page.dp(this, 10);
+        row.setPadding(padding, padding, padding, padding);
+
         EditText command = new EditText(this);
         command.setSingleLine(true);
         command.setHint("Console command");
         command.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         command.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        Page.styleInput(this, command);
         row.addView(command, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
         Button run = new Button(this);
         run.setText("Run");
-        row.addView(run);
+        Page.styleButton(this, run, true);
+        run.setMinimumHeight(Page.dp(this, 44));
+        LinearLayout.LayoutParams runLp = new LinearLayout.LayoutParams(-2, -2);
+        runLp.setMarginStart(Page.dp(this, 6));
+        row.addView(run, runLp);
+
         Button close = new Button(this);
         close.setText("Close");
-        row.addView(close);
+        Page.styleButton(this, close, false);
+        close.setMinimumHeight(Page.dp(this, 44));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-2, -2);
+        closeLp.setMarginStart(Page.dp(this, 6));
+        row.addView(close, closeLp);
+
         dialog.setContentView(row);
         dialog.setCanceledOnTouchOutside(false);
 
@@ -188,24 +204,39 @@ public final class GameActivity extends NativeActivity {
 
             LinearLayout content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
-            int padding = Math.round(8 * getResources().getDisplayMetrics().density);
-            content.setPadding(padding, 0, padding, 0);
+            content.setBackground(Page.box(this, Color.argb(244, 16, 12, 5), Page.AMBER_DIM, 2));
+            int padding = Page.dp(this, 10);
+            content.setPadding(padding, padding, padding, padding);
+
             TextView label = new TextView(this);
             label.setText(title.isEmpty() ? "Enter text" : title);
+            label.setTextColor(Page.AMBER_BRIGHT);
+            label.setTypeface(Page.condensedTypeface(true));
+            label.setTextSize(14f);
+            label.setPadding(0, 0, 0, Page.dp(this, 6));
             label.setMaxLines(2);
             content.addView(label);
+
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             content.addView(row);
+
             EditText field = new EditText(this);
+            Page.styleInput(this, field);
             label.setLabelFor(View.generateViewId());
             field.setId(label.getLabelFor());
             row.addView(field, new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
             Button done = new Button(this);
             done.setText(android.R.string.ok);
+            Page.styleButton(this, done, true);
+            done.setMinimumHeight(Page.dp(this, 44));
+            LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(-2, -2);
+            doneLp.setMarginStart(Page.dp(this, 8));
             done.setOnClickListener(v -> submitGameText(session, field));
-            row.addView(done);
+            row.addView(done, doneLp);
+
             dialog.setContentView(content);
             configureEditorWindow(dialog);
             textSession = session;
@@ -277,6 +308,7 @@ public final class GameActivity extends NativeActivity {
 
     private static void configureEditorWindow(Dialog dialog) {
         Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.setGravity(Gravity.BOTTOM);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE

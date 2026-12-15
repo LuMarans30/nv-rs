@@ -3,11 +3,9 @@ package org.nvrs.android;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Point;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
@@ -31,6 +29,10 @@ public final class SettingsActivity extends Page {
         return Tab.SETTINGS;
     }
 
+    // A new Settings window can paint the last known thumb position before the INI read.
+    // Only the fresh read below enables editing.
+    private static Uri lastTouchTree;
+    private static boolean lastMenuTaps;
     private TouchSettings touch;
     private Switch menuTaps;
     private Button editTouch;
@@ -66,6 +68,7 @@ public final class SettingsActivity extends Page {
     private TextView playerLocation, playerStatus;
     private Button choosePlayer, openPlayer;
     private boolean rejectedGamePicker;
+    private String lastGameLabel, lastPlayerLabel, lastDriverSummary;
 
     @Override
     public void onCreate(Bundle state) {
@@ -84,10 +87,10 @@ public final class SettingsActivity extends Page {
     private void gameSection() {
         section("Game files");
         label("Choose your Fallout: New Vegas folder. Play reads directly from this folder without copying.");
-        currentGameFolder = label("");
-        currentGameFolder.setTextColor(AMBER);
-        currentGameFolder.setPadding(0, dp(8), 0, dp(2));
+        currentGameFolder = readoutView();
         gameFolderHint = statusLabel();
+        gameFolderHint.setTextColor(ERROR_INK);
+        gameFolderHint.setPadding(0, dp(6), 0, 0);
         LinearLayout gameActions = buttonRow();
         chooseGame = rowButton(gameActions, "Choose folder", this::pickGame);
         chooseGame.setContentDescription("Choose game folder");
@@ -100,9 +103,7 @@ public final class SettingsActivity extends Page {
     private void playerDataSection() {
         section("Player data");
         label("Stores your saves, INIs, and mods. Changing folders does not move existing files.");
-        playerLocation = label("");
-        playerLocation.setTextColor(AMBER);
-        playerLocation.setPadding(0, dp(8), 0, dp(2));
+        playerLocation = readoutView();
         LinearLayout playerActions = buttonRow();
         choosePlayer = rowButton(playerActions, "Choose folder", this::pickPlayerData);
         choosePlayer.setContentDescription("Choose player data folder");
@@ -112,8 +113,21 @@ public final class SettingsActivity extends Page {
         playerStatus.setPadding(0, dp(8), 0, 0);
     }
 
+    private TextView readoutView() {
+        TextView view = label("");
+        styleReadout(this, view);
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) view.getLayoutParams();
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(2);
+        view.setLayoutParams(lp);
+        return view;
+    }
+
     private void refreshPlayerData(PlayerData.Location location, boolean busy) {
-        playerLocation.setText("Current location: " + location.label);
+        if (!location.label.equals(lastPlayerLabel)) {
+            lastPlayerLabel = location.label;
+            playerLocation.setText(labelValue("Current location: ", location.label));
+        }
         choosePlayer.setEnabled(!busy);
         openPlayer.setVisibility(location.tree == null ? View.GONE : View.VISIBLE);
         openPlayer.setEnabled(!busy);
@@ -123,16 +137,13 @@ public final class SettingsActivity extends Page {
     private void maintenanceSection() {
         // Changes Play's fingerprint cannot see. Rarely needed, so they live at the bottom.
         section("Maintenance", null);
-        label("Play caches your file index. Only re-scan if you manually replaced files inside "
-                + "Data/ or an existing mod folder (via Files or USB). Mod Manager changes "
-                + "re-index mods automatically.");
+        label("Play caches your file index. Re-scan only after replacing files yourself.");
 
-        LinearLayout gameRescan = buttonRow();
-        rescanGame = rowButton(gameRescan, "Re-scan game files", this::rescanGameFiles);
+        LinearLayout rescanRow = buttonRow();
+        rescanGame = rowButton(rescanRow, "Re-scan game files", this::rescanGameFiles);
         rescanGame.setContentDescription(
                 "Clear the game index so the next Play re-scans the game folder");
-        LinearLayout modRescan = buttonRow();
-        rescanMods = rowButton(modRescan, "Re-scan mods", this::rescanMods);
+        rescanMods = rowButton(rescanRow, "Re-scan mods", this::rescanMods);
         rescanMods.setContentDescription(
                 "Clear the mods index so the next Play re-scans the mods folder");
 
@@ -172,6 +183,7 @@ public final class SettingsActivity extends Page {
         Switch control = new Switch(this);
         control.setText(text);
         control.setMinHeight(dp(48));
+        control.setPadding(0, dp(4), 0, dp(4));
         control.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         styleSwitch(this, control);
         body.addView(control);
@@ -186,13 +198,14 @@ public final class SettingsActivity extends Page {
             saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
                     current.deadZone, checked, current.opacity));
         });
+        hairline(this, body, 6, 4);
         View stick = new StickPreview();
         opacity = new Slider("Controller opacity", 0, 100, stick);
         opacity.bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean dragging;
             @Override public void onProgressChanged(SeekBar view, int value, boolean fromUser) {
                 stick.setAlpha(value / 100f);
-                opacity.describe(value == 0 ? "0% · Invisible, still active" : value + "%");
+                opacity.describe(value == 0 ? "0% · Hidden" : value + "%");
                 if (fromUser && !dragging) saveOpacity(value); // Keyboard or accessibility.
             }
             @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
@@ -206,6 +219,7 @@ public final class SettingsActivity extends Page {
             startActivity(TouchStore.attach(editor, touch));
         });
         touchStatus = statusLabel();
+        touchStatus.setPadding(0, dp(6), 0, 0);
     }
 
     private void saveOpacity(int value) {
@@ -225,7 +239,10 @@ public final class SettingsActivity extends Page {
         }
         op.future.whenComplete((saved, failure) -> runOnUiThread(() -> {
             if (!resumed || read != touchRead) return;
-            if (failure == null) touch = saved;
+            if (failure == null) {
+                touch = saved;
+                lastMenuTaps = saved.menuTaps;
+            }
             menuTaps.setChecked(touch.menuTaps);
             opacity.bar.setProgress(touch.opacity);
             showStatus(touchStatus, failure == null ? "" : LauncherWork.message(failure));
@@ -240,11 +257,17 @@ public final class SettingsActivity extends Page {
         opacity.bar.setProgress(TouchSettings.DEFAULT_OPACITY);
         showStatus(touchStatus, displayTree == null ? "Choose a Player data folder to configure touch controls." : "");
         if (displayTree == null) return;
+        menuTaps.setChecked(displayTree.equals(lastTouchTree) ? lastMenuTaps : TouchSettings.DEFAULT.menuTaps);
+        menuTaps.jumpDrawablesToCurrentState();
         TouchStore.load(this, displayTree).whenComplete((settings, failure) -> runOnUiThread(() -> {
             if (!resumed || read != touchRead) return;
             if (failure == null) {
                 touch = settings;
+                lastTouchTree = displayTree;
+                lastMenuTaps = touch.menuTaps;
+                // Restore from disk without playing the animation reserved for user input.
                 menuTaps.setChecked(touch.menuTaps);
+                menuTaps.jumpDrawablesToCurrentState();
                 opacity.bar.setProgress(touch.opacity);
             } else {
                 showStatus(touchStatus, LauncherWork.message(failure));
@@ -278,15 +301,16 @@ public final class SettingsActivity extends Page {
 
         TextView caption = new TextView(this);
         caption.setText("Gameplay frame limit");
-        caption.setTextColor(AMBER);
-        caption.setTypeface(Typeface.MONOSPACE);
-        caption.setTextSize(14);
+        caption.setTextColor(AMBER_BRIGHT);
+        caption.setTypeface(condensedTypeface(false));
+        caption.setTextSize(15);
         captions.addView(caption);
 
         TextView hint = new TextView(this);
         hint.setText("0 = uncapped");
         hint.setTextColor(AMBER_DIM);
-        hint.setTextSize(12);
+        hint.setTypeface(monoTypeface(false));
+        hint.setTextSize(11.5f);
         hint.setPadding(0, dp(2), 0, 0);
         captions.addView(hint);
 
@@ -295,10 +319,10 @@ public final class SettingsActivity extends Page {
         limit.setInputType(InputType.TYPE_CLASS_NUMBER);
         limit.setImeOptions(EditorInfo.IME_ACTION_DONE);
         limit.setGravity(Gravity.CENTER);
-        limit.setMinHeight(dp(48));
-        limit.setTextSize(14);
+        limit.setMinHeight(dp(44));
+        limit.setTextSize(15);
         styleInput(this, limit);
-        limit.setPadding(dp(6), dp(10), dp(6), dp(10));
+        limit.setPadding(dp(6), dp(8), dp(6), dp(8));
         limit.setId(View.generateViewId());
         caption.setLabelFor(limit.getId());
         limit.setOnEditorActionListener((view, action, event) -> {
@@ -309,7 +333,7 @@ public final class SettingsActivity extends Page {
             save();
             return true;
         });
-        limitRow.addView(limit, new LinearLayout.LayoutParams(dp(96), -2));
+        limitRow.addView(limit, new LinearLayout.LayoutParams(dp(92), -2));
 
         onTextChanged(limit, () -> {
             if (!syncingDisplay) {
@@ -324,15 +348,34 @@ public final class SettingsActivity extends Page {
     private void displaySection(Bundle state) {
         section("Graphics & display");
         resolution = button("Resolution", this::chooseResolution);
+        LinearLayout.LayoutParams resLp = (LinearLayout.LayoutParams) resolution.getLayoutParams();
+        resLp.topMargin = dp(2);
+        resolution.setLayoutParams(resLp);
+
         filter = new GraphicsSlider(FILTER, "Anisotropic filtering");
         prefsHint = statusLabel();
+        prefsHint.setTextColor(AMBER_DIM);
+        prefsHint.setPadding(0, dp(4), 0, 0);
+
+        hairline(this, body, 6, 4);
         flag(AO, "Ambient occlusion");
+        LinearLayout savedBody = body;
+        body = indentGroup();
         strength = new GraphicsSlider(STRENGTH, "Occlusion strength");
+        body = savedBody;
+
+        hairline(this, body, 6, 4);
         flag(SHADOWS, "Sun shadows");
+        body = indentGroup();
         flag(SKY, "Follow sun and moon position");
         flag(CHARACTERS, "Characters cast sun shadows");
+        body = savedBody;
+
+        hairline(this, body, 6, 4);
         flag(FPS, "Show frame rate");
         frameLimit();
+
+        hairline(this, body, 8, 2);
         reset = button("Reset graphics", this::resetGraphics);
         status = statusLabel();
         status.setTextColor(ERROR_INK);
@@ -366,17 +409,17 @@ public final class SettingsActivity extends Page {
             canvas.translate(getWidth() / 2f, getHeight() / 2f);
             canvas.scale(unit, unit);
             ink.setStyle(Paint.Style.FILL);
-            ink.setColor(0x40130d07);
+            ink.setColor(0x600e0a04);
             canvas.drawCircle(0, 0, 18, ink);
-            ink.setColor(0x4affd17d);
+            ink.setColor(0x55ffd17d);
             canvas.drawCircle(0, 0, 6, ink);
             ink.setStyle(Paint.Style.STROKE);
             ink.setStrokeWidth(1);
-            ink.setColor(0x6cffd17d);
+            ink.setColor(0x7effd17d);
             canvas.drawCircle(0, 0, 18, ink);
-            ink.setColor(0x9cffd17d);
+            ink.setColor(0xa8ffd17d);
             canvas.drawCircle(0, 0, 7.5f, ink);
-            ink.setColor(0xceffd17d);
+            ink.setColor(0xd8ffd17d);
             for (int i = 0; i < 4; i++) {
                 canvas.drawLine(0, 15, 0, 17, ink);
                 canvas.rotate(90);
@@ -386,8 +429,8 @@ public final class SettingsActivity extends Page {
     }
 
     private class Slider {
-        private final String title;
         private final TextView caption;
+        private final TextView readout;
         final SeekBar bar = new SeekBar(SettingsActivity.this);
 
         Slider(String title, int min, int max) {
@@ -395,37 +438,54 @@ public final class SettingsActivity extends Page {
         }
 
         Slider(String title, int min, int max, View preview) {
-            this.title = title;
-            caption = label(title);
-            caption.setPadding(0, dp(8), 0, 0);
+            LinearLayout header = new LinearLayout(SettingsActivity.this);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(-1, -2);
+            headerLp.topMargin = dp(8);
+            body.addView(header, headerLp);
+
+            caption = new TextView(SettingsActivity.this);
+            caption.setText(title);
             caption.setTextColor(controlInk());
-            caption.setTypeface(Typeface.MONOSPACE);
+            caption.setTypeface(condensedTypeface(false));
+            caption.setTextSize(14.5f);
+            header.addView(caption, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            readout = new TextView(SettingsActivity.this);
+            readout.setTextColor(controlInk());
+            readout.setTypeface(monoTypeface(true));
+            readout.setTextSize(13f);
+            readout.setGravity(Gravity.END);
+            header.addView(readout, new LinearLayout.LayoutParams(-2, -2));
+
             bar.setContentDescription(title);
-            bar.setProgressTintList(controlInk());
-            bar.setThumbTintList(controlInk());
-            bar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+            styleSeekBar(SettingsActivity.this, bar);
             bar.setMin(min);
             bar.setMax(max);
             bar.setKeyProgressIncrement(1);
             if (preview == null) {
-                body.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+                body.addView(bar, new LinearLayout.LayoutParams(-1, dp(40)));
             } else {
                 LinearLayout row = new LinearLayout(SettingsActivity.this);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.addView(bar, new LinearLayout.LayoutParams(0, -1, 1));
-                row.addView(preview, new LinearLayout.LayoutParams(dp(40), dp(40)));
-                body.addView(row, new LinearLayout.LayoutParams(-1, dp(48)));
+                LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+                prevLp.setMarginStart(dp(6));
+                row.addView(preview, prevLp);
+                body.addView(row, new LinearLayout.LayoutParams(-1, dp(42)));
             }
         }
 
         void describe(String text) {
-            caption.setText(title + ": " + text);
+            readout.setText(text);
             if (android.os.Build.VERSION.SDK_INT >= 30) bar.setStateDescription(text);
         }
 
         void setEnabled(boolean enabled) {
             bar.setEnabled(enabled);
             caption.setEnabled(enabled);
+            readout.setEnabled(enabled);
         }
     }
 
@@ -624,7 +684,10 @@ public final class SettingsActivity extends Page {
         Uri selected = GameFolder.selected(this);
         boolean readable = GameFolder.canRead(this, selected);
         String folder = selected == null ? "None" : GameFolder.label(this);
-        currentGameFolder.setText("Current game folder: " + folder);
+        if (!folder.equals(lastGameLabel)) {
+            lastGameLabel = folder;
+            currentGameFolder.setText(labelValue("Current game folder: ", folder));
+        }
         boolean idle = LauncherWork.active() == null;
         chooseGame.setEnabled(idle);
         openGame.setVisibility(readable ? View.VISIBLE : View.GONE);
@@ -700,9 +763,12 @@ public final class SettingsActivity extends Page {
             label("Stock (system Vulkan). " + unavailable);
             return;
         }
-        driverSummary = label("");
-        driverSummary.setTextColor(AMBER);
-        driverSummary.setPadding(0, 0, 0, dp(4));
+        driverSummary = readoutView();
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) driverSummary.getLayoutParams();
+        lp.topMargin = 0;
+        lp.bottomMargin = dp(2);
+        driverSummary.setLayoutParams(lp);
+
         LinearLayout driverPrimary = buttonRow();
         selectDriver = rowButton(driverPrimary, "Choose driver", this::chooseDriver);
         importDriver = rowButton(driverPrimary, "Import ZIP", () -> {
@@ -817,7 +883,19 @@ public final class SettingsActivity extends Page {
     private void refreshDrivers(boolean busy) {
         boolean hasSelection = false;
         if (!busy) {
-            driverSummary.setText(drivers.summary());
+            String summary = drivers.summary();
+            if (!summary.equals(lastDriverSummary)) {
+                lastDriverSummary = summary;
+                if (summary.startsWith("Current GPU driver: ")) {
+                    driverSummary.setText(labelValue("Current GPU driver: ",
+                            summary.substring("Current GPU driver: ".length())));
+                } else if (summary.startsWith("GPU driver selected: ")) {
+                    driverSummary.setText(labelValue("GPU driver selected: ",
+                            summary.substring("GPU driver selected: ".length())));
+                } else {
+                    driverSummary.setText(summary);
+                }
+            }
             try {
                 hasSelection = drivers.selected() != null;
             } catch (IOException ignored) {

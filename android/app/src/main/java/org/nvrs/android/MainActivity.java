@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -70,17 +69,26 @@ public final class MainActivity extends Page {
         page("nv-rs", false);
         // After `page`, which starts the log: before it, a cold start would only reach logcat.
         LaunchLog.line("Home created");
-        body.addView(new View(this), 0, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        troubleshootingSection();
+
+        beginFooter();
         play = primaryButton("PLAY", this::play);
+        ((LinearLayout.LayoutParams) play.getLayoutParams()).topMargin = 0;
+        play.setMinimumHeight(dp(56));
+        play.setTextSize(17.5f);
+        play.setLetterSpacing(0.12f);
         play.setEnabled(false);
         playHint = label("");
+        playHint.setGravity(Gravity.CENTER_HORIZONTAL);
+        playHint.setTextColor(AMBER_DIM);
         playHint.setPadding(0, dp(8), 0, 0);
         playHint.setVisibility(View.GONE);
         profileError = statusLabel();
+        profileError.setGravity(Gravity.CENTER_HORIZONTAL);
         profileError.setTextColor(ERROR_INK);
         profileError.setPadding(0, dp(6), 0, 0);
-        body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
-        troubleshootingSection();
+        endFooter();
     }
 
     private void troubleshootingSection() {
@@ -102,10 +110,10 @@ public final class MainActivity extends Page {
 
         logView = new TextView(this);
         logView.setText("Reading launch log…");
-        logView.setTextSize(10);
-        logView.setTypeface(Typeface.MONOSPACE);
-        logView.setTextColor(AMBER);
-        logView.setLineSpacing(0f, 1.15f);
+        logView.setTextSize(10.5f);
+        logView.setTypeface(monoTypeface(false));
+        logView.setTextColor(AMBER_BODY);
+        logView.setLineSpacing(0f, 1.2f);
         logView.setTextIsSelectable(true);
         int pad = dp(8);
         logView.setPadding(pad, pad, pad, pad);
@@ -114,16 +122,18 @@ public final class MainActivity extends Page {
         });
         logScroll.addView(logView, new FrameLayout.LayoutParams(-1, -2));
 
-        body.addView(logScroll, new LinearLayout.LayoutParams(-1, dp(92)));
+        body.addView(logScroll, new LinearLayout.LayoutParams(-1, dp(116)));
 
         logPath = label("Log: ");
-        logPath.setTextSize(9);
-        logPath.setTypeface(Typeface.MONOSPACE);
+        logPath.setTextSize(10);
+        logPath.setTextColor(AMBER_DIM);
+        logPath.setTypeface(monoTypeface(false));
         logPath.setPadding(0, dp(6), 0, 0);
 
         LinearLayout actions = buttonRow();
         rowButton(actions, "Copy logs", this::copyLogs);
         rowButton(actions, "Report issue", this::reportIssue);
+        endSection();
     }
 
     private final class LogScrollView extends ScrollView {

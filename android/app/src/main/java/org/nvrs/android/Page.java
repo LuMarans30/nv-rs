@@ -16,6 +16,8 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -29,6 +31,13 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -56,25 +65,33 @@ abstract class Page extends Activity {
     static final int BG_SCAN = Color.rgb(16, 12, 6);
     static final int PANEL = Color.rgb(20, 16, 8);
     static final int INPUT_BG = Color.rgb(8, 6, 3);
-    static final int BORDER = Color.rgb(107, 75, 24);
+    static final int BORDER = Color.rgb(112, 78, 26);
+    static final int BORDER_BRIGHT = Color.rgb(196, 138, 46);
     static final int BORDER_DISABLED = Color.rgb(74, 55, 22);
+    static final int HAIRLINE = Color.argb(95, 112, 78, 26);
     static final int AMBER = Color.rgb(255, 182, 66);
-    static final int AMBER_DIM = Color.rgb(192, 138, 50);
-    static final int AMBER_DISABLED = Color.rgb(128, 95, 40);
+    static final int AMBER_BRIGHT = Color.rgb(255, 214, 122);
+    static final int AMBER_BODY = Color.rgb(218, 162, 64);
+    static final int AMBER_DIM = Color.rgb(184, 132, 48);
+    static final int AMBER_DISABLED = Color.rgb(120, 88, 36);
     static final int ERROR_INK = Color.rgb(255, 118, 84);
     static final int DIALOG_THEME = android.R.style.Theme_Material_Dialog_Alert;
 
-    private static final int BEZEL_TOP = Color.rgb(26, 26, 28);
-    private static final int BEZEL_BOTTOM = Color.rgb(12, 12, 14);
-    private static final int CRT_CENTER = Color.rgb(34, 26, 10);
-    private static final int CRT_MID = Color.rgb(19, 15, 5);
+    private static final int BEZEL_TOP = Color.rgb(29, 30, 24);
+    private static final int BEZEL_BOTTOM = Color.rgb(15, 16, 12);
+    private static final int NAV_BOTTOM = Color.rgb(10, 11, 10);
+    private static final int CRT_CENTER = Color.rgb(33, 25, 9);
+    private static final int CRT_MID = Color.rgb(18, 14, 5);
     private static final int CRT_EDGE = Color.rgb(6, 5, 2);
-    private static final int AMBER_GLOW = Color.argb(135, 255, 165, 30);
-    private static final int AMBER_DIM_GLOW = Color.argb(75, 255, 165, 30);
+    private static final int AMBER_GLOW = Color.argb(128, 255, 165, 30);
+    private static final int AMBER_DIM_GLOW = Color.argb(72, 255, 165, 30);
+    private static final int TAB_BAR_DP = 72;
 
     LinearLayout body;
     ScrollView scroll;
     private LinearLayout root;
+    private LinearLayout footer;
+    private View footerDivider;
 
     Tab activeTab() {
         return null;
@@ -92,12 +109,20 @@ abstract class Page extends Activity {
         return size * view.getResources().getDisplayMetrics().density;
     }
 
+    static Typeface condensedTypeface(boolean bold) {
+        return Typeface.create("sans-serif-condensed", bold ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
+    static Typeface monoTypeface(boolean bold) {
+        return Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
     static void styleWindow(Activity activity) {
         Window window = activity.getWindow();
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        window.setStatusBarColor(BEZEL_BOTTOM);
-        window.setNavigationBarColor(BEZEL_BOTTOM);
+        window.setStatusBarColor(BEZEL_TOP);
+        window.setNavigationBarColor(NAV_BOTTOM);
         if (Build.VERSION.SDK_INT >= 26) {
             View decor = window.getDecorView();
             decor.setSystemUiVisibility(decor.getSystemUiVisibility()
@@ -114,6 +139,10 @@ abstract class Page extends Activity {
         return new CrtOverlayDrawable(activity.getResources().getDisplayMetrics().density);
     }
 
+    static Drawable panelBackground(Activity activity, boolean elevated) {
+        return new PipBoyPanelDrawable(activity.getResources().getDisplayMetrics().density, elevated);
+    }
+
     static View wrapPipBoyScreen(Activity activity, View content) {
         return wrapPipBoyScreen(activity, content, null);
     }
@@ -122,13 +151,14 @@ abstract class Page extends Activity {
         float density = activity.getResources().getDisplayMetrics().density;
         int bezelSide = dp(activity, 8);
         int bezelTop = dp(activity, 8);
-        int screenBottom = activeTab == null ? dp(activity, 10) : dp(activity, 2);
+        int screenBottom = activeTab == null ? dp(activity, 10) : dp(activity, 5);
         int cornerRadius = dp(activity, 10);
+        BitmapShader weather = createWeatherShader(density);
 
         LinearLayout shell = new LinearLayout(activity);
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setBackground(new PipBoyBezelDrawable(
-                density, bezelSide, bezelTop, screenBottom, cornerRadius, activeTab != null));
+                density, weather, bezelSide, bezelTop, screenBottom, cornerRadius, activeTab != null));
 
         CrtBackgroundDrawable crtBg = new CrtBackgroundDrawable(density, false);
         FrameLayout screen = new CrtScreenLayout(activity, crtBg);
@@ -148,14 +178,14 @@ abstract class Page extends Activity {
         shell.addView(screen, screenParams);
 
         if (activeTab != null) {
-            shell.addView(createTabBar(activity, density, activeTab),
-                    new LinearLayout.LayoutParams(-1, dp(activity, 66)));
+            shell.addView(new PipBoyTabBar(activity, density, weather, activeTab),
+                    new LinearLayout.LayoutParams(-1, dp(activity, TAB_BAR_DP)));
         }
         return shell;
     }
 
     private static final class CrtScreenLayout extends FrameLayout {
-        // Home and Settings are separate Activities; keep one sweep phase across both screens.
+        // Home and Settings are separate Activities; keep one sweep phase across all screens.
         private static final ValueAnimator SCAN_ANIMATOR = createScanAnimator();
         private static int scanningScreens;
 
@@ -239,21 +269,91 @@ abstract class Page extends Activity {
         }
     }
 
-    private static View createTabBar(Activity activity, float density, Tab activeTab) {
-        BitmapShader weather = createWeatherShader(density);
-        LinearLayout bar = new LinearLayout(activity);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER);
-        bar.setBackground(new PipBoyTabBarDrawable(density, weather));
+    private static final class PipBoyTabBar extends LinearLayout {
+        // Tab switches replace the Activity. Carry only the previous lamp position across windows.
+        private static Tab lastVisible;
+        private final Tab selected;
+        private final ValueAnimator clock = ValueAnimator.ofFloat(0f, 1f);
+        private PipBoyTabButton fading;
+        private boolean striking;
 
-        int tabWidth = Math.min(dp(activity, 108),
-                activity.getResources().getDisplayMetrics().widthPixels / Tab.values().length);
-        for (Tab tab : Tab.values()) {
-            PipBoyTabButton button = new PipBoyTabButton(activity, density, weather, tab.label, tab == activeTab);
-            button.setOnClickListener(v -> openTab(activity, tab, activeTab));
-            bar.addView(button, new LinearLayout.LayoutParams(tabWidth, -1));
+        PipBoyTabBar(Activity activity, float density, BitmapShader weather, Tab activeTab) {
+            super(activity);
+            selected = activeTab;
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER);
+            setClipChildren(false);
+            setClipToPadding(false);
+            setBackground(new PipBoyTabBarDrawable(density, weather));
+
+            int tabWidth = Math.min(dp(activity, 120),
+                    activity.getResources().getDisplayMetrics().widthPixels / Tab.values().length);
+            for (Tab tab : Tab.values()) {
+                PipBoyTabButton button = new PipBoyTabButton(activity, density, weather, tab.label, tab == activeTab);
+                button.setOnClickListener(v -> openTab(activity, tab, activeTab));
+                addView(button, new LinearLayout.LayoutParams(tabWidth, -1));
+            }
+            clock.setDuration(60000L);
+            clock.setRepeatCount(ValueAnimator.INFINITE);
+            clock.setInterpolator(new LinearInterpolator());
+            clock.addUpdateListener(a -> updateLamps(a.getCurrentPlayTime()));
         }
-        return bar;
+
+        private PipBoyTabButton button(Tab tab) {
+            return (PipBoyTabButton) getChildAt(tab.ordinal());
+        }
+
+        @Override public void onVisibilityAggregated(boolean visible) {
+            super.onVisibilityAggregated(visible);
+            if (!visible) {
+                clock.cancel();
+                if (fading != null) fading.setEmission(0f);
+                fading = null;
+                return;
+            }
+            striking = lastVisible != selected;
+            if (striking && lastVisible != null) fading = button(lastVisible);
+            lastVisible = selected;
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                clock.start();
+            } else {
+                button(selected).setEmission(1f);
+                fading = null;
+            }
+        }
+
+        private void updateLamps(long ms) {
+            if (fading != null) {
+                float remaining = Math.max(0f, 1f - ms / 170f);
+                fading.setEmission(remaining * remaining);
+                if (remaining == 0f) fading = null;
+            }
+            // Fast electrical chatter over slower supply drift, independent of frame rate.
+            float level = 0.94f + 0.042f * noise(ms, 43) + 0.025f * noise(ms, 213);
+            if (striking && ms < 230) {
+                level -= 0.48f * Math.max(0f, 1f - ms / 40f);
+                level -= 0.46f * Math.max(0f, 1f - Math.abs(ms - 82) / 34f);
+                level -= 0.18f * Math.max(0f, 1f - Math.abs(ms - 161) / 42f);
+            } else if (sample((int) (ms / 400)) > 0.84f) {
+                level -= 0.20f * Math.max(0f, 1f - Math.abs(ms % 400 - 200) / 75f);
+            }
+            button(selected).setEmission(Math.min(1f, level));
+        }
+
+        private static float noise(long ms, int period) {
+            int step = (int) (ms / period);
+            float t = (ms % period) / (float) period;
+            float a = sample(step);
+            return a + (sample(step + 1) - a) * t * t * (3f - 2f * t);
+        }
+
+    }
+
+    /** Repeatable noise in [-1, 1] for both the lamp supply and the plate finish. */
+    private static float sample(int step) {
+        int x = (step ^ 0x5a17c0de) * 0x45d9f3b;
+        x = (x ^ (x >>> 16)) * 0x45d9f3b;
+        return x / 2147483648f;
     }
 
     private static void openTab(Activity activity, Tab target, Tab current) {
@@ -276,7 +376,7 @@ abstract class Page extends Activity {
     }
 
     static void phosphorGlow(TextView view, boolean bright) {
-        float radius = dpF(view, bright ? 3.5f : 1.5f);
+        float radius = dpF(view, bright ? 3.2f : 1.4f);
         view.setShadowLayer(radius, 0f, 0f, bright ? AMBER_GLOW : AMBER_DIM_GLOW);
     }
 
@@ -288,17 +388,42 @@ abstract class Page extends Activity {
         return drawable;
     }
 
-    /** Square CRT frame: dark well inside a hairline border, no rounded Material track. */
+    /** Mod list card with an amber status bar along its leading edge. */
+    static Drawable modRowBackground(Activity activity, boolean enabled, boolean activeDrag) {
+        float density = activity.getResources().getDisplayMetrics().density;
+        int fill = activeDrag ? Color.argb(200, 26, 20, 7)
+                : enabled ? Color.argb(122, 20, 15, 5) : Color.argb(60, 10, 8, 3);
+        int stroke = activeDrag ? AMBER : enabled ? BORDER : BORDER_DISABLED;
+        int accent = activeDrag ? AMBER_BRIGHT : enabled ? AMBER : BORDER_DISABLED;
+        return new ModCardDrawable(density, fill, stroke, accent, activeDrag);
+    }
+
+    /** Square CRT frame: subtle phosphor gradient well inside a hairline border. */
     static void styleButton(Activity activity, Button btn, boolean primary) {
-        int restFill = primary ? Color.argb(58, 255, 182, 66) : Color.argb(24, 255, 182, 66);
-        int restBorder = primary ? AMBER : BORDER;
+        float density = activity.getResources().getDisplayMetrics().density;
+        int strokeWidth = primary ? Math.max(1, Math.round(1.4f * density)) : dp(activity, 1);
+        GradientDrawable rest = buttonPlate(activity,
+                primary ? Color.argb(88, 255, 182, 66) : Color.argb(30, 255, 182, 66),
+                primary ? Color.argb(42, 255, 182, 66) : Color.argb(12, 255, 182, 66),
+                primary ? Color.rgb(255, 198, 96) : BORDER,
+                strokeWidth);
+        GradientDrawable focused = buttonPlate(activity,
+                primary ? Color.argb(115, 255, 182, 66) : Color.argb(72, 255, 182, 66),
+                primary ? Color.argb(62, 255, 182, 66) : Color.argb(36, 255, 182, 66),
+                AMBER_BRIGHT,
+                dp(activity, 1));
+        GradientDrawable disabled = buttonPlate(activity,
+                Color.argb(10, 255, 182, 66),
+                Color.argb(6, 255, 182, 66),
+                BORDER_DISABLED,
+                strokeWidth);
+        GradientDrawable pressed = box(activity, AMBER, AMBER_BRIGHT, 2);
+
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[] { -android.R.attr.state_enabled },
-                box(activity, Color.argb(10, 255, 182, 66), BORDER_DISABLED, 2));
-        bg.addState(new int[] { android.R.attr.state_pressed }, box(activity, AMBER, AMBER, 2));
-        bg.addState(new int[] { android.R.attr.state_focused },
-                box(activity, Color.argb(92, 255, 182, 66), AMBER, 2));
-        bg.addState(new int[0], box(activity, restFill, restBorder, 2));
+        bg.addState(new int[] { -android.R.attr.state_enabled }, disabled);
+        bg.addState(new int[] { android.R.attr.state_pressed }, pressed);
+        bg.addState(new int[] { android.R.attr.state_focused }, focused);
+        bg.addState(new int[0], rest);
         btn.setBackground(bg);
         btn.setTextColor(new ColorStateList(
                 new int[][] {
@@ -306,10 +431,10 @@ abstract class Page extends Activity {
                         new int[] { android.R.attr.state_pressed },
                         new int[0]
                 },
-                new int[] { AMBER_DISABLED, BG, AMBER }));
-        btn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                new int[] { AMBER_DISABLED, BG, primary ? AMBER_BRIGHT : AMBER }));
+        btn.setTypeface(condensedTypeface(true));
         btn.setTextSize(15);
-        btn.setLetterSpacing(0.05f);
+        btn.setLetterSpacing(0.06f);
         btn.setAllCaps(false);
         btn.setGravity(Gravity.CENTER);
         btn.setMinimumHeight(dp(activity, 48));
@@ -318,10 +443,18 @@ abstract class Page extends Activity {
         btn.setPadding(h, v, h, v);
     }
 
+    private static GradientDrawable buttonPlate(Activity activity, int top, int bottom, int stroke, int strokeWidth) {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, new int[] { top, bottom });
+        drawable.setCornerRadius(dp(activity, 2));
+        drawable.setStroke(strokeWidth, stroke);
+        return drawable;
+    }
+
     static ColorStateList controlInk() {
         return new ColorStateList(
                 new int[][] { new int[] { -android.R.attr.state_enabled }, new int[0] },
-                new int[] { AMBER_DISABLED, AMBER });
+                new int[] { AMBER_DISABLED, AMBER_BRIGHT });
     }
 
     static void styleInput(Activity activity, EditText input) {
@@ -333,7 +466,7 @@ abstract class Page extends Activity {
         input.setTextColor(controlInk());
         input.setHintTextColor(AMBER_DISABLED);
         input.setHighlightColor(Color.argb(80, 255, 182, 66));
-        input.setTypeface(Typeface.MONOSPACE);
+        input.setTypeface(monoTypeface(false));
         if (Build.VERSION.SDK_INT >= 29) {
             GradientDrawable cursor = new GradientDrawable();
             cursor.setSize(dp(activity, 2), dp(activity, 18));
@@ -344,53 +477,65 @@ abstract class Page extends Activity {
         input.setPadding(p, p, p, p);
     }
 
+    static void styleReadout(Activity activity, TextView view) {
+        view.setBackground(box(activity, INPUT_BG, HAIRLINE, 2));
+        view.setTextColor(AMBER_BODY);
+        view.setTextSize(13f);
+        view.setLineSpacing(0f, 1.2f);
+        view.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
+        view.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8));
+    }
+
+    static CharSequence labelValue(String prefix, String value) {
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        int pStart = out.length();
+        out.append(prefix);
+        out.setSpan(new ForegroundColorSpan(AMBER_DIM), pStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int vStart = out.length();
+        out.append(value);
+        out.setSpan(new TypefaceSpan("monospace"), vStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new StyleSpan(Typeface.BOLD), vStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(AMBER_BRIGHT), vStart, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return out;
+    }
+
     static void styleSwitch(Activity activity, Switch toggle) {
+        float density = activity.getResources().getDisplayMetrics().density;
         toggle.setTextColor(controlInk());
-        toggle.setTypeface(Typeface.MONOSPACE);
-        toggle.setTextSize(14);
+        toggle.setTypeface(condensedTypeface(false));
+        toggle.setTextSize(14.5f);
         toggle.setShowText(false);
         toggle.setSplitTrack(false);
 
-        int width = dp(activity, 48);
-        int height = dp(activity, 24);
         int inset = dp(activity, 3);
-        int[] disabled = { -android.R.attr.state_enabled };
-        int[] checked = { android.R.attr.state_checked };
-        StateListDrawable trackStates = new StateListDrawable();
-        trackStates.addState(disabled, switchTrack(activity, INPUT_BG, BORDER_DISABLED, width, height));
-        trackStates.addState(checked, switchTrack(activity, Color.argb(72, 255, 182, 66), AMBER, width, height));
-        trackStates.addState(new int[0], switchTrack(activity, INPUT_BG, BORDER, width, height));
-        LayerDrawable track = new LayerDrawable(new Drawable[] { trackStates });
-        // Switch uses track padding to keep the thumb inside the outline at both ends.
-        track.setPadding(inset, inset, inset, inset);
-
-        int thumbWidth = dp(activity, 18);
-        int thumbHeight = height - 2 * inset;
-        StateListDrawable thumb = new StateListDrawable();
-        thumb.addState(disabled, switchThumb(activity, AMBER_DISABLED, thumbWidth, thumbHeight, inset));
-        thumb.addState(checked, switchThumb(activity, AMBER, thumbWidth, thumbHeight, inset));
-        thumb.addState(new int[0], switchThumb(activity, AMBER_DIM, thumbWidth, thumbHeight, inset));
-
         toggle.setTrackTintList(null);
         toggle.setThumbTintList(null);
-        toggle.setTrackDrawable(track);
-        toggle.setThumbDrawable(thumb);
-        toggle.setSwitchMinWidth(width);
+        toggle.setTrackDrawable(new SwitchTrackDrawable(density, inset));
+        toggle.setThumbDrawable(new InsetDrawable(new SwitchThumbDrawable(density), 0, inset, 0, inset));
+        toggle.setSwitchMinWidth(dp(activity, 42));
         toggle.setSwitchPadding(dp(activity, 12));
     }
 
-    private static Drawable switchTrack(Activity activity, int fill, int stroke, int width, int height) {
-        GradientDrawable track = box(activity, fill, stroke, 2);
-        track.setSize(width, height);
-        return track;
+    static void styleSeekBar(Activity activity, SeekBar bar) {
+        float density = activity.getResources().getDisplayMetrics().density;
+        bar.setProgressTintList(null);
+        bar.setThumbTintList(null);
+        bar.setProgressBackgroundTintList(null);
+        bar.setSplitTrack(false);
+        bar.setPadding(dp(activity, 8), 0, dp(activity, 8), 0);
+        bar.setProgressDrawable(new SeekBarTrackDrawable(density));
+        bar.setThumb(new SeekBarThumbDrawable(density));
+        bar.setThumbOffset(dp(activity, 5));
     }
 
-    private static Drawable switchThumb(Activity activity, int fill, int width, int height, int inset) {
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setCornerRadius(dp(activity, 1));
-        thumb.setColor(fill);
-        thumb.setSize(width, height);
-        return new InsetDrawable(thumb, 0, inset, 0, inset);
+    static View hairline(Activity activity, ViewGroup parent, int topDp, int bottomDp) {
+        View line = new View(activity);
+        line.setBackgroundColor(HAIRLINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(activity, 1)));
+        lp.topMargin = dp(activity, topDp);
+        lp.bottomMargin = dp(activity, bottomDp);
+        parent.addView(line, lp);
+        return line;
     }
 
     void page(String title) {
@@ -404,6 +549,18 @@ abstract class Page extends Activity {
         styleWindow(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setScrollbarFadingEnabled(true);
+        scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        if (Build.VERSION.SDK_INT >= 29) {
+            GradientDrawable thumb = new GradientDrawable();
+            thumb.setColor(Color.argb(120, 255, 182, 66));
+            thumb.setCornerRadius(dp(2));
+            thumb.setSize(dp(3), -1);
+            scroll.setVerticalScrollbarThumbDrawable(thumb);
+            scroll.setVerticalScrollbarTrackDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+
         root = body = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFocusableInTouchMode(true);
@@ -411,37 +568,80 @@ abstract class Page extends Activity {
             root.setDefaultFocusHighlightEnabled(false);
         if (centered)
             root.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = dp(18);
+        int pad = dp(14);
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root);
-        setContentView(wrapPipBoyScreen(this, scroll, activeTab()));
+
+        LinearLayout screenHost = new LinearLayout(this);
+        screenHost.setOrientation(LinearLayout.VERTICAL);
+        screenHost.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        footerDivider = new View(this);
+        footerDivider.setBackgroundColor(HAIRLINE);
+        footerDivider.setVisibility(View.GONE);
+        screenHost.addView(footerDivider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
+
+        footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setBackgroundColor(Color.argb(140, 10, 8, 3));
+        footer.setPadding(pad, dp(10), pad, dp(12));
+        footer.setVisibility(View.GONE);
+        screenHost.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+
+        setContentView(wrapPipBoyScreen(this, screenHost, activeTab()));
         root.requestFocus();
         setTitle(title);
 
         if (activeTab() == Tab.HOME) {
-            TextView tag = label("[ FALLOUT: NEW VEGAS ]");
-            tag.setTextSize(13);
+            LinearLayout kickerRow = new LinearLayout(this);
+            kickerRow.setOrientation(LinearLayout.HORIZONTAL);
+            kickerRow.setGravity(Gravity.CENTER_VERTICAL);
+            root.addView(kickerRow, new LinearLayout.LayoutParams(-1, -2));
+
+            TextView tag = new TextView(this);
+            tag.setText("[ FALLOUT: NEW VEGAS ]");
+            tag.setTextSize(12);
             tag.setTextColor(AMBER_DIM);
-            tag.setTypeface(Typeface.MONOSPACE);
-            tag.setLetterSpacing(0.12f);
-            phosphorGlow(tag, false);
+            tag.setTypeface(monoTypeface(false));
+            tag.setLetterSpacing(0.11f);
+            kickerRow.addView(tag, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            if (!"unknown".equals(BuildConfig.GIT_COMMIT)) {
+                TextView rev = new TextView(this);
+                rev.setText("REV " + BuildConfig.GIT_COMMIT.toUpperCase(Locale.ROOT));
+                rev.setTextSize(10.5f);
+                rev.setTextColor(AMBER_DIM);
+                rev.setTypeface(monoTypeface(false));
+                rev.setLetterSpacing(0.06f);
+                kickerRow.addView(rev, new LinearLayout.LayoutParams(-2, -2));
+            }
         }
 
         TextView heading = label(title.toUpperCase(Locale.ROOT));
-        heading.setTextSize(28);
-        heading.setTextColor(AMBER);
-        heading.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        heading.setLetterSpacing(0.06f);
+        heading.setTextSize(27);
+        heading.setTextColor(AMBER_BRIGHT);
+        heading.setTypeface(condensedTypeface(true));
+        heading.setLetterSpacing(0.08f);
         phosphorGlow(heading, true);
         if (Build.VERSION.SDK_INT >= 28)
             heading.setAccessibilityHeading(true);
 
         View rule = new View(this);
         rule.setBackground(new PipBoyRuleDrawable(getResources().getDisplayMetrics().density, AMBER, true));
-        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(7));
+        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(5));
         ruleParams.topMargin = dp(4);
-        ruleParams.bottomMargin = dp(6);
+        ruleParams.bottomMargin = dp(2);
         root.addView(rule, ruleParams);
+    }
+
+    void beginFooter() {
+        footerDivider.setVisibility(View.VISIBLE);
+        footer.setVisibility(View.VISIBLE);
+        body = footer;
+    }
+
+    void endFooter() {
+        body = root;
     }
 
     void section(String title) {
@@ -456,28 +656,28 @@ abstract class Page extends Activity {
     void section(String title, java.util.function.Consumer<Boolean> onFold) {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(new PipBoyPanelDrawable(getResources().getDisplayMetrics().density));
-        int pad = dp(14);
+        panel.setBackground(new PipBoyPanelDrawable(getResources().getDisplayMetrics().density, false));
+        int pad = dp(12);
         panel.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
-        placement.topMargin = dp(12);
+        placement.topMargin = dp(10);
         root.addView(panel, placement);
 
         body = panel;
         String shown = title.toUpperCase(Locale.ROOT);
         TextView heading = label("[ " + shown + " ]");
-        heading.setTextSize(14);
+        heading.setTextSize(13.5f);
         heading.setTextColor(AMBER);
-        heading.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        heading.setLetterSpacing(0.08f);
-        phosphorGlow(heading, true);
+        heading.setTypeface(condensedTypeface(true));
+        heading.setLetterSpacing(0.1f);
+        phosphorGlow(heading, false);
         if (Build.VERSION.SDK_INT >= 28)
             heading.setAccessibilityHeading(true);
         heading.setPadding(0, 0, 0, dp(4));
 
         View divider = new View(this);
-        divider.setBackground(new PipBoyRuleDrawable(getResources().getDisplayMetrics().density, BORDER, false));
-        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, dp(5));
+        divider.setBackgroundColor(HAIRLINE);
+        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
         divParams.bottomMargin = dp(8);
         body.addView(divider, divParams);
 
@@ -490,12 +690,16 @@ abstract class Page extends Activity {
         body = contents;
         boolean[] open = {false};
         Runnable show = () -> {
-            heading.setText("[ " + (open[0] ? "\u25be" : "\u25b8") + " " + shown + " ]");
+            String arrow = open[0] ? "\u25be" : "\u25b8";
+            SpannableString labelText = new SpannableString("[ " + arrow + " " + shown + " ]");
+            labelText.setSpan(new RelativeSizeSpan(1.15f), 2, 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            heading.setText(labelText);
             heading.setContentDescription((open[0] ? "Hide " : "Show ")
                     + title.toLowerCase(Locale.ROOT));
+            heading.setPadding(0, open[0] ? dp(2) : dp(1), 0, open[0] ? dp(6) : dp(1));
+            divider.setVisibility(open[0] ? View.VISIBLE : View.GONE);
             contents.setVisibility(open[0] ? View.VISIBLE : View.GONE);
         };
-        heading.setPadding(0, dp(6), 0, dp(6));
         heading.setClickable(true);
         heading.setFocusable(true);
         heading.setOnClickListener(v -> {
@@ -506,13 +710,28 @@ abstract class Page extends Activity {
         show.run();
     }
 
+    void endSection() {
+        body = root;
+    }
+
+    LinearLayout indentGroup() {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setPadding(dp(14), 0, 0, 0);
+        group.setBackground(new LeftRailDrawable(getResources().getDisplayMetrics().density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(2);
+        lp.bottomMargin = dp(4);
+        body.addView(group, lp);
+        return group;
+    }
+
     TextView label(String text) {
         TextView value = new TextView(this);
         value.setText(text);
-        value.setTextColor(AMBER_DIM);
-        value.setTextSize(14);
-        value.setLineSpacing(0f, 1.2f);
-        phosphorGlow(value, false);
+        value.setTextColor(AMBER_BODY);
+        value.setTextSize(13.5f);
+        value.setLineSpacing(0f, 1.24f);
         body.addView(value);
         return value;
     }
@@ -553,7 +772,7 @@ abstract class Page extends Activity {
         Button btn = new PipBoyButton(this, false);
         btn.setText(text);
         btn.setTextSize(13.5f);
-        btn.setLetterSpacing(0.02f);
+        btn.setLetterSpacing(0.03f);
         btn.setPadding(dp(8), dp(10), dp(8), dp(10));
         btn.setOnClickListener(v -> click.run());
         row.addView(btn, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -572,9 +791,11 @@ abstract class Page extends Activity {
 
     private static final class PipBoyButton extends Button {
         private final boolean styled;
+        private final boolean primary;
 
         PipBoyButton(Activity activity, boolean primary) {
             super(activity);
+            this.primary = primary;
             styleButton(activity, this, primary);
             styled = true;
             updateGlow();
@@ -588,9 +809,9 @@ abstract class Page extends Activity {
 
         private void updateGlow() {
             boolean glow = isEnabled() && !isPressed();
-            if (glow && getShadowColor() != AMBER_DIM_GLOW) {
-                phosphorGlow(this, false);
-            } else if (!glow && getShadowRadius() != 0f) {
+            if (glow) {
+                phosphorGlow(this, primary);
+            } else if (getShadowRadius() != 0f) {
                 setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
             }
         }
@@ -633,16 +854,16 @@ abstract class Page extends Activity {
         header.setOrientation(LinearLayout.VERTICAL);
         TextView heading = new TextView(activity);
         heading.setText("[ " + title.toUpperCase(Locale.ROOT) + " ]");
-        heading.setTextSize(14);
-        heading.setTextColor(AMBER);
-        heading.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        heading.setLetterSpacing(0.08f);
+        heading.setTextSize(14.5f);
+        heading.setTextColor(AMBER_BRIGHT);
+        heading.setTypeface(condensedTypeface(true));
+        heading.setLetterSpacing(0.09f);
         heading.setPadding(dp(activity, 20), dp(activity, 16), dp(activity, 20), dp(activity, 8));
         phosphorGlow(heading, true);
         header.addView(heading);
         View divider = new View(activity);
-        divider.setBackground(new PipBoyRuleDrawable(activity.getResources().getDisplayMetrics().density, BORDER, false));
-        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, dp(activity, 5));
+        divider.setBackgroundColor(HAIRLINE);
+        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, Math.max(1, dp(activity, 1)));
         divParams.leftMargin = dp(activity, 14);
         divParams.rightMargin = dp(activity, 14);
         header.addView(divider, divParams);
@@ -659,15 +880,14 @@ abstract class Page extends Activity {
         View message = dialog.findViewById(android.R.id.message);
         if (message instanceof TextView) {
             TextView tv = (TextView) message;
-            tv.setTextColor(AMBER_DIM);
-            tv.setTextSize(13);
-            tv.setLineSpacing(0f, 1.2f);
-            phosphorGlow(tv, false);
+            tv.setTextColor(AMBER_BODY);
+            tv.setTextSize(13.5f);
+            tv.setLineSpacing(0f, 1.24f);
         }
         ListView list = dialog.getListView();
         if (list != null) {
-            list.setDivider(new ColorDrawable(BORDER));
-            list.setDividerHeight(dp(activity, 1));
+            list.setDivider(new ColorDrawable(HAIRLINE));
+            list.setDividerHeight(Math.max(1, dp(activity, 1)));
         }
         for (int which : new int[] { AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE,
                 AlertDialog.BUTTON_NEUTRAL }) {
@@ -676,7 +896,7 @@ abstract class Page extends Activity {
                 continue;
             styleButton(activity, btn, which == AlertDialog.BUTTON_POSITIVE);
             btn.setMinimumHeight(dp(activity, 44));
-            btn.setTextSize(13);
+            btn.setTextSize(13.5f);
             if (btn.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) btn.getLayoutParams();
                 int m = dp(activity, 6);
@@ -707,14 +927,14 @@ abstract class Page extends Activity {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
                 TextView row = (TextView) super.getView(position, convertView, parent);
-                row.setTextColor(AMBER);
-                row.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                row.setTextSize(14);
+                row.setTextColor(AMBER_BRIGHT);
+                row.setTypeface(condensedTypeface(true));
+                row.setTextSize(15);
                 row.setMinHeight(dp(activity, 48));
                 int h = dp(activity, 20);
                 int v = dp(activity, 14);
                 row.setPadding(h, v, h, v);
-                phosphorGlow(row, true);
+                phosphorGlow(row, false);
                 StateListDrawable bg = new StateListDrawable();
                 bg.addState(new int[] { android.R.attr.state_pressed },
                         new ColorDrawable(Color.argb(64, 255, 182, 66)));
@@ -727,37 +947,53 @@ abstract class Page extends Activity {
                 dialogBuilder(activity, title).setAdapter(adapter, onPick).setNegativeButton("Cancel", null));
     }
 
-    private static BitmapShader createScanlineShader(float density) {
+    /** Combines CRT horizontal scanlines with subtle spatial dithering to prevent gradient banding. */
+    private static BitmapShader createScanlineDitherShader(float density) {
         int pitch = Math.max(3, Math.round(density * 1.6f));
-        Bitmap tile = Bitmap.createBitmap(1, pitch, Bitmap.Config.ARGB_8888);
-        int bright = Color.argb(5, 255, 195, 80);
-        int dark = Color.argb(12, 0, 0, 0);
-        for (int y = 0; y < pitch; y++) {
-            tile.setPixel(0, y, y < pitch / 2 ? bright : dark);
+        int w = 64;
+        int h = pitch * 8;
+        Bitmap tile = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        int seed = 0x4E565253;
+        for (int y = 0; y < h; y++) {
+            boolean brightRow = (y % pitch) < (pitch / 2);
+            for (int x = 0; x < w; x++) {
+                seed = seed * 1664525 + 1013904223;
+                int n = ((seed >>> 24) & 7) - 3; // [-3..+4]
+                int base = brightRow ? 4 : -10;
+                int delta = base + n;
+                int pixel = delta >= 0
+                        ? Color.argb(Math.min(14, delta), 255, 195, 80)
+                        : Color.argb(Math.min(18, -delta), 0, 0, 0);
+                tile.setPixel(x, y, pixel);
+            }
         }
         return new BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
     }
 
-    /** Radial CRT phosphor glow background with subtle scanlines (also used by dialogs). */
+    /** Radial CRT phosphor glow background with scanlines and dithered glass texture. */
     private static final class CrtBackgroundDrawable extends Drawable {
         private final float density;
         private final boolean dialogFrame;
-        // The narrow dark ramp otherwise quantizes into visible rings on 8-bit surfaces.
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final Paint scanPaint = new Paint();
         private final Paint sweepPaint = new Paint(Paint.DITHER_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bracketPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
+        private final Path brackets = new Path();
         private float bandHeight;
         private float sweepProgress = -1f;
 
         CrtBackgroundDrawable(float density, boolean dialogFrame) {
             this.density = density;
             this.dialogFrame = dialogFrame;
-            scanPaint.setShader(createScanlineShader(density));
+            scanPaint.setShader(createScanlineDitherShader(density));
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(Math.max(1f, density));
-            borderPaint.setColor(AMBER);
+            borderPaint.setColor(BORDER_BRIGHT);
+            bracketPaint.setStyle(Paint.Style.STROKE);
+            bracketPaint.setStrokeWidth(Math.max(1.5f, 1.5f * density));
+            bracketPaint.setColor(AMBER_BRIGHT);
         }
 
         void setSweepProgress(float progress) {
@@ -775,25 +1011,48 @@ abstract class Page extends Activity {
                 return;
             float cx = bounds.centerX();
             float cy = bounds.top + bounds.height() * 0.44f;
-            float radius = Math.max(bounds.width(), bounds.height()) * 0.72f;
+            float radius = Math.max(bounds.width(), bounds.height()) * 0.74f;
             glowPaint.setShader(new RadialGradient(
                     cx, cy, Math.max(1f, radius),
-                    new int[] { CRT_CENTER, CRT_MID, CRT_EDGE },
-                    new float[] { 0f, 0.58f, 1f },
+                    dialogFrame
+                            ? new int[] { Color.argb(246, 26, 20, 7), Color.argb(246, 15, 12, 4), Color.argb(248, 8, 6, 2) }
+                            : new int[] {
+                                    CRT_CENTER,
+                                    Color.rgb(27, 20, 7),
+                                    CRT_MID,
+                                    Color.rgb(12, 9, 3),
+                                    CRT_EDGE
+                            },
+                    dialogFrame
+                            ? new float[] { 0f, 0.58f, 1f }
+                            : new float[] { 0f, 0.25f, 0.52f, 0.78f, 1f },
                     Shader.TileMode.CLAMP));
-            if (!dialogFrame) {
-                bandHeight = Math.max(96f * density, bounds.height() * 0.22f);
+            if (dialogFrame) {
+                float inset = bracketPaint.getStrokeWidth() * 0.5f;
+                float l = bounds.left + inset;
+                float t = bounds.top + inset;
+                float r = bounds.right - inset;
+                float b = bounds.bottom - inset;
+                float arm = Math.min(9f * density, Math.min(rect.width(), rect.height()) * 0.2f);
+                brackets.reset();
+                brackets.moveTo(l, t + arm); brackets.lineTo(l, t); brackets.lineTo(l + arm, t);
+                brackets.moveTo(r - arm, t); brackets.lineTo(r, t); brackets.lineTo(r, t + arm);
+                brackets.moveTo(l, b - arm); brackets.lineTo(l, b); brackets.lineTo(l + arm, b);
+                brackets.moveTo(r - arm, b); brackets.lineTo(r, b); brackets.lineTo(r, b - arm);
+            } else {
+                bandHeight = Math.max(96f * density, bounds.height() * 0.24f);
                 sweepPaint.setShader(new LinearGradient(
                         0f, 0f, 0f, bandHeight,
                         new int[] {
                                 Color.TRANSPARENT,
-                                Color.argb(5, 255, 182, 66),
-                                Color.argb(12, 255, 186, 70),
-                                Color.argb(18, 255, 194, 78),
-                                Color.argb(20, 255, 198, 82),
+                                Color.argb(3, 255, 182, 66),
+                                Color.argb(7, 255, 186, 70),
+                                Color.argb(11, 255, 192, 76),
+                                Color.argb(7, 255, 188, 72),
+                                Color.argb(2, 255, 182, 66),
                                 Color.TRANSPARENT
                         },
-                        new float[] { 0f, 0.55f, 0.82f, 0.92f, 0.97f, 1f },
+                        new float[] { 0f, 0.22f, 0.45f, 0.66f, 0.84f, 0.94f, 1f },
                         Shader.TileMode.CLAMP));
             }
         }
@@ -810,6 +1069,7 @@ abstract class Page extends Activity {
                 RectF strokeRect = new RectF(rect.left + inset, rect.top + inset,
                         rect.right - inset, rect.bottom - inset);
                 canvas.drawRoundRect(strokeRect, r, r, borderPaint);
+                canvas.drawPath(brackets, bracketPaint);
             } else {
                 canvas.drawRect(rect, glowPaint);
                 if (sweepProgress >= 0f && bandHeight > 0f) {
@@ -856,11 +1116,11 @@ abstract class Page extends Activity {
             this.density = density;
             innerRimPaint.setStyle(Paint.Style.STROKE);
             innerRimPaint.setStrokeWidth(3f * density);
-            innerRimPaint.setColor(Color.argb(135, 0, 0, 0));
+            innerRimPaint.setColor(Color.argb(145, 0, 0, 0));
 
             specularEdgePaint.setStyle(Paint.Style.STROKE);
             specularEdgePaint.setStrokeWidth(1f * density);
-            specularEdgePaint.setColor(Color.argb(26, 255, 226, 170));
+            specularEdgePaint.setColor(Color.argb(24, 255, 226, 170));
         }
 
         @Override
@@ -876,22 +1136,22 @@ abstract class Page extends Activity {
                     bounds.centerX(), bounds.centerY(), Math.max(1f, radius),
                     new int[] {
                             Color.TRANSPARENT,
-                            Color.argb(18, 0, 0, 0),
-                            Color.argb(72, 0, 0, 0),
-                            Color.argb(158, 0, 0, 0)
+                            Color.argb(14, 0, 0, 0),
+                            Color.argb(66, 0, 0, 0),
+                            Color.argb(154, 0, 0, 0)
                     },
-                    new float[] { 0f, 0.55f, 0.82f, 1f },
+                    new float[] { 0f, 0.56f, 0.83f, 1f },
                     Shader.TileMode.CLAMP));
 
             sheenPaint.setShader(new LinearGradient(
                     bounds.left, bounds.top,
-                    bounds.left + w * 0.65f, bounds.top + h * 0.42f,
+                    bounds.left + w * 0.62f, bounds.top + h * 0.36f,
                     new int[] {
-                            Color.argb(20, 255, 232, 185),
-                            Color.argb(6, 255, 220, 160),
+                            Color.argb(16, 255, 232, 185),
+                            Color.argb(4, 255, 220, 160),
                             Color.TRANSPARENT
                     },
-                    new float[] { 0f, 0.35f, 1f },
+                    new float[] { 0f, 0.34f, 1f },
                     Shader.TileMode.CLAMP));
 
             float inset = innerRimPaint.getStrokeWidth() * 0.5f;
@@ -965,12 +1225,13 @@ abstract class Page extends Activity {
         return shader;
     }
 
-    /** Pip-Boy Model 3000 outer gunmetal housing framing the recessed CRT tube. */
+    /** Pip-Boy Model 3000 outer weathered olive-gunmetal housing framing the recessed CRT tube. */
     private static final class PipBoyBezelDrawable extends Drawable {
         private final float density;
         private final int side, top, screenBottom, cornerRadius;
         private final boolean hasTabs;
         private final Paint metalPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint grainPaint = new Paint();
         private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint socketShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint socketHighlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -979,7 +1240,8 @@ abstract class Page extends Activity {
         private final RectF boundsF = new RectF();
         private final RectF socketF = new RectF();
 
-        PipBoyBezelDrawable(float density, int side, int top, int screenBottom, int cornerRadius, boolean hasTabs) {
+        PipBoyBezelDrawable(float density, BitmapShader weatherShader, int side, int top,
+                int screenBottom, int cornerRadius, boolean hasTabs) {
             this.density = density;
             this.side = side;
             this.top = top;
@@ -987,20 +1249,23 @@ abstract class Page extends Activity {
             this.cornerRadius = cornerRadius;
             this.hasTabs = hasTabs;
 
+            grainPaint.setShader(weatherShader);
+            grainPaint.setAlpha(68);
+
             rimPaint.setStyle(Paint.Style.STROKE);
             rimPaint.setStrokeWidth(Math.max(1f, density));
-            rimPaint.setColor(Color.rgb(46, 46, 50));
+            rimPaint.setColor(Color.rgb(52, 53, 44));
 
             socketShadowPaint.setStyle(Paint.Style.STROKE);
             socketShadowPaint.setStrokeWidth(2.5f * density);
-            socketShadowPaint.setColor(Color.rgb(5, 5, 6));
+            socketShadowPaint.setColor(Color.rgb(5, 5, 4));
 
             socketHighlightPaint.setStyle(Paint.Style.STROKE);
             socketHighlightPaint.setStrokeWidth(1f * density);
-            socketHighlightPaint.setColor(Color.rgb(56, 53, 46));
+            socketHighlightPaint.setColor(Color.rgb(64, 61, 48));
 
-            screwPaint.setColor(Color.rgb(38, 38, 42));
-            screwSlotPaint.setColor(Color.rgb(10, 10, 12));
+            screwPaint.setColor(Color.rgb(42, 43, 35));
+            screwSlotPaint.setColor(Color.rgb(10, 10, 9));
             screwSlotPaint.setStrokeWidth(Math.max(1f, 0.9f * density));
         }
 
@@ -1011,10 +1276,10 @@ abstract class Page extends Activity {
             if (bounds.width() <= 0 || bounds.height() <= 0)
                 return;
             metalPaint.setShader(new LinearGradient(
-                    bounds.left, bounds.top, bounds.right, bounds.bottom,
+                    bounds.left, bounds.top, bounds.left, bounds.bottom,
                     BEZEL_TOP, BEZEL_BOTTOM, Shader.TileMode.CLAMP));
             float pad = 1.5f * density;
-            float tabH = hasTabs ? 66f * density : 0f;
+            float tabH = hasTabs ? TAB_BAR_DP * density : 0f;
             socketF.set(bounds.left + side - pad, bounds.top + top - pad,
                     bounds.right - side + pad, bounds.bottom - tabH - screenBottom + pad);
         }
@@ -1024,6 +1289,7 @@ abstract class Page extends Activity {
             if (boundsF.width() <= 0 || boundsF.height() <= 0)
                 return;
             canvas.drawRect(boundsF, metalPaint);
+            canvas.drawRect(boundsF, grainPaint);
             float rimInset = rimPaint.getStrokeWidth() * 0.5f;
             canvas.drawRect(boundsF.left + rimInset, boundsF.top + rimInset,
                     boundsF.right - rimInset, boundsF.bottom - rimInset, rimPaint);
@@ -1061,6 +1327,8 @@ abstract class Page extends Activity {
         private final Paint upperPlatePaint = new Paint();
         private final Paint sideVignettePaint = new Paint();
         private final Paint lowerCasingPaint = new Paint();
+        private final Paint finishPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private Bitmap finish;
         private final Paint grainPlatePaint = new Paint();
         private final Paint grainLowerPaint = new Paint();
         private final Paint seamPaint = new Paint();
@@ -1098,13 +1366,58 @@ abstract class Page extends Activity {
             rivetSlotPaint.setStrokeWidth(Math.max(1f, 0.9f * density));
         }
 
+        private static float surfaceNoise(float x, float y) {
+            int i = (int) x, j = (int) y;
+            float u = x - i, v = y - j;
+            int n = i + 7919 * j;
+            float a = sample(n) * (1f - u) + sample(n + 1) * u;
+            float b = sample(n + 7919) * (1f - u) + sample(n + 7920) * u;
+            return a * (1f - v) + b * v;
+        }
+
+        // Fixed overhead light, beneath the existing fine scratches. Generate only at layout
+        // size changes so the finish stays registered to the plate while the lamps flicker.
+        private Bitmap createFinish(int w, int h) {
+            int[] pixels = new int[w * h];
+            float ledge = h * 0.67f;
+            for (int y = 0; y < h; y++) {
+                float edge = Math.max(0f, 1f - Math.min(y, Math.abs(y - ledge)) / 9f);
+                for (int x = 0; x < w; x++) {
+                    float patch = surfaceNoise(x / 18f, y / 6f);
+                    float brush = surfaceNoise(x / 8f, y);
+                    float roughness = 0.5f + 0.33f * patch + 0.17f * brush;
+                    // Smoother strips catch a narrower, brighter reflection from the upper left.
+                    float slope = (y - 0.12f * h + 0.024f * x) / (5f + 17f * roughness);
+                    float sheen = (1f - 0.75f * roughness) / (1f + slope * slope);
+                    float tone = 27f * sheen + 8f * patch + 6f * brush - 5f;
+                    if (y >= ledge) tone *= 0.35f;
+                    int color = tone > 0f ? Color.argb((int) tone, 219, 205, 159)
+                            : Color.argb((int) (-tone * 2f), 12, 10, 7);
+
+                    // Isolated dull oxide flecks, concentrated along the top lip and seam.
+                    float oxide = 0.60f * surfaceNoise(x / 6f, y / 4f)
+                            + 0.25f * surfaceNoise(x / 2f, y / 1.5f)
+                            + 0.15f * sample(x + 4093 * y) + 0.24f * edge;
+                    if (oxide > 0.54f) {
+                        int alpha = Math.min(140, (int) ((oxide - 0.54f) * 510f));
+                        color = Color.argb(y < ledge ? alpha : alpha / 2, 112, 52, 23);
+                    }
+                    pixels[y * w + x] = color;
+                }
+            }
+            return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
+        }
+
         @Override
         protected void onBoundsChange(Rect bounds) {
             super.onBoundsChange(bounds);
             boundsF.set(bounds);
             if (bounds.width() <= 0 || bounds.height() <= 0)
                 return;
-            ledgeY = bounds.top + bounds.height() * 0.62f;
+            ledgeY = bounds.top + bounds.height() * 0.67f;
+            float pitch = Math.max(1f, 0.75f * density);
+            finish = createFinish(Math.max(1, Math.round(bounds.width() / pitch)),
+                    Math.max(1, Math.round(bounds.height() / pitch)));
 
             upperPlatePaint.setShader(new LinearGradient(
                     0f, bounds.top, 0f, ledgeY,
@@ -1144,9 +1457,9 @@ abstract class Page extends Activity {
                     new int[] {
                             Color.rgb(22, 24, 18),
                             Color.rgb(15, 17, 14),
-                            Color.rgb(10, 11, 10)
+                            NAV_BOTTOM
                     },
-                    new float[] { 0f, 0.4f, 1f },
+                    new float[] { 0f, 0.45f, 1f },
                     Shader.TileMode.CLAMP));
         }
 
@@ -1156,6 +1469,8 @@ abstract class Page extends Activity {
                 return;
 
             canvas.drawRect(boundsF.left, boundsF.top, boundsF.right, ledgeY, upperPlatePaint);
+            canvas.drawRect(boundsF.left, ledgeY, boundsF.right, boundsF.bottom, lowerCasingPaint);
+            canvas.drawBitmap(finish, null, boundsF, finishPaint);
 
             float lipY = boundsF.top + 2.0f * density;
             canvas.drawLine(boundsF.left, lipY, boundsF.right, lipY, lipPaint);
@@ -1163,7 +1478,6 @@ abstract class Page extends Activity {
             canvas.drawRect(boundsF.left, boundsF.top, boundsF.right, ledgeY, grainPlatePaint);
             canvas.drawRect(boundsF.left, boundsF.top, boundsF.right, ledgeY, sideVignettePaint);
 
-            canvas.drawRect(boundsF.left, ledgeY, boundsF.right, boundsF.bottom, lowerCasingPaint);
             canvas.drawRect(boundsF.left, ledgeY, boundsF.right, boundsF.bottom, grainLowerPaint);
 
             float topSeamY = boundsF.top + 0.75f * density;
@@ -1195,11 +1509,13 @@ abstract class Page extends Activity {
     private static final class PipBoyTabButton extends View {
         private final float density;
         private final String title;
-        private final boolean active;
+        private int emission;
         private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint labelWearPaint = new Paint();
         private final Paint socketGrimePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint spillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint litRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint litDomePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint collarGrainPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint outerLipArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1208,7 +1524,7 @@ abstract class Page extends Activity {
         private final Paint seamPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint domePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint domeGrainPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint domeRefractPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint domeSpecularPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint domeRimVignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint domeReflectPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1217,15 +1533,19 @@ abstract class Page extends Activity {
         private final Path collarPath = new Path();
         private final RectF outerLipRect = new RectF();
         private final RectF innerCatchRect = new RectF();
-        private final RectF labelStripRect = new RectF();
+        private final RectF specularRect = new RectF();
         private final RectF focusRect = new RectF();
-        private float cx, cy, ringR, domeR;
+        private float cx, cy, ringR, domeR, glowR;
 
         PipBoyTabButton(Activity activity, float density, BitmapShader weatherShader, String title, boolean active) {
             super(activity);
             this.density = density;
             this.title = title;
-            this.active = active;
+            emission = active ? 255 : 0;
+            PorterDuffXfermode add = new PorterDuffXfermode(PorterDuff.Mode.ADD);
+            spillPaint.setXfermode(add);
+            litRingPaint.setXfermode(add);
+            litDomePaint.setXfermode(add);
 
             setClickable(true);
             setFocusable(true);
@@ -1235,52 +1555,45 @@ abstract class Page extends Activity {
             labelPaint.setTypeface(Typeface.SANS_SERIF);
             labelPaint.setFakeBoldText(true);
             labelPaint.setTextSize(12f * density);
-            labelPaint.setTextScaleX(0.78f);
+            labelPaint.setTextScaleX(0.80f);
             labelPaint.setLetterSpacing(0.06f);
             labelPaint.setTextAlign(Paint.Align.CENTER);
-            labelPaint.setColor(active ? Color.rgb(246, 226, 114) : Color.rgb(220, 200, 108));
-            labelPaint.setShadowLayer(1.2f * density, 0f, 0.9f * density, Color.rgb(16, 15, 10));
-
-            labelWearPaint.setShader(weatherShader);
-            labelWearPaint.setAlpha(65);
+            labelPaint.setColor(active ? Color.rgb(252, 232, 128) : Color.rgb(198, 178, 96));
+            labelPaint.setShadowLayer(active ? 2.4f * density : 1.1f * density, 0f,
+                    0.8f * density, active ? Color.argb(130, 255, 165, 30) : Color.rgb(16, 15, 10));
 
             collarGrainPaint.setShader(weatherShader);
-            collarGrainPaint.setAlpha(110);
+            collarGrainPaint.setAlpha(105);
 
             domeGrainPaint.setShader(weatherShader);
-            domeGrainPaint.setAlpha(active ? 42 : 95);
+            domeGrainPaint.setAlpha(65);
 
             outerLipArcPaint.setStyle(Paint.Style.STROKE);
             outerLipArcPaint.setStrokeCap(Paint.Cap.ROUND);
-            outerLipArcPaint.setStrokeWidth(1.6f * density);
-            outerLipArcPaint.setColor(active
-                    ? Color.argb(185, 255, 232, 182)
-                    : Color.argb(145, 212, 196, 154));
+            outerLipArcPaint.setStrokeWidth(1.5f * density);
+            outerLipArcPaint.setColor(Color.argb(155, 230, 215, 171));
 
             innerWallPaint.setStyle(Paint.Style.STROKE);
-            innerWallPaint.setStrokeWidth(2.4f * density);
-            innerWallPaint.setColor(active
-                    ? Color.argb(165, 240, 136, 46)
-                    : Color.argb(170, 26, 20, 15));
+            innerWallPaint.setStrokeWidth(2.1f * density);
+            innerWallPaint.setColor(Color.argb(170, 26, 20, 15));
 
             innerBottomCatchPaint.setStyle(Paint.Style.STROKE);
             innerBottomCatchPaint.setStrokeCap(Paint.Cap.ROUND);
-            innerBottomCatchPaint.setStrokeWidth(1.2f * density);
+            innerBottomCatchPaint.setStrokeWidth(1.1f * density);
             innerBottomCatchPaint.setColor(Color.argb(72, 146, 128, 96));
 
             seamPaint.setStyle(Paint.Style.STROKE);
-            seamPaint.setStrokeWidth(1.2f * density);
-            seamPaint.setColor(Color.rgb(18, 11, 7));
+            seamPaint.setStrokeWidth(0.8f * density);
+            seamPaint.setColor(Color.rgb(31, 14, 6));
 
-            domeRefractPaint.setStyle(Paint.Style.STROKE);
-            domeRefractPaint.setStrokeWidth(1.1f * density);
-            domeRefractPaint.setColor(Color.argb(52, 255, 224, 118));
+            domeSpecularPaint.setStyle(Paint.Style.STROKE);
+            domeSpecularPaint.setStrokeCap(Paint.Cap.ROUND);
+            domeSpecularPaint.setStrokeWidth(1.3f * density);
+            domeSpecularPaint.setColor(Color.argb(95, 255, 246, 210));
 
             domeRimVignettePaint.setStyle(Paint.Style.STROKE);
-            domeRimVignettePaint.setStrokeWidth(1.8f * density);
-            domeRimVignettePaint.setColor(active
-                    ? Color.argb(115, 130, 38, 8)
-                    : Color.argb(155, 16, 8, 4));
+            domeRimVignettePaint.setStrokeWidth(1.4f * density);
+            domeRimVignettePaint.setColor(Color.argb(90, 63, 21, 4));
 
             pressPaint.setColor(Color.argb(46, 255, 195, 90));
 
@@ -1295,6 +1608,13 @@ abstract class Page extends Activity {
             invalidate();
         }
 
+        void setEmission(float level) {
+            int alpha = Math.round(level * 255f);
+            if (emission == alpha) return;
+            emission = alpha;
+            invalidate();
+        }
+
         @Override
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
@@ -1302,17 +1622,16 @@ abstract class Page extends Activity {
                 return;
 
             cx = w * 0.5f;
-            cy = 42.5f * density;
-            ringR = 17f * density;
-            domeR = 11.2f * density;
-
-            labelStripRect.set(cx - 38f * density, 4f * density, cx + 38f * density, 19f * density);
+            cy = 44.5f * density;
+            ringR = 15.5f * density;
+            domeR = 10.0f * density;
+            glowR = ringR * 1.65f;
 
             socketGrimePaint.setShader(new RadialGradient(
-                    cx, cy + 1.2f * density, ringR + 4.5f * density,
+                    cx, cy + 1.1f * density, ringR + 4.2f * density,
                     new int[] {
-                            Color.argb(215, 6, 6, 5),
-                            Color.argb(165, 10, 9, 7),
+                            Color.argb(205, 6, 6, 5),
+                            Color.argb(155, 10, 9, 7),
                             Color.TRANSPARENT
                     },
                     new float[] { 0.65f, 0.84f, 1f },
@@ -1323,69 +1642,44 @@ abstract class Page extends Activity {
             collarPath.addCircle(cx, cy, ringR, Path.Direction.CW);
             collarPath.addCircle(cx, cy, domeR, Path.Direction.CW);
 
-            float lipInset = 2.2f * density;
+            float lipInset = 2.0f * density;
             outerLipRect.set(cx - ringR + lipInset, cy - ringR + lipInset,
                     cx + ringR - lipInset, cy + ringR - lipInset);
-            float innerCatchR = domeR + 1.3f * density;
+            float innerCatchR = domeR + 1.2f * density;
             innerCatchRect.set(cx - innerCatchR, cy - innerCatchR, cx + innerCatchR, cy + innerCatchR);
+            float specR = domeR * 0.64f;
+            specularRect.set(cx - specR, cy - specR, cx + specR, cy + specR);
 
-            if (active) {
-                glowPaint.setShader(new RadialGradient(
-                        cx, cy, ringR * 1.85f,
-                        new int[] {
-                                Color.argb(140, 255, 148, 24),
-                                Color.argb(46, 232, 92, 12),
-                                Color.TRANSPARENT
-                        },
-                        new float[] { 0.35f, 0.68f, 1f },
-                        Shader.TileMode.CLAMP));
+            // Reflected light spreads farther along the plate than the halo in the glass.
+            spillPaint.setShader(new RadialGradient(cx, cy, 41f * density,
+                    new int[] { 0x56ff952e, 0x36ff841c, 0x10ff6510, 0x00ff6510 },
+                    new float[] { 0f, 0.38f, 0.73f, 1f }, Shader.TileMode.CLAMP));
+            glowPaint.setShader(new RadialGradient(cx, cy, glowR,
+                    new int[] { 0x88ff981a, 0x30e85c0c, 0x00e85c0c },
+                    new float[] { 0.36f, 0.68f, 1f }, Shader.TileMode.CLAMP));
 
-                ringPaint.setShader(new LinearGradient(
-                        cx - ringR * 0.5f, cy - ringR, cx + ringR * 0.5f, cy + ringR,
-                        new int[] {
-                                Color.rgb(214, 184, 132),
-                                Color.rgb(122, 98, 66),
-                                Color.rgb(34, 28, 20)
-                        },
-                        new float[] { 0f, 0.52f, 1f },
-                        Shader.TileMode.CLAMP));
+            ringPaint.setShader(new LinearGradient(
+                    cx - ringR * 0.5f, cy - ringR, cx + ringR * 0.5f, cy + ringR,
+                    new int[] { 0xff70664d, 0xffa49771, 0xff4e4734, 0xff181611, 0xff393224 },
+                    new float[] { 0f, 0.13f, 0.49f, 0.80f, 1f }, Shader.TileMode.CLAMP));
+            litRingPaint.setShader(new RadialGradient(cx, cy, ringR,
+                    new int[] { 0xffad5b13, 0xffcd771c, 0x56ffb350, 0x12ff9d42 },
+                    new float[] { 0.64f, 0.73f, 0.81f, 1f }, Shader.TileMode.CLAMP));
 
-                domePaint.setShader(new RadialGradient(
-                        cx - 0.6f * density, cy - 0.6f * density, domeR,
-                        new int[] {
-                                Color.rgb(255, 240, 88),
-                                Color.rgb(255, 162, 36),
-                                Color.rgb(206, 66, 14)
-                        },
-                        new float[] { 0f, 0.6f, 1f },
-                        Shader.TileMode.CLAMP));
-            } else {
-                ringPaint.setShader(new LinearGradient(
-                        cx - ringR * 0.5f, cy - ringR, cx + ringR * 0.5f, cy + ringR,
-                        new int[] {
-                                Color.rgb(144, 132, 100),
-                                Color.rgb(78, 71, 52),
-                                Color.rgb(24, 22, 17)
-                        },
-                        new float[] { 0f, 0.5f, 1f },
-                        Shader.TileMode.CLAMP));
+            litDomePaint.setShader(new RadialGradient(
+                    cx - 0.5f * density, cy - 0.5f * density, domeR,
+                    new int[] { 0xffc4d28e, 0xffc89a20, 0xffc53606 },
+                    new float[] { 0f, 0.58f, 1f }, Shader.TileMode.CLAMP));
 
-                domePaint.setShader(new RadialGradient(
-                        cx - 0.8f * density, cy - 1.2f * density, domeR,
-                        new int[] {
-                                Color.rgb(110, 58, 29),
-                                Color.rgb(80, 38, 18),
-                                Color.rgb(38, 18, 9)
-                        },
-                        new float[] { 0f, 0.62f, 1f },
-                        Shader.TileMode.CLAMP));
+            domePaint.setShader(new RadialGradient(
+                    cx - 0.8f * density, cy - 1.2f * density, domeR,
+                    new int[] { 0xff6a381c, 0xff4c2411, 0xff241108 },
+                    new float[] { 0f, 0.62f, 1f }, Shader.TileMode.CLAMP));
 
-                domeReflectPaint.setShader(new RadialGradient(
-                        cx - domeR * 0.24f, cy - domeR * 0.34f, domeR * 0.55f,
-                        new int[] { Color.argb(40, 245, 202, 162), Color.TRANSPARENT },
-                        new float[] { 0f, 1f },
-                        Shader.TileMode.CLAMP));
-            }
+            domeReflectPaint.setShader(new RadialGradient(
+                    cx - domeR * 0.24f, cy - domeR * 0.34f, domeR * 0.55f,
+                    new int[] { Color.argb(38, 245, 202, 162), Color.TRANSPARENT },
+                    new float[] { 0f, 1f }, Shader.TileMode.CLAMP));
 
             float pad = 2f * density;
             focusRect.set(pad, pad, w - pad, h - pad);
@@ -1397,33 +1691,43 @@ abstract class Page extends Activity {
             if (ringR <= 0f)
                 return;
 
-            canvas.drawText(title, cx, 17f * density, labelPaint);
-            canvas.drawRect(labelStripRect, labelWearPaint);
+            if (emission > 0) {
+                spillPaint.setAlpha(emission);
+                canvas.save();
+                canvas.scale(1f, 0.66f, cx, cy);
+                canvas.drawCircle(cx, cy, 41f * density, spillPaint);
+                canvas.restore();
+            }
+            canvas.drawText(title, cx, 18.5f * density, labelPaint);
 
-            canvas.drawCircle(cx, cy + 1.2f * density, ringR + 4.5f * density, socketGrimePaint);
-            if (active) {
-                canvas.drawCircle(cx, cy, ringR * 1.85f, glowPaint);
+            canvas.drawCircle(cx, cy + 1.1f * density, ringR + 4.2f * density, socketGrimePaint);
+            if (emission > 0) {
+                glowPaint.setAlpha(emission);
+                canvas.drawCircle(cx, cy, glowR, glowPaint);
             }
 
             // Sculpted, weathered cast-metal collar
             canvas.drawPath(collarPath, ringPaint);
+            canvas.drawCircle(cx, cy, domeR + 1.1f * density, innerWallPaint);
+            if (emission > 0) {
+                litRingPaint.setAlpha(emission);
+                canvas.drawPath(collarPath, litRingPaint);
+            }
             canvas.drawPath(collarPath, collarGrainPaint);
             canvas.drawArc(outerLipRect, 198f, 144f, false, outerLipArcPaint);
-            canvas.drawCircle(cx, cy, domeR + 1.3f * density, innerWallPaint);
-            if (!active) {
-                canvas.drawArc(innerCatchRect, 22f, 136f, false, innerBottomCatchPaint);
-            }
-            canvas.drawCircle(cx, cy, domeR + 0.4f * density, seamPaint);
+            canvas.drawArc(innerCatchRect, 22f, 136f, false, innerBottomCatchPaint);
+            canvas.drawCircle(cx, cy, domeR + 0.35f * density, seamPaint);
 
-            // Textured Bakelite / glass dome
+            // Only the light behind the glass flickers, never the reflection or texture.
             canvas.drawCircle(cx, cy, domeR, domePaint);
-            canvas.drawCircle(cx, cy, domeR, domeGrainPaint);
-            if (active) {
-                canvas.drawCircle(cx, cy, domeR * 0.72f, domeRefractPaint);
-            } else {
-                canvas.drawCircle(cx, cy, domeR, domeReflectPaint);
+            if (emission > 0) {
+                litDomePaint.setAlpha(emission);
+                canvas.drawCircle(cx, cy, domeR, litDomePaint);
             }
-            canvas.drawCircle(cx, cy, domeR - 0.8f * density, domeRimVignettePaint);
+            canvas.drawCircle(cx, cy, domeR, domeGrainPaint);
+            canvas.drawCircle(cx, cy, domeR, domeReflectPaint);
+            canvas.drawArc(specularRect, 208f, 72f, false, domeSpecularPaint);
+            canvas.drawCircle(cx, cy, domeR - 0.7f * density, domeRimVignettePaint);
 
             if (isPressed()) {
                 canvas.drawCircle(cx, cy, domeR, pressPaint);
@@ -1443,15 +1747,15 @@ abstract class Page extends Activity {
         private final RectF rect = new RectF();
         private final Path brackets = new Path();
 
-        PipBoyPanelDrawable(float density) {
+        PipBoyPanelDrawable(float density, boolean elevated) {
             this.density = density;
-            fillPaint.setColor(Color.argb(122, 16, 12, 4));
+            fillPaint.setColor(elevated ? Color.argb(236, 16, 12, 5) : Color.argb(104, 14, 11, 4));
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(Math.max(1f, density));
-            borderPaint.setColor(Color.argb(170, 107, 75, 24));
+            borderPaint.setColor(elevated ? Color.argb(175, 112, 78, 26) : Color.argb(64, 112, 78, 26));
             bracketPaint.setStyle(Paint.Style.STROKE);
             bracketPaint.setStrokeWidth(Math.max(1.5f, 1.5f * density));
-            bracketPaint.setColor(AMBER);
+            bracketPaint.setColor(elevated ? AMBER_BRIGHT : AMBER);
         }
 
         @Override
@@ -1460,7 +1764,7 @@ abstract class Page extends Activity {
             float inset = bracketPaint.getStrokeWidth() * 0.5f;
             rect.set(bounds.left + inset, bounds.top + inset, bounds.right - inset, bounds.bottom - inset);
             brackets.reset();
-            float arm = Math.min(9f * density, Math.min(rect.width(), rect.height()) * 0.25f);
+            float arm = Math.min(8f * density, Math.min(rect.width(), rect.height()) * 0.25f);
             if (arm <= 0f)
                 return;
             brackets.moveTo(rect.left, rect.top + arm);
@@ -1495,7 +1799,72 @@ abstract class Page extends Activity {
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
-    /** Pip-Boy horizontal header/section rule with small corner ticks. */
+    /** Pip-Boy mod card with left status stripe. */
+    private static final class ModCardDrawable extends Drawable {
+        private final float density;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stripePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final RectF stripeRect = new RectF();
+
+        ModCardDrawable(float density, int fill, int stroke, int accent, boolean activeDrag) {
+            this.density = density;
+            fillPaint.setColor(fill);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(Math.max(1f, (activeDrag ? 1.4f : 1f) * density));
+            borderPaint.setColor(stroke);
+            stripePaint.setColor(accent);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect bounds) {
+            super.onBoundsChange(bounds);
+            float inset = borderPaint.getStrokeWidth() * 0.5f;
+            rect.set(bounds.left + inset, bounds.top + inset, bounds.right - inset, bounds.bottom - inset);
+            stripeRect.set(bounds.left, bounds.top + density, bounds.left + 3f * density, bounds.bottom - density);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (rect.width() <= 0 || rect.height() <= 0)
+                return;
+            float r = 2f * density;
+            canvas.drawRoundRect(rect, r, r, fillPaint);
+            canvas.drawRoundRect(rect, r, r, borderPaint);
+            canvas.drawRoundRect(stripeRect, r * 0.5f, r * 0.5f, stripePaint);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Left vertical guide line for dependent settings groups. */
+    private static final class LeftRailDrawable extends Drawable {
+        private final float density;
+        private final Paint railPaint = new Paint();
+
+        LeftRailDrawable(float density) {
+            this.density = density;
+            railPaint.setColor(HAIRLINE);
+            railPaint.setStrokeWidth(Math.max(1.5f, 1.5f * density));
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.height() <= 0) return;
+            float x = b.left + 4f * density;
+            canvas.drawLine(x, b.top + 4f * density, x, b.bottom - 4f * density, railPaint);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Pip-Boy horizontal header rule with small corner ticks. */
     private static final class PipBoyRuleDrawable extends Drawable {
         private final boolean topTick;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1504,7 +1873,7 @@ abstract class Page extends Activity {
         PipBoyRuleDrawable(float density, int color, boolean topTick) {
             this.topTick = topTick;
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(1f, (topTick ? 1.8f : 1.2f) * density));
+            paint.setStrokeWidth(Math.max(1f, (topTick ? 1.6f : 1.1f) * density));
             paint.setColor(color);
         }
 
@@ -1532,6 +1901,280 @@ abstract class Page extends Activity {
 
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
         @Override public void setColorFilter(ColorFilter colorFilter) { paint.setColorFilter(colorFilter); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Flat Pip-Boy phosphor switch track: lit amber when on, hollow wireframe when off. */
+    private static final class SwitchTrackDrawable extends Drawable {
+        private final float density;
+        private final int inset;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private boolean checked, enabled = true;
+
+        SwitchTrackDrawable(float density, int inset) {
+            this.density = density;
+            this.inset = inset;
+            borderPaint.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override public boolean isStateful() { return true; }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            boolean nextChecked = false;
+            boolean nextEnabled = false;
+            for (int s : state) {
+                if (s == android.R.attr.state_checked) nextChecked = true;
+                else if (s == android.R.attr.state_enabled) nextEnabled = true;
+            }
+            if (nextChecked == checked && nextEnabled == enabled) return false;
+            checked = nextChecked;
+            enabled = nextEnabled;
+            invalidateSelf();
+            return true;
+        }
+
+        @Override public int getIntrinsicWidth() { return Math.round(42f * density); }
+        @Override public int getIntrinsicHeight() { return Math.round(20f * density); }
+
+        @Override
+        public boolean getPadding(Rect padding) {
+            padding.set(inset, inset, inset, inset);
+            return true;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            float strokeW = Math.max(1f, (checked && enabled ? 1.2f : 1f) * density);
+            borderPaint.setStrokeWidth(strokeW);
+            float half = strokeW * 0.5f;
+            rect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+            float r = 2.5f * density;
+
+            if (!enabled) {
+                fillPaint.setColor(INPUT_BG);
+                borderPaint.setColor(BORDER_DISABLED);
+            } else if (checked) {
+                fillPaint.setColor(Color.argb(56, 255, 182, 66));
+                borderPaint.setColor(AMBER);
+            } else {
+                fillPaint.setColor(INPUT_BG);
+                borderPaint.setColor(BORDER);
+            }
+            canvas.drawRoundRect(rect, r, r, fillPaint);
+            canvas.drawRoundRect(rect, r, r, borderPaint);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Flat Pip-Boy phosphor switch nub. */
+    private static final class SwitchThumbDrawable extends Drawable {
+        private final float density;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private boolean checked, enabled = true, pressed;
+
+        SwitchThumbDrawable(float density) {
+            this.density = density;
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(Math.max(1f, 1.2f * density));
+        }
+
+        @Override public boolean isStateful() { return true; }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            boolean nc = false, ne = false, np = false;
+            for (int s : state) {
+                if (s == android.R.attr.state_checked) nc = true;
+                else if (s == android.R.attr.state_enabled) ne = true;
+                else if (s == android.R.attr.state_pressed) np = true;
+            }
+            if (nc == checked && ne == enabled && np == pressed) return false;
+            checked = nc;
+            enabled = ne;
+            pressed = np;
+            invalidateSelf();
+            return true;
+        }
+
+        @Override public int getIntrinsicWidth() { return Math.round(14f * density); }
+        @Override public int getIntrinsicHeight() { return Math.round(14f * density); }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            float half = borderPaint.getStrokeWidth() * 0.5f;
+            rect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+            float r = 1.5f * density;
+
+            if (!enabled) {
+                fillPaint.setColor(checked ? Color.rgb(74, 55, 22) : Color.rgb(18, 14, 6));
+                borderPaint.setColor(BORDER_DISABLED);
+                canvas.drawRoundRect(rect, r, r, fillPaint);
+                canvas.drawRoundRect(rect, r, r, borderPaint);
+            } else if (checked) {
+                fillPaint.setColor(pressed ? AMBER_BRIGHT : AMBER);
+                borderPaint.setColor(AMBER_BRIGHT);
+                canvas.drawRoundRect(rect, r, r, fillPaint);
+                canvas.drawRoundRect(rect, r, r, borderPaint);
+            } else {
+                fillPaint.setColor(Color.rgb(22, 17, 7));
+                borderPaint.setColor(pressed ? AMBER : AMBER_DIM);
+                canvas.drawRoundRect(rect, r, r, fillPaint);
+                canvas.drawRoundRect(rect, r, r, borderPaint);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Graduated Pip-Boy CRT bar channel for SeekBars. */
+    private static final class SeekBarTrackDrawable extends Drawable {
+        private final float density;
+        private final Paint wellPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tickPaint = new Paint();
+        private final RectF channel = new RectF();
+        private final RectF progress = new RectF();
+        private boolean enabled = true;
+
+        SeekBarTrackDrawable(float density) {
+            this.density = density;
+            wellPaint.setColor(INPUT_BG);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(Math.max(1f, density));
+            tickPaint.setStrokeWidth(Math.max(1f, density));
+        }
+
+        @Override public boolean isStateful() { return true; }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            boolean ne = false;
+            for (int s : state) {
+                if (s == android.R.attr.state_enabled) {
+                    ne = true;
+                    break;
+                }
+            }
+            if (ne == enabled) return false;
+            enabled = ne;
+            invalidateSelf();
+            return true;
+        }
+
+        @Override
+        protected boolean onLevelChange(int level) {
+            invalidateSelf();
+            return true;
+        }
+
+        @Override public int getIntrinsicHeight() { return Math.round(22f * density); }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            float h = 6f * density;
+            float cy = b.exactCenterY();
+            channel.set(b.left, cy - h * 0.5f, b.right, cy + h * 0.5f);
+            float r = 1.5f * density;
+
+            canvas.drawRoundRect(channel, r, r, wellPaint);
+
+            float fraction = Math.max(0f, Math.min(1f, getLevel() / 10000f));
+            float fillX = channel.left + channel.width() * fraction;
+            if (fillX > channel.left + density) {
+                float pad = Math.max(1f, density);
+                progress.set(channel.left + pad * 0.5f, channel.top + pad * 0.5f,
+                        Math.min(channel.right - pad * 0.5f, fillX), channel.bottom - pad * 0.5f);
+                fillPaint.setColor(enabled ? AMBER : AMBER_DISABLED);
+                canvas.drawRoundRect(progress, r * 0.5f, r * 0.5f, fillPaint);
+            }
+
+            // Graduation ticks at 25%, 50%, 75%
+            for (int i = 1; i <= 3; i++) {
+                float tx = channel.left + channel.width() * (i * 0.25f);
+                tickPaint.setColor(tx < fillX ? Color.argb(170, 20, 14, 4) : HAIRLINE);
+                canvas.drawLine(tx, channel.top + density, tx, channel.bottom - density, tickPaint);
+            }
+
+            borderPaint.setColor(enabled ? BORDER : BORDER_DISABLED);
+            canvas.drawRoundRect(channel, r, r, borderPaint);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Crisp vertical Pip-Boy meter reticle cursor for SeekBars. */
+    private static final class SeekBarThumbDrawable extends Drawable {
+        private final float density;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint notchPaint = new Paint();
+        private final RectF rect = new RectF();
+        private boolean enabled = true, pressed;
+
+        SeekBarThumbDrawable(float density) {
+            this.density = density;
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(Math.max(1f, density));
+            notchPaint.setStrokeWidth(Math.max(1f, density));
+        }
+
+        @Override public boolean isStateful() { return true; }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            boolean ne = false, np = false;
+            for (int s : state) {
+                if (s == android.R.attr.state_enabled) ne = true;
+                else if (s == android.R.attr.state_pressed) np = true;
+            }
+            if (ne == enabled && np == pressed) return false;
+            enabled = ne;
+            pressed = np;
+            invalidateSelf();
+            return true;
+        }
+
+        @Override public int getIntrinsicWidth() { return Math.round(10f * density); }
+        @Override public int getIntrinsicHeight() { return Math.round(20f * density); }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            float stroke = borderPaint.getStrokeWidth() * 0.5f;
+            rect.set(b.left + stroke, b.top + stroke, b.right - stroke, b.bottom - stroke);
+            float r = 1.5f * density;
+
+            fillPaint.setColor(!enabled ? AMBER_DISABLED : pressed ? AMBER_BRIGHT : Color.rgb(255, 198, 86));
+            borderPaint.setColor(!enabled ? BORDER_DISABLED : Color.rgb(255, 232, 165));
+            canvas.drawRoundRect(rect, r, r, fillPaint);
+            canvas.drawRoundRect(rect, r, r, borderPaint);
+
+            notchPaint.setColor(!enabled ? Color.argb(90, 20, 14, 5) : Color.argb(175, 28, 18, 4));
+            canvas.drawLine(rect.centerX(), rect.top + 4f * density, rect.centerX(), rect.bottom - 4f * density, notchPaint);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter colorFilter) {}
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 }
