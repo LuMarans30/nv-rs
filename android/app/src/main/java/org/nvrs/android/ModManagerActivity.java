@@ -85,8 +85,14 @@ public final class ModManagerActivity extends Page {
 
     /** How long the handle must be held before the row starts following the finger. */
     private static final long DRAG_HOLD_MS = 150;
+    private static final long DRAG_SLIDE_MS = 160L;
+    private static final long DROP_SETTLE_MS = 140L;
+    private static final android.animation.TimeInterpolator DRAG_EASE =
+            new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f);
 
     private Mod dragged;
+    private float[] targetShifts;
+    private Runnable pendingSettle;
     /** Touched, lit up, not yet a drag: a hold of {@link #DRAG_HOLD_MS} makes it one. */
     private boolean armed;
     private boolean dragging;
@@ -150,6 +156,7 @@ public final class ModManagerActivity extends Page {
     }
 
     @Override protected void onPause() {
+        flushSettle();
         if (active == this) active = null;
         LauncherWork.removeListener(workListener);
         watchedWork = null;
@@ -240,7 +247,12 @@ public final class ModManagerActivity extends Page {
     }
 
     private boolean canEdit() {
-        return active == this && ready && observed == null && LauncherWork.active() == null && dragged == null;
+        return active == this && ready && observed == null && LauncherWork.active() == null
+                && dragged == null && pendingSettle == null;
+    }
+
+    private void flushSettle() {
+        if (pendingSettle != null) pendingSettle.run();
     }
 
     private void openModsFolder() {
@@ -297,6 +309,12 @@ public final class ModManagerActivity extends Page {
     }
 
     private void watchWork(LauncherWork.Operation<?> work) {
+        if (pendingSettle != null) {
+            flushSettle();
+            LauncherWork.Operation<?> current = LauncherWork.active();
+            if (current == null) return;
+            work = current;
+        }
         if (watchedWork != work) {
             watchedWork = work;
             refreshId++; // Ignore a list result from before the operation.
@@ -356,6 +374,7 @@ public final class ModManagerActivity extends Page {
     }
 
     private void refresh() {
+        flushSettle();
         watchedWork = null;
         ready = false;
         viewToken = new Object();
@@ -573,8 +592,21 @@ public final class ModManagerActivity extends Page {
         if (!armed || dragged == null) return;
         armed = false;
         dragging = true;
-        dragged.row.setTranslationZ(dp(6));
+        targetShifts = new float[folderMods.size()];
+        // Ignore the global touch-feedback switch: some phones filter view haptics through it.
+        int haptic = android.os.Build.VERSION.SDK_INT >= 30
+                ? android.view.HapticFeedbackConstants.CONFIRM
+                : android.view.HapticFeedbackConstants.LONG_PRESS;
+        dragged.handle.performHapticFeedback(haptic,
+                android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
         dragged.row.setBackground(modRowBackground(this, dragged.enabled, true));
+        dragged.row.animate()
+                .translationZ(dp(6))
+                .scaleX(1.012f)
+                .scaleY(1.012f)
+                .setDuration(120L)
+                .setInterpolator(DRAG_EASE)
+                .start();
         previewDrag();
     }
 
@@ -585,45 +617,72 @@ public final class ModManagerActivity extends Page {
         int height = row.getHeight();
         LinearLayout.LayoutParams margins = (LinearLayout.LayoutParams) row.getLayoutParams();
         int step = height + margins.topMargin + margins.bottomMargin;
+        int count = folderMods.size();
         float requestedTop = dragY - rowsLocation[1] - grabOffset;
         int minTop = folderRows.getChildAt(0).getTop();
-        int maxTop = folderRows.getChildAt(folderMods.size() - 1).getBottom() - height;
-        row.setTranslationY(Math.max(minTop, Math.min(maxTop, requestedTop)) - row.getTop());
-        int to = dragFrom;
-        if (requestedTop <= minTop) {
-            to = 0;
-        } else if (requestedTop >= maxTop) {
-            to = folderMods.size() - 1;
-        } else {
-            float center = requestedTop + height / 2f;
-            while (to > 0 && center < midpoint(folderRows.getChildAt(to - 1))) to--;
-            while (to < folderMods.size() - 1 && center > midpoint(folderRows.getChildAt(to + 1))) to++;
+        int maxTop = folderRows.getChildAt(count - 1).getBottom() - height;
+        float clampedTop = Math.max(minTop, Math.min(maxTop, requestedTop));
+        row.setTranslationY(clampedTop - row.getTop());
+
+        float clampedBottom = clampedTop + height;
+        int to = dragTo;
+        while (to > 0) {
+            int prevIndex = to - 1 < dragFrom ? to - 1 : to;
+            View prev = folderRows.getChildAt(prevIndex);
+            float visualTop = prev.getTop() + (to - 1 < dragFrom ? 0f : -step);
+            if (clampedTop < visualTop + prev.getHeight() * 0.35f) to--;
+            else break;
+        }
+        if (to == dragTo) {
+            while (to < count - 1) {
+                int nextIndex = to + 1 > dragFrom ? to + 1 : to;
+                View next = folderRows.getChildAt(nextIndex);
+                float visualTop = next.getTop() + (to + 1 > dragFrom ? 0f : step);
+                if (clampedBottom > visualTop + next.getHeight() * 0.65f) to++;
+                else break;
+            }
         }
         if (to == dragTo) return;
-        int first = Math.min(dragFrom, Math.min(to, dragTo));
-        int last = Math.max(dragFrom, Math.max(to, dragTo));
-        for (int i = first; i <= last; i++) {
+        dragTo = to;
+
+        for (int i = 0; i < count; i++) {
             if (i == dragFrom) continue;
             int shift = i >= to && i < dragFrom ? 1 : i <= to && i > dragFrom ? -1 : 0;
-            folderRows.getChildAt(i).setTranslationY(shift * step);
+            float target = shift * step;
+            if (targetShifts != null && targetShifts[i] != target) {
+                targetShifts[i] = target;
+                folderRows.getChildAt(i).animate()
+                        .translationY(target)
+                        .setDuration(DRAG_SLIDE_MS)
+                        .setInterpolator(DRAG_EASE)
+                        .start();
+            }
         }
-        dragTo = to;
     }
-
-    private static float midpoint(View row) { return row.getTop() + row.getHeight() / 2f; }
 
     private int edgeScroll() {
         scroll.getLocationOnScreen(scrollLocation);
-        int edge = Math.min(dp(48), scroll.getHeight() / 3);
-        if (dragY < scrollLocation[1] + edge) return -dp(8);
-        if (dragY > scrollLocation[1] + scroll.getHeight() - edge) return dp(8);
+        int edge = Math.min(dp(56), scroll.getHeight() / 3);
+        if (edge <= 0) return 0;
+        float topDist = (scrollLocation[1] + edge) - dragY;
+        if (topDist > 0f) {
+            float t = Math.min(1f, topDist / edge);
+            return -Math.max(1, Math.round(dp(2) + dp(10) * t * t));
+        }
+        float bottomDist = dragY - (scrollLocation[1] + scroll.getHeight() - edge);
+        if (bottomDist > 0f) {
+            float t = Math.min(1f, bottomDist / edge);
+            return Math.max(1, Math.round(dp(2) + dp(10) * t * t));
+        }
         return 0;
     }
 
     private void scrollDrag() {
         if (!dragging) return;
+        int delta = edgeScroll();
+        if (delta == 0) return;
         int before = scroll.getScrollY();
-        scroll.scrollBy(0, edgeScroll());
+        scroll.scrollBy(0, delta);
         if (before == scroll.getScrollY()) return;
         previewDrag();
         scroll.postOnAnimation(autoScroll);
@@ -632,19 +691,61 @@ public final class ModManagerActivity extends Page {
     private void finishDrag(boolean commit) {
         if (dragged == null) return;
         Mod mod = dragged;
+        int from = dragFrom;
         int to = dragTo;
+        boolean wasDragging = dragging;
         dragged = null;
         armed = false;
         dragging = false;
+        targetShifts = null;
         MAIN.removeCallbacks(holdElapsed);
         mod.handle.setPressed(false);
         scroll.removeCallbacks(autoScroll);
         scroll.requestDisallowInterceptTouchEvent(false);
-        for (int i = Math.min(dragFrom, to); i <= Math.max(dragFrom, to); i++) {
-            folderRows.getChildAt(i).setTranslationY(0);
+
+        if (!wasDragging || !commit) {
+            for (int i = 0; i < folderRows.getChildCount(); i++) {
+                View child = folderRows.getChildAt(i);
+                child.animate().cancel();
+                child.setTranslationY(0f);
+            }
+            mod.row.setTranslationZ(0f);
+            mod.row.setScaleX(1f);
+            mod.row.setScaleY(1f);
+            mod.updateAppearance();
+            return;
         }
-        mod.row.setTranslationZ(0);
-        mod.updateAppearance();
-        if (commit) moveMod(mod, to);
+
+        View row = mod.row;
+        int finalTop = to == from ? row.getTop()
+                : to < from ? folderRows.getChildAt(to).getTop()
+                : folderRows.getChildAt(to).getBottom() - row.getHeight();
+        float settleY = finalTop - row.getTop();
+
+        pendingSettle = () -> {
+            pendingSettle = null;
+            for (int i = 0; i < folderRows.getChildCount(); i++) {
+                View child = folderRows.getChildAt(i);
+                child.animate().cancel();
+                child.setTranslationY(0f);
+            }
+            row.setTranslationZ(0f);
+            row.setScaleX(1f);
+            row.setScaleY(1f);
+            mod.updateAppearance();
+            if (to != from) moveMod(mod, to);
+        };
+
+        row.animate()
+                .translationY(settleY)
+                .translationZ(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(DROP_SETTLE_MS)
+                .setInterpolator(DRAG_EASE)
+                .withEndAction(() -> {
+                    if (pendingSettle != null) pendingSettle.run();
+                })
+                .start();
     }
 }
