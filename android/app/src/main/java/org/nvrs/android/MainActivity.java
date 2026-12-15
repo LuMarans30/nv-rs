@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -32,6 +33,7 @@ public final class MainActivity extends Page {
     private static final ExecutorService LOG_READER = Executors.newSingleThreadExecutor();
     private Button play;
     private TextView playHint, profileError, logView, logPath;
+    private TextView statusGame, statusPlayer, statusDriver, statusMods;
     private LogScrollView logScroll;
     private boolean resumed, launching, checkPlayerDataOnResume, pendingAutoScroll = true;
     private boolean troubleshootingOpen;
@@ -44,6 +46,12 @@ public final class MainActivity extends Page {
     private String displayedLogText;
     private final Handler syncUpdates = new Handler(Looper.getMainLooper());
     private final Runnable updateSync = this::refreshLaunchState;
+    private final Runnable showSlowCheck = () -> {
+        LauncherWork.Operation<?> active = LauncherWork.active();
+        if (active == null || active.kind != LauncherWork.Kind.PLAYER_CHECK) return;
+        play.setEnabled(false);
+        play.setText("CHECKING…");
+    };
     private final Runnable logListener = () -> scheduleLogRefresh(false);
     private final Runnable logPoll = new Runnable() {
         @Override public void run() {
@@ -70,6 +78,7 @@ public final class MainActivity extends Page {
         // After `page`, which starts the log: before it, a cold start would only reach logcat.
         LaunchLog.line("Home created");
 
+        statusSection();
         troubleshootingSection();
 
         beginFooter();
@@ -89,6 +98,50 @@ public final class MainActivity extends Page {
         profileError.setTextColor(ERROR_INK);
         profileError.setPadding(0, dp(6), 0, 0);
         endFooter();
+    }
+
+    private void statusSection() {
+        section("System status");
+        statusGame = statusRow("GAME FILES");
+        hairline(this, body, 9, 9);
+        statusPlayer = statusRow("PLAYER DATA");
+        hairline(this, body, 9, 9);
+        statusDriver = statusRow("GPU DRIVER");
+        hairline(this, body, 9, 9);
+        statusMods = statusRow("MOD PROFILE");
+        endSection();
+    }
+
+    private TextView statusRow(String caption) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView key = new TextView(this);
+        key.setText(caption);
+        key.setTextSize(12f);
+        key.setTextColor(AMBER_DIM);
+        key.setTypeface(condensedTypeface(true));
+        key.setLetterSpacing(0.08f);
+        key.setPadding(0, 0, dp(12), 0);
+        row.addView(key, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView value = new TextView(this);
+        value.setText("—");
+        value.setTextSize(13.5f);
+        value.setTextColor(AMBER_BODY);
+        value.setTypeface(monoTypeface(true));
+        value.setSingleLine(true);
+        value.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        row.addView(value, new LinearLayout.LayoutParams(0, -2, 1f));
+        return value;
+    }
+
+    private static void setStatusRow(TextView view, String text, int color) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
+        if (view.getCurrentTextColor() != color) view.setTextColor(color);
     }
 
     private void troubleshootingSection() {
@@ -187,6 +240,7 @@ public final class MainActivity extends Page {
         LauncherWork.removeListener(updateSync);
         LaunchLog.removeListener(logListener);
         syncUpdates.removeCallbacks(updateSync);
+        syncUpdates.removeCallbacks(showSlowCheck);
         syncUpdates.removeCallbacks(logPoll);
         super.onPause();
     }
@@ -370,15 +424,40 @@ public final class MainActivity extends Page {
         }
     }
 
+    private void updateQuickStatusRows(PlayerData.Location location, int state) {
+        Uri selectedGame = GameFolder.selected(this);
+        boolean hasGame = GameFolder.canRead(this, selectedGame);
+        boolean hasPlayerData = location.tree != null;
+        setStatusRow(statusGame,
+                hasGame ? GameFolder.label(this) : (selectedGame != null ? "Access lost" : "Not set"),
+                hasGame ? AMBER_BRIGHT : (selectedGame != null ? ERROR_INK : AMBER_DIM));
+        setStatusRow(statusPlayer,
+                hasPlayerData ? location.label : "Not set",
+                hasPlayerData ? AMBER_BRIGHT : AMBER_DIM);
+        refreshDriverRow(state);
+        if (!hasPlayerData) {
+            setStatusRow(statusMods, "Not set", AMBER_DIM);
+        } else {
+            ModStore.Listing cached = ModStore.cachedList(location.tree);
+            if (cached != null) applyModStatus(cached);
+        }
+    }
+
     private void refreshLaunchState() {
         if (!resumed || isFinishing() || isDestroyed()) return;
         int state = ++launchState;
         syncUpdates.removeCallbacks(updateSync);
+        syncUpdates.removeCallbacks(showSlowCheck);
         if (launching) return;
+        if (!"PLAY".contentEquals(play.getText())) play.setText("PLAY");
+
+        PlayerData.Location location = PlayerData.location(this);
+        updateQuickStatusRows(location, state);
 
         LauncherWork.Operation<?> active = LauncherWork.active();
         if (active != null) {
-            showBusy(active.status);
+            if (active.kind == LauncherWork.Kind.PLAYER_CHECK) checkingFolders();
+            else showBusy(active.status);
             return;
         }
 
@@ -409,12 +488,11 @@ public final class MainActivity extends Page {
             showBusy("Removing old copied game files…");
             return;
         }
-        PlayerData.Location location = PlayerData.location(this);
         boolean hasPlayerData = location.tree != null;
         if (checkPlayerDataOnResume) {
             checkPlayerDataOnResume = false;
             if (hasPlayerData && PlayerData.ensureSelectedDirectories(this) != null) {
-                showBusy("Checking Player data folders…");
+                checkingFolders();
                 return;
             }
         }
@@ -428,11 +506,53 @@ public final class MainActivity extends Page {
             Profile.load(this, (values, error) -> {
                 if (resumed && state == launchState && LauncherWork.active() == null) showProfileError(error);
             });
+            ModStore.list(this).whenComplete((listing, err) -> syncUpdates.post(() -> {
+                if (!resumed || state != launchState || LauncherWork.active() != null) return;
+                if (err != null) setStatusRow(statusMods, "Check Mod Manager", AMBER_DIM);
+                else if (listing != null) applyModStatus(listing);
+            }));
         }
+    }
+
+    private void refreshDriverRow(int state) {
+        android.content.Context app = getApplicationContext();
+        WeakReference<MainActivity> ref = new WeakReference<>(this);
+        LOG_READER.execute(() -> {
+            String summary = LaunchLog.driverSummary(app);
+            syncUpdates.post(() -> {
+                MainActivity activity = ref.get();
+                if (activity == null || !activity.resumed || state != activity.launchState) return;
+                boolean fallback = summary.startsWith("Stock on next launch.");
+                String text = fallback ? "Stock (fallback)" : summary;
+                int color = fallback ? ERROR_INK : ("Stock".equals(summary) ? AMBER_BODY : AMBER_BRIGHT);
+                setStatusRow(activity.statusDriver, text, color);
+            });
+        });
+    }
+
+    private void applyModStatus(ModStore.Listing listing) {
+        int enabled = 0;
+        int total = 0;
+        if (!listing.rows.isEmpty()) {
+            for (String line : listing.rows.split("\n")) {
+                if (line.isEmpty()) continue;
+                total++;
+                if (line.startsWith("1\t")) enabled++;
+            }
+        }
+        if (total == 0) setStatusRow(statusMods, "Vanilla", AMBER_BODY);
+        else if (enabled == 0) setStatusRow(statusMods, "0 / " + total + " enabled", AMBER_DIM);
+        else setStatusRow(statusMods, enabled + " active", AMBER_BRIGHT);
     }
 
     private void showProfileError(String error) {
         showStatus(profileError, error == null ? "" : error);
+    }
+
+    private void checkingFolders() {
+        // play() rejects active work immediately. Delay only the visual change so quick
+        // resume checks neither dim PLAY nor grow the footer with a transient status line.
+        syncUpdates.postDelayed(showSlowCheck, 250L);
     }
 
     private void showBusy(String message) {
