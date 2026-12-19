@@ -506,7 +506,7 @@ impl Reader {
             name,
             description: element
                 .child(&["description"])
-                .map(|d| d.text().trim().to_owned())
+                .map(|d| d.description_text().trim().to_owned())
                 .unwrap_or_default(),
             image: element
                 .child(&["image"])

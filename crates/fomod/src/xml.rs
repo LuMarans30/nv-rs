@@ -71,15 +71,23 @@ impl Element {
     /// All the text inside this element, its descendants' too, in order, as written.
     pub fn text(&self) -> String {
         let mut out = String::new();
-        self.collect_text(&mut out);
+        self.collect_text(&mut out, false);
         out
     }
 
-    fn collect_text(&self, out: &mut String) {
+    /// Descriptions can contain literal line break elements as well as escaped markup.
+    pub fn description_text(&self) -> String {
+        let mut out = String::new();
+        self.collect_text(&mut out, true);
+        out
+    }
+
+    fn collect_text(&self, out: &mut String, breaks: bool) {
         for child in &self.children {
             match child {
                 Node::Text(t) => out.push_str(t),
-                Node::Element(e) => e.collect_text(out),
+                Node::Element(e) if breaks && e.is(&["br"]) => out.push('\n'),
+                Node::Element(e) => e.collect_text(out, breaks),
             }
         }
     }

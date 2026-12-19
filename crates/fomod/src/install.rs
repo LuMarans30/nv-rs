@@ -360,6 +360,59 @@ impl<'a> Session<'a> {
             .collect()
     }
 
+    /// Restore a prefix of visible steps in one forward pass. Masks are flattened in
+    /// view order. Stop at the first unanswered step, never applying its defaults.
+    pub fn replay_visible(
+        config: &'a Config,
+        facts: &Facts,
+        answers: &[(usize, Vec<bool>)],
+    ) -> Result<(Self, Option<usize>), Refused> {
+        let mut session = Self::new(config, facts)?;
+        let mut flags = Flags::new();
+        let mut answers = answers.iter();
+        let invalid =
+            || Refused("Installer choices changed. Please start the installer again.".into());
+        for (i, step) in config.steps.iter().enumerate() {
+            if step
+                .visible
+                .as_ref()
+                .is_some_and(|c| !holds(c, &flags, &session.known))
+            {
+                continue;
+            }
+            let Some((index, bits)) = answers.next() else {
+                return Ok((session, Some(i)));
+            };
+            if *index != i {
+                return Err(invalid());
+            }
+            let mut rest = bits.as_slice();
+            let mut selection = Vec::with_capacity(step.groups.len());
+            for group in &step.groups {
+                let types = session.types(&group.plugins, &flags);
+                let mask = rest.get(..types.len()).ok_or_else(invalid)?;
+                rest = &rest[types.len()..];
+                check(
+                    &group.name,
+                    &group.plugins,
+                    &types,
+                    effective_kind(group.kind, &types),
+                    mask,
+                )?;
+                selection.push(mask.to_vec());
+            }
+            if !rest.is_empty() {
+                return Err(invalid());
+            }
+            apply_flags(&step.groups, &selection, &mut flags);
+            session.chosen.insert(i, selection);
+        }
+        if answers.next().is_some() {
+            return Err(invalid());
+        }
+        Ok((session, None))
+    }
+
     /// The first visible step after `after` (from the start with `None`).
     pub fn next_step(&self, after: Option<usize>) -> Option<usize> {
         let walk = self.walk();
