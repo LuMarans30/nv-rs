@@ -31,6 +31,14 @@ Changes in **Settings → Graphics & display** save automatically. Sliders save 
 
 **Reset graphics** restores the graphics and frame-rate defaults, including native resolution. Confirming the reset saves immediately. It doesn't change your touch controls or GPU driver.
 
+### Experimental 3D
+
+Choose **Settings → Graphics & display → 3D mode (experimental)**. **Off** is the default. **Parallel view** puts the left eye on the left for parallel free-viewing or a phone viewer. **Cross view** swaps the eyes for crossed-eye viewing. **Red/cyan anaglyph** uses a red lens on the left and cyan on the right.
+
+**Depth strength** (0–150%, default 100%) controls how far the eye views separate. **Convergence distance** (50–1000 game units, default 220) sets the distance that appears at the screen plane. For free-viewing, try 50% depth first. The side-by-side modes preserve the picture's proportions and accept menu taps in either view. Touch controls remain in their normal full-screen positions; a controller hides them.
+
+This effect reuses the rendered image and world depth, not two cameras. Edges, the HUD, water and first-person weapons can show artifacts. Scenes without world depth stay flat. This is not a full VR mode: there is no lens correction, positional tracking or recentering. Stop if viewing becomes uncomfortable.
+
 ## Touch controls
 
 With no physical controller connected, the on-screen controls act as an Xbox controller. Connect a controller to hide them; disconnect it to bring them back.
@@ -45,7 +53,17 @@ Turn **Tap to click in menus** off to stop taps outside the controls from acting
 
 The **Controller opacity** slider adjusts the on-screen controls from 100% (original appearance) to 0% (invisible but still active). The layout editor stays visible even at 0%.
 
-The layout, opacity, stick tuning and menu-tap setting are saved in **`nv-rs-touch-layout.ini`** in your **Player data** folder. Copy that file to another device's Player data folder to transfer your controls. After reinstalling, select the same folder to use them again. On upgrade, opening Settings or starting Play imports your previous device settings once, unless the folder already has a touch INI.
+On devices with a gyroscope, enable **Settings → Touch controls → Gyro aiming** (off by default). Swipe for large turns, then rotate the device for fine adjustments. Choose a **Gyro mode**:
+
+- **Hold LT to aim** (default): hold the left trigger on the screen or on the active controller. Release it to reposition the phone without moving the camera.
+- **Always on:** gyro works throughout gameplay, even with both thumbs off the screen.
+- **Hold Look:** keep a finger on the Look area to use gyro. With a physical controller, hold the right half of the screen instead; this enables gyro without sending a swipe.
+
+Each gyro axis has its own sensitivity (25–500%) and inversion switch. The defaults are **200% horizontal** and **150% vertical**. At 200%, a 15° turn requests a 30° camera turn before the game's aiming adjustments. Upgrading from the original 100%/100% preset selects the new defaults; custom gains are kept. Gyro uses light smoothing and, if the device has a gravity sensor, compensates for how steeply you hold the screen.
+
+Connecting a controller keeps the selected gyro mode. The **phone's** gyro adds to the right stick; it does not read a controller's motion sensors. For continuous motion aiming, select **Always on**. Gyro is inactive in menus, the Pip-Boy, the console and while typing. Changes apply on the next Play.
+
+The layout, opacity, stick tuning, gyro and menu-tap settings are saved in **`nv-rs-touch-layout.ini`** in your **Player data** folder. Copy that file to another device's Player data folder to transfer your controls. After reinstalling, select the same folder to use them again. On upgrade, opening Settings or starting Play imports your previous device settings once, unless the folder already has a touch INI.
 
 - **Move:** touch and drag in the lower left or on the Move stick. The stick centres where your thumb lands.
 - **Look:** swipe across the right half, starting outside a button. Stop moving your thumb to stop turning.
