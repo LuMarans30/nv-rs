@@ -10,6 +10,7 @@ import android.graphics.Point;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
@@ -22,6 +23,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntConsumer;
+import java.util.function.IntUnaryOperator;
 
 import static org.nvrs.android.Profile.*;
 
@@ -37,10 +39,11 @@ public final class SettingsActivity extends Page {
     private static TouchSettings lastTouch;
     private TouchSettings touch;
     private boolean hasGyro;
-    // Same order as TouchSettings.Gyro.AIM, ALWAYS, LOOK.
-    private static final String[] GYRO_MODES = {"Hold LT to aim", "Always on", "Hold Look"};
-    private Switch menuTaps, gyro, gyroInvertX, gyroInvertY;
-    private Button editTouch, gyroMode;
+    // Same order as TouchSettings.Gyro.OFF, HOLD_LT, ALWAYS_ON, HOLD_LOOK.
+    private static final String[] GYRO_MODES = {"Off", "Hold LT to aim", "Always on", "Hold Look"};
+    private Switch menuTaps, gyroInvertX, gyroInvertY;
+    private Button editTouch;
+    private Picker gyroMode;
     private Slider opacity, gyroHorizontal, gyroVertical;
     private LinearLayout gyroControls;
     private TextView touchStatus;
@@ -51,7 +54,8 @@ public final class SettingsActivity extends Page {
     private String[] draft = new String[COUNT];
     private static final String[] STEREO_MODES = {
             "Off", "Parallel view (VR)", "Cross view (inverted)", "Red/cyan anaglyph"};
-    private Button resolution, stereoMode, reset;
+    private Button reset;
+    private Picker resolution, stereoMode;
     private LinearLayout stereoControls, aoControls, shadowControls;
     private final Runnable saveLimit = this::save;
     private GraphicsSlider filter, strength, stereoDepth, convergence;
@@ -145,8 +149,8 @@ public final class SettingsActivity extends Page {
 
     private void maintenanceSection() {
         // Changes Play's fingerprint cannot see. Rarely needed, so they live at the bottom.
-        section("Maintenance", null);
-        label("Play caches your file index. Re-scan only after replacing files yourself.");
+        section("Maintenance");
+        label("Play caches the file index. Re-scan only after changing files outside nv-rs.");
 
         LinearLayout rescanRow = buttonRow();
         rescanGame = rowButton(rescanRow, "Re-scan game files", this::rescanGameFiles);
@@ -208,30 +212,25 @@ public final class SettingsActivity extends Page {
                     current.deadZone, checked, current.opacity, current.gyro));
         });
         hairline(this, body, 6, 4);
-        opacity = touchSlider("Controller opacity", 0, 100, new StickPreview(), value -> {
+        opacity = touchSlider("Controller opacity", 100, new StickPreview(), IntUnaryOperator.identity(), value -> {
             if (touch == null || value == touch.opacity) return;
             saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
                     current.deadZone, current.menuTaps, value, current.gyro));
         });
         hairline(this, body, 6, 4);
         hasGyro = getPackageManager().hasSystemFeature(PackageManager.FEATURE_SENSOR_GYROSCOPE);
-        gyro = toggle("Gyro aiming");
-        gyro.setOnCheckedChangeListener((v, checked) -> {
-            if (touch == null || checked == touch.gyro.enabled) return;
-            saveGyro(g -> g.withEnabled(checked));
-        });
+        gyroMode = picker("Gyro mode", GYRO_MODES[0], () -> showChoices(this, "Gyro mode", GYRO_MODES, (dialog, mode) -> {
+            if (touch == null || mode == touch.gyro.choice()) return;
+            saveGyro(g -> g.withChoice(mode));
+        }));
         LinearLayout savedTouchBody = body;
         gyroControls = indentGroup();
         body = gyroControls;
-        gyroMode = button("Gyro mode", () -> showChoices(this, "Gyro activation", GYRO_MODES, (dialog, mode) -> {
-            if (touch == null || mode == touch.gyro.mode) return;
-            saveGyro(g -> g.withMode(mode));
-        }));
-        gyroHorizontal = touchSlider("Gyro horizontal sensitivity", 25, TouchSettings.Gyro.MAX_GAIN, null, value -> {
+        gyroHorizontal = gyroSlider("Gyro horizontal sensitivity", value -> {
             if (touch == null || value == touch.gyro.horizontal) return;
             saveGyro(g -> g.withGains(value, g.vertical));
         });
-        gyroVertical = touchSlider("Gyro vertical sensitivity", 25, TouchSettings.Gyro.MAX_GAIN, null, value -> {
+        gyroVertical = gyroSlider("Gyro vertical sensitivity", value -> {
             if (touch == null || value == touch.gyro.vertical) return;
             saveGyro(g -> g.withGains(g.horizontal, value));
         });
@@ -254,11 +253,72 @@ public final class SettingsActivity extends Page {
         touchStatus.setPadding(0, dp(6), 0, 0);
     }
 
-    private Slider touchSlider(String title, int min, int max, View preview, IntConsumer save) {
-        Slider slider = new Slider(title, min, max, preview);
-        slider.bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+    private Picker picker(String key, String value, Runnable click) {
+        Picker control = new Picker(key, value, click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        body.addView(control, lp);
+        return control;
+    }
+
+    /** A selector: left-aligned key, right-aligned value and caret, distinct from action buttons. */
+    private final class Picker extends LinearLayout {
+        private final TextView keyView, valueView;
+
+        Picker(String key, String value, Runnable click) {
+            super(SettingsActivity.this);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setMinimumHeight(dp(48));
+            setPadding(dp(14), dp(10), dp(14), dp(10));
+            setBackground(buttonBackground(SettingsActivity.this, false));
+            setClickable(true);
+            setFocusable(true);
+            setOnClickListener(v -> click.run());
+
+            keyView = new TextView(SettingsActivity.this);
+            keyView.setText(key);
+            keyView.setTextSize(14.5f);
+            keyView.setTypeface(condensedTypeface(true));
+            keyView.setLetterSpacing(0.06f);
+            keyView.setTextColor(AMBER_DIM);
+            addView(keyView, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            valueView = new TextView(SettingsActivity.this);
+            valueView.setTextSize(13.5f);
+            valueView.setTypeface(monoTypeface(true));
+            valueView.setGravity(Gravity.END);
+            valueView.setTextColor(AMBER_BRIGHT);
+            addView(valueView, new LinearLayout.LayoutParams(-2, -2));
+            setValue(value);
+        }
+
+        void setValue(String value) {
+            valueView.setText(value + "  ▾");
+            setContentDescription(keyView.getText() + ": " + value);
+        }
+
+        @Override public void setEnabled(boolean enabled) {
+            super.setEnabled(enabled);
+            keyView.setEnabled(enabled);
+            valueView.setEnabled(enabled);
+            int keyColor = enabled ? AMBER_DIM : AMBER_DISABLED;
+            int valueColor = enabled ? AMBER_BRIGHT : AMBER_DISABLED;
+            if (keyView.getCurrentTextColor() != keyColor) keyView.setTextColor(keyColor);
+            if (valueView.getCurrentTextColor() != valueColor) valueView.setTextColor(valueColor);
+        }
+    }
+
+    private Slider gyroSlider(String title, IntConsumer save) {
+        return touchSlider(title, TouchSettings.Gyro.SLIDER_MAX, null, TouchSettings.Gyro::gainAt, save);
+    }
+
+    private Slider touchSlider(String title, int max, View preview, IntUnaryOperator valueAt, IntConsumer save) {
+        Slider slider = new Slider(title, 0, max, preview);
+        SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
             private boolean dragging;
             @Override public void onProgressChanged(SeekBar view, int value, boolean fromUser) {
+                value = valueAt.applyAsInt(value);
                 if (preview != null) preview.setAlpha(value / 100f);
                 slider.describe(value == 0 ? "0% · Hidden" : value + "%");
                 if (fromUser && !dragging) save.accept(value); // Keyboard or accessibility.
@@ -266,25 +326,25 @@ public final class SettingsActivity extends Page {
             @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar view) {
                 dragging = false;
-                save.accept(view.getProgress());
+                save.accept(valueAt.applyAsInt(view.getProgress()));
             }
-        });
+        };
+        slider.bar.setOnSeekBarChangeListener(listener);
+        listener.onProgressChanged(slider.bar, slider.bar.getProgress(), false);
         return slider;
     }
 
     private void showTouch(TouchSettings settings) {
         menuTaps.setChecked(settings.menuTaps);
-        gyro.setChecked(settings.gyro.enabled);
-        gyroMode.setText("Gyro mode: " + GYRO_MODES[settings.gyro.mode]);
+        gyroMode.setValue(GYRO_MODES[settings.gyro.choice()]);
         gyroInvertX.setChecked(settings.gyro.invertX);
         gyroInvertY.setChecked(settings.gyro.invertY);
         menuTaps.jumpDrawablesToCurrentState();
-        gyro.jumpDrawablesToCurrentState();
         gyroInvertX.jumpDrawablesToCurrentState();
         gyroInvertY.jumpDrawablesToCurrentState();
         opacity.bar.setProgress(settings.opacity);
-        gyroHorizontal.bar.setProgress(settings.gyro.horizontal);
-        gyroVertical.bar.setProgress(settings.gyro.vertical);
+        gyroHorizontal.bar.setProgress(TouchSettings.Gyro.positionFor(settings.gyro.horizontal));
+        gyroVertical.bar.setProgress(TouchSettings.Gyro.positionFor(settings.gyro.vertical));
     }
 
     private void touchMessage(String message) {
@@ -360,7 +420,7 @@ public final class SettingsActivity extends Page {
         caption.setText("Gameplay frame limit");
         caption.setTextColor(AMBER_BRIGHT);
         caption.setTypeface(condensedTypeface(false));
-        caption.setTextSize(15);
+        caption.setTextSize(CONTROL_SP);
         captions.addView(caption);
 
         TextView hint = new TextView(this);
@@ -377,7 +437,7 @@ public final class SettingsActivity extends Page {
         limit.setImeOptions(EditorInfo.IME_ACTION_DONE);
         limit.setGravity(Gravity.CENTER);
         limit.setMinHeight(dp(44));
-        limit.setTextSize(15);
+        limit.setTextSize(INPUT_SP);
         styleInput(this, limit);
         limit.setPadding(dp(6), dp(8), dp(6), dp(8));
         limit.setId(View.generateViewId());
@@ -404,7 +464,7 @@ public final class SettingsActivity extends Page {
 
     private void displaySection(Bundle state) {
         section("Graphics & display");
-        resolution = button("Resolution", this::chooseResolution);
+        resolution = picker("Resolution", "Game default", this::chooseResolution);
         LinearLayout.LayoutParams resLp = (LinearLayout.LayoutParams) resolution.getLayoutParams();
         resLp.topMargin = dp(2);
         resolution.setLayoutParams(resLp);
@@ -415,21 +475,7 @@ public final class SettingsActivity extends Page {
         prefsHint.setPadding(0, dp(4), 0, 0);
 
         hairline(this, body, 6, 4);
-        stereoMode = button("3D mode (experimental)", () -> showChoices(this, "3D mode (experimental)", STEREO_MODES,
-                (dialog, mode) -> {
-                    if (!stereoMode.isEnabled() || mode == value(STEREO)) return;
-                    draft[STEREO] = Integer.toString(mode);
-                    show(loaded);
-                    save();
-                }));
         LinearLayout savedBody = body;
-        stereoControls = indentGroup();
-        body = stereoControls;
-        stereoDepth = new GraphicsSlider(DEPTH, "Depth strength", 0, 150);
-        convergence = new GraphicsSlider(CONVERGENCE, "Convergence distance", 50, 1000);
-        body = savedBody;
-
-        hairline(this, body, 6, 4);
         flag(AO, "Ambient occlusion");
         aoControls = indentGroup();
         body = aoControls;
@@ -442,6 +488,20 @@ public final class SettingsActivity extends Page {
         body = shadowControls;
         flag(SKY, "Follow sun and moon position");
         flag(CHARACTERS, "Characters cast sun shadows");
+        body = savedBody;
+
+        hairline(this, body, 6, 4);
+        stereoMode = picker("3D mode (experimental)", STEREO_MODES[0], () -> showChoices(this, "3D mode (experimental)", STEREO_MODES,
+                (dialog, mode) -> {
+                    if (!stereoMode.isEnabled() || mode == value(STEREO)) return;
+                    draft[STEREO] = Integer.toString(mode);
+                    show(loaded);
+                    save();
+                }));
+        stereoControls = indentGroup();
+        body = stereoControls;
+        stereoDepth = new GraphicsSlider(DEPTH, "Depth strength", 0, 150);
+        convergence = new GraphicsSlider(CONVERGENCE, "Convergence distance", 50, 1000);
         body = savedBody;
 
         hairline(this, body, 6, 4);
@@ -508,10 +568,14 @@ public final class SettingsActivity extends Page {
         final SeekBar bar = new SeekBar(SettingsActivity.this);
 
         Slider(String title, int min, int max) {
-            this(title, min, max, null);
+            this(title, min, max, null, false);
         }
 
         Slider(String title, int min, int max, View preview) {
+            this(title, min, max, preview, false);
+        }
+
+        Slider(String title, int min, int max, View preview, boolean ticks) {
             LinearLayout header = new LinearLayout(SettingsActivity.this);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
@@ -523,7 +587,7 @@ public final class SettingsActivity extends Page {
             caption.setText(title);
             caption.setTextColor(controlInk());
             caption.setTypeface(condensedTypeface(false));
-            caption.setTextSize(14.5f);
+            caption.setTextSize(CONTROL_SP);
             header.addView(caption, new LinearLayout.LayoutParams(0, -2, 1f));
 
             readout = new TextView(SettingsActivity.this);
@@ -534,7 +598,7 @@ public final class SettingsActivity extends Page {
             header.addView(readout, new LinearLayout.LayoutParams(-2, -2));
 
             bar.setContentDescription(title);
-            styleSeekBar(SettingsActivity.this, bar);
+            styleSeekBar(SettingsActivity.this, bar, ticks);
             bar.setMin(min);
             bar.setMax(max);
             bar.setKeyProgressIncrement(1);
@@ -571,7 +635,7 @@ public final class SettingsActivity extends Page {
         }
 
         GraphicsSlider(int key, String title, int min, int max) {
-            super(title, min, max);
+            super(title, min, max, null, key == FILTER);
             this.key = key;
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 private boolean dragging;
@@ -618,8 +682,8 @@ public final class SettingsActivity extends Page {
         Profile.Values current = loaded;
         if (current == null || !reset.isEnabled()) return;
         showDialog(this, dialogBuilder(this, "Reset graphics?")
-                .setMessage("Turn off 3D and restore native resolution, default filtering, lighting and frame limits. "
-                        + "Touch controls and GPU driver stay unchanged.")
+                .setMessage("Restore default resolution, filtering, lighting, 3D and frame limit settings. "
+                        + "Touch controls and GPU driver are unchanged.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset", (dialog, which) -> {
                     if (!reset.isEnabled() || !Objects.equals(displayTree, current.tree)) return;
                     Point size = nativeResolution();
@@ -672,21 +736,48 @@ public final class SettingsActivity extends Page {
     }
 
     private void customResolution(Point nativeSize) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(20), dp(14), dp(20), dp(4));
+
         LinearLayout row = new LinearLayout(this);
-        row.setPadding(dp(20), dp(8), dp(20), dp(8));
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setGravity(Gravity.BOTTOM);
+        wrap.addView(row);
+
         EditText width = dimensionInput("Width", value(WIDTH) > 0 ? value(WIDTH) : nativeSize.x);
         EditText height = dimensionInput("Height", value(HEIGHT) > 0 ? value(HEIGHT) : nativeSize.y);
-        row.addView(width, new LinearLayout.LayoutParams(0, -2, 1));
+        width.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+        height.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        width.setNextFocusDownId(height.getId());
+        row.addView(labeledDimension("WIDTH", width), new LinearLayout.LayoutParams(0, -2, 1));
         TextView separator = new TextView(this);
-        separator.setText("  ×  ");
+        separator.setText("×");
+        separator.setTextSize(INPUT_SP);
         separator.setTextColor(AMBER);
+        separator.setGravity(Gravity.CENTER);
+        separator.setMinHeight(dp(44));
+        separator.setPadding(dp(10), 0, dp(10), 0);
         row.addView(separator);
-        row.addView(height, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(labeledDimension("HEIGHT", height), new LinearLayout.LayoutParams(0, -2, 1));
+
+        TextView hint = new TextView(this);
+        hint.setText("1–16384 px");
+        hint.setTextSize(11.5f);
+        hint.setTextColor(AMBER_DIM);
+        hint.setTypeface(monoTypeface(false));
+        hint.setPadding(0, dp(8), 0, 0);
+        wrap.addView(hint);
+
         AlertDialog dialog = showDialog(this, dialogBuilder(this, "Custom resolution")
-                .setView(row).setNegativeButton("Cancel", null).setPositiveButton("Set", null));
+                .setView(wrap).setNegativeButton("Cancel", null).setPositiveButton("Set", null));
         Button set = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        Runnable validate = () -> set.setEnabled(dimension(width) > 0 && dimension(height) > 0);
+        Runnable validate = () -> {
+            boolean validWidth = dimension(width) > 0, validHeight = dimension(height) > 0;
+            set.setEnabled(validWidth && validHeight);
+            if (validWidth) width.setTextColor(controlInk()); else width.setTextColor(ERROR_INK);
+            if (validHeight) height.setTextColor(controlInk()); else height.setTextColor(ERROR_INK);
+            hint.setTextColor(validWidth && validHeight ? AMBER_DIM : ERROR_INK);
+        };
         onTextChanged(width, validate);
         onTextChanged(height, validate);
         validate.run();
@@ -694,23 +785,48 @@ public final class SettingsActivity extends Page {
             setResolution(dimension(width), dimension(height));
             dialog.dismiss();
         });
+        height.setOnEditorActionListener((v, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE || !set.isEnabled()) return false;
+            set.performClick();
+            return true;
+        });
+    }
+
+    private View labeledDimension(String caption, EditText input) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        TextView label = new TextView(this);
+        label.setText(caption);
+        label.setTextSize(11f);
+        label.setTextColor(AMBER_DIM);
+        label.setTypeface(condensedTypeface(true));
+        label.setLetterSpacing(0.06f);
+        label.setLabelFor(input.getId());
+        column.addView(label);
+        column.addView(input);
+        return column;
     }
 
     private EditText dimensionInput(String name, long initial) {
         EditText input = new EditText(this);
+        input.setId(View.generateViewId());
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(5) });
         input.setHint(name);
         input.setContentDescription(name);
         input.setText(Long.toString(initial));
         input.setSelectAllOnFocus(true);
+        input.setGravity(Gravity.CENTER);
+        input.setMinHeight(dp(44));
+        input.setTextSize(INPUT_SP);
         styleInput(this, input);
         return input;
     }
 
     private static int dimension(EditText input) {
         try {
-            int pixels = Integer.parseInt(input.getText().toString());
+            int pixels = Integer.parseInt(input.getText().toString().trim());
             return pixels >= 1 && pixels <= 16384 ? pixels : 0;
         } catch (NumberFormatException ignored) {
             return 0;
@@ -929,10 +1045,9 @@ public final class SettingsActivity extends Page {
         menuTaps.setEnabled(canEditTouch);
         editTouch.setEnabled(canEditTouch);
         opacity.setEnabled(canEditTouch);
-        gyro.setEnabled(canEditTouch && hasGyro);
-        gyroControls.setVisibility(hasGyro && touch != null && gyro.isChecked() ? View.VISIBLE : View.GONE);
+        gyroMode.setEnabled(canEditTouch && hasGyro);
+        gyroControls.setVisibility(hasGyro && touch != null && touch.gyro.enabled ? View.VISIBLE : View.GONE);
         boolean canTuneGyro = canEditTouch && hasGyro && touch.gyro.enabled;
-        gyroMode.setEnabled(canTuneGyro);
         gyroHorizontal.setEnabled(canTuneGyro);
         gyroVertical.setEnabled(canTuneGyro);
         gyroInvertX.setEnabled(canTuneGyro);
@@ -1035,6 +1150,7 @@ public final class SettingsActivity extends Page {
             EditText flags = new EditText(this);
             flags.setSingleLine(true);
             flags.setHint("e.g. nolrz");
+            flags.setTextSize(INPUT_SP);
             styleInput(this, flags);
             flags.setText(drivers.debug(driver));
             TextView dialogError = new TextView(this);
@@ -1139,10 +1255,10 @@ public final class SettingsActivity extends Page {
         }
         String text = draft[LIMIT] == null ? Long.toString(values.fields[LIMIT]) : draft[LIMIT];
         if (!text.contentEquals(limit.getText())) limit.setText(text);
-        resolution.setText("Resolution: " + (value(WIDTH) <= 0 || value(HEIGHT) <= 0 ? "Game default"
-                : value(WIDTH) + " × " + value(HEIGHT)));
+        resolution.setValue(value(WIDTH) <= 0 || value(HEIGHT) <= 0 ? "Game default"
+                : value(WIDTH) + " × " + value(HEIGHT));
         filter.showValue(value(FILTER));
-        stereoMode.setText("3D mode (experimental): " + STEREO_MODES[(int) value(STEREO)]);
+        stereoMode.setValue(STEREO_MODES[(int) value(STEREO)]);
         stereoDepth.showValue(value(DEPTH));
         convergence.showValue(value(CONVERGENCE));
         strength.showValue(value(STRENGTH));

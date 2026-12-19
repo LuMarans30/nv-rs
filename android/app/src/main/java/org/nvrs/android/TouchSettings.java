@@ -16,6 +16,24 @@ final class TouchSettings {
     static final class Gyro {
         static final int AIM = 0, ALWAYS = 1, LOOK = 2;
         static final int DEFAULT_X = 200, DEFAULT_Y = 150, MAX_GAIN = 500;
+
+        // Equal-width quarters, with enough steps to preserve every saved percentage.
+        private static final int[] GAINS = {25, 50, 100, 225, MAX_GAIN};
+        private static final int QUARTER = MAX_GAIN - 225;
+        static final int SLIDER_MAX = 4 * QUARTER;
+
+        static int gainAt(int position) {
+            int i = Math.min(position / QUARTER, 3);
+            float fraction = (position - i * QUARTER) / (float) QUARTER;
+            return GAINS[i] + Math.round(fraction * (GAINS[i + 1] - GAINS[i]));
+        }
+
+        static int positionFor(int gain) {
+            int i = 0;
+            while (gain > GAINS[i + 1]) i++;
+            float fraction = (gain - GAINS[i]) / (float) (GAINS[i + 1] - GAINS[i]);
+            return i * QUARTER + Math.round(fraction * QUARTER);
+        }
         static final Gyro DEFAULT = new Gyro(false, DEFAULT_X, DEFAULT_Y, AIM, false, false);
 
         final boolean enabled, invertX, invertY;
@@ -30,8 +48,14 @@ final class TouchSettings {
             this.invertY = invertY;
         }
 
+        static final int OFF = 0, HOLD_LT = 1, ALWAYS_ON = 2, HOLD_LOOK = 3;
+
+        int choice() { return enabled ? mode + 1 : OFF; }
+        Gyro withChoice(int value) {
+            if (value == OFF) return withEnabled(false);
+            return new Gyro(true, horizontal, vertical, value - 1, invertX, invertY);
+        }
         Gyro withEnabled(boolean on) { return new Gyro(on, horizontal, vertical, mode, invertX, invertY); }
-        Gyro withMode(int value) { return new Gyro(enabled, horizontal, vertical, value, invertX, invertY); }
         Gyro withGains(int x, int y) { return new Gyro(enabled, x, y, mode, invertX, invertY); }
         Gyro withInversion(boolean x, boolean y) { return new Gyro(enabled, horizontal, vertical, mode, x, y); }
 

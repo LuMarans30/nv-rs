@@ -9,7 +9,16 @@ public final class TouchSettingsTest {
         TouchSettings defaults = TouchSettings.decode(new byte[0]);
         check(defaults.menuTaps && defaults.horizontal == 100 && defaults.vertical == 100 && defaults.deadZone == 24);
         check(defaults.opacity == 100);
+        int[] anchors = {25, 50, 100, 225, 500};
+        for (int i = 0; i < anchors.length; i++) {
+            check(TouchSettings.Gyro.gainAt(i * TouchSettings.Gyro.SLIDER_MAX / 4) == anchors[i]);
+        }
+        for (int gain = 25; gain <= 500; gain++) {
+            check(TouchSettings.Gyro.gainAt(TouchSettings.Gyro.positionFor(gain)) == gain);
+        }
         check(defaults.gyro.tuning().equals("0,200,150,0,0,0"));
+        check(defaults.gyro.choice() == TouchSettings.Gyro.OFF);
+        check(defaults.gyro.withChoice(TouchSettings.Gyro.HOLD_LOOK).tuning().equals("1,200,150,2,0,0"));
         check(gyro("Gyro=2\nGyroX=0\nGyroY=NaN\nGyroMode=3\nGyroInvertX=2").equals("0,200,150,0,0,0"));
         check(gyro("Gyro=1\nGyroX=501\nGyroY=75\nGyroInvertY=1").equals("1,200,75,0,0,1"));
         check(gyro("Gyro=1\nGyroX=100\nGyroY=100").equals("1,200,150,0,0,0"));
@@ -20,8 +29,9 @@ public final class TouchSettingsTest {
         check(defaults.layout.equals(";;;;;;;;;;;;;;"));
 
         String legacy = "0.1,0.8,1.0;;0.75,0.5,1.8;;;;0.3,0.4,0.6;;;;;;;;0.61,0.1,1";
-        TouchSettings.Gyro custom = defaults.gyro.withEnabled(true).withMode(TouchSettings.Gyro.LOOK)
+        TouchSettings.Gyro custom = defaults.gyro.withChoice(TouchSettings.Gyro.HOLD_LOOK)
                 .withGains(500, 25).withInversion(true, false);
+        check(custom.choice() == TouchSettings.Gyro.HOLD_LOOK);
         TouchSettings original = new TouchSettings(legacy, 25, 250, 0, false, 40, custom);
         byte[] file = original.encode();
         String ini = new String(file, StandardCharsets.UTF_8);
@@ -31,8 +41,10 @@ public final class TouchSettingsTest {
         check(ini.contains("GyroMode=2\nGyroInvertX=1\nGyroInvertY=0\n"));
         TouchSettings restored = TouchSettings.decode(file);
         check(restored.gyro.tuning().equals("1,500,25,2,1,0"));
-        TouchSettings off = restored.withGyro(restored.gyro.withEnabled(false));
+        TouchSettings off = restored.withGyro(restored.gyro.withChoice(TouchSettings.Gyro.OFF));
         check(off.gyro.tuning().equals("0,500,25,2,1,0") && off.layout.equals(legacy));
+        check(off.gyro.choice() == TouchSettings.Gyro.OFF);
+        check(off.gyro.withChoice(TouchSettings.Gyro.ALWAYS_ON).tuning().equals("1,500,25,1,1,0"));
         check(restored.layout.equals(legacy) && restored.opacity == 40);
         check(!restored.menuTaps && restored.horizontal == 25 && restored.vertical == 250 && restored.deadZone == 0);
         check(Arrays.equals(file, restored.encode()));

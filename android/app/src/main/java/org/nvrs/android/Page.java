@@ -69,6 +69,10 @@ abstract class Page extends Activity {
     static final int BORDER_BRIGHT = Color.rgb(196, 138, 46);
     static final int BORDER_DISABLED = Color.rgb(74, 55, 22);
     static final int HAIRLINE = Color.argb(95, 112, 78, 26);
+    static final float LABEL_SP = 13.5f;
+    static final float CONTROL_SP = 14.5f;
+    static final float INPUT_SP = 15f;
+
     static final int AMBER = Color.rgb(255, 182, 66);
     static final int AMBER_BRIGHT = Color.rgb(255, 214, 122);
     static final int AMBER_BODY = Color.rgb(218, 162, 64);
@@ -425,7 +429,7 @@ abstract class Page extends Activity {
     }
 
     /** Square CRT frame: subtle phosphor gradient well inside a hairline border. */
-    static void styleButton(Activity activity, Button btn, boolean primary) {
+    static StateListDrawable buttonBackground(Activity activity, boolean primary) {
         float density = activity.getResources().getDisplayMetrics().density;
         int strokeWidth = primary ? Math.max(1, Math.round(1.4f * density)) : dp(activity, 1);
         GradientDrawable rest = buttonPlate(activity,
@@ -450,7 +454,11 @@ abstract class Page extends Activity {
         bg.addState(new int[] { android.R.attr.state_pressed }, pressed);
         bg.addState(new int[] { android.R.attr.state_focused }, focused);
         bg.addState(new int[0], rest);
-        btn.setBackground(bg);
+        return bg;
+    }
+
+    static void styleButton(Activity activity, Button btn, boolean primary) {
+        btn.setBackground(buttonBackground(activity, primary));
         btn.setTextColor(new ColorStateList(
                 new int[][] {
                         new int[] { -android.R.attr.state_enabled },
@@ -529,7 +537,7 @@ abstract class Page extends Activity {
         float density = activity.getResources().getDisplayMetrics().density;
         toggle.setTextColor(controlInk());
         toggle.setTypeface(condensedTypeface(false));
-        toggle.setTextSize(14.5f);
+        toggle.setTextSize(CONTROL_SP);
         toggle.setShowText(false);
         toggle.setSplitTrack(false);
 
@@ -543,13 +551,17 @@ abstract class Page extends Activity {
     }
 
     static void styleSeekBar(Activity activity, SeekBar bar) {
+        styleSeekBar(activity, bar, false);
+    }
+
+    static void styleSeekBar(Activity activity, SeekBar bar, boolean ticks) {
         float density = activity.getResources().getDisplayMetrics().density;
         bar.setProgressTintList(null);
         bar.setThumbTintList(null);
         bar.setProgressBackgroundTintList(null);
         bar.setSplitTrack(false);
         bar.setPadding(dp(activity, 8), 0, dp(activity, 8), 0);
-        bar.setProgressDrawable(new SeekBarTrackDrawable(density));
+        bar.setProgressDrawable(new SeekBarTrackDrawable(density, ticks));
         bar.setThumb(new SeekBarThumbDrawable(density));
         bar.setThumbOffset(dp(activity, 5));
     }
@@ -756,7 +768,7 @@ abstract class Page extends Activity {
         TextView value = new TextView(this);
         value.setText(text);
         value.setTextColor(AMBER_BODY);
-        value.setTextSize(13.5f);
+        value.setTextSize(LABEL_SP);
         value.setLineSpacing(0f, 1.24f);
         body.addView(value);
         return value;
@@ -2177,10 +2189,12 @@ abstract class Page extends Activity {
         private final Paint tickPaint = new Paint();
         private final RectF channel = new RectF();
         private final RectF progress = new RectF();
+        private final boolean ticks;
         private boolean enabled = true;
 
-        SeekBarTrackDrawable(float density) {
+        SeekBarTrackDrawable(float density, boolean ticks) {
             this.density = density;
+            this.ticks = ticks;
             wellPaint.setColor(INPUT_BG);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(Math.max(1f, density));
@@ -2233,8 +2247,8 @@ abstract class Page extends Activity {
                 canvas.drawRoundRect(progress, r * 0.5f, r * 0.5f, fillPaint);
             }
 
-            // Graduation ticks at 25%, 50%, 75%
-            for (int i = 1; i <= 3; i++) {
+            // Graduation ticks at 25%, 50%, 75% only for stepped sliders, where they line up.
+            if (ticks) for (int i = 1; i <= 3; i++) {
                 float tx = channel.left + channel.width() * (i * 0.25f);
                 tickPaint.setColor(tx < fillX ? Color.argb(170, 20, 14, 4) : HAIRLINE);
                 canvas.drawLine(tx, channel.top + density, tx, channel.bottom - density, tickPaint);

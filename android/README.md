@@ -53,13 +53,14 @@ Turn **Tap to click in menus** off to stop taps outside the controls from acting
 
 The **Controller opacity** slider adjusts the on-screen controls from 100% (original appearance) to 0% (invisible but still active). The layout editor stays visible even at 0%.
 
-On devices with a gyroscope, enable **Settings → Touch controls → Gyro aiming** (off by default). Swipe for large turns, then rotate the device for fine adjustments. Choose a **Gyro mode**:
+On devices with a gyroscope, choose **Settings → Touch controls → Gyro mode** (**Off** by default). Swipe for large turns, then rotate the device for fine adjustments.
 
-- **Hold LT to aim** (default): hold the left trigger on the screen or on the active controller. Release it to reposition the phone without moving the camera.
+- **Off** (default): gyro aiming is disabled.
+- **Hold LT to aim**: hold the left trigger on the screen or on the active controller. Release it to reposition the phone without moving the camera.
 - **Always on:** gyro works throughout gameplay, even with both thumbs off the screen.
 - **Hold Look:** keep a finger on the Look area to use gyro. With a physical controller, hold the right half of the screen instead; this enables gyro without sending a swipe.
 
-Each gyro axis has its own sensitivity (25–500%) and inversion switch. The defaults are **200% horizontal** and **150% vertical**. At 200%, a 15° turn requests a 30° camera turn before the game's aiming adjustments. Upgrading from the original 100%/100% preset selects the new defaults; custom gains are kept. Gyro uses light smoothing and, if the device has a gravity sensor, compensates for how steeply you hold the screen.
+When gyro mode is not **Off**, each gyro axis has its own sensitivity (25–500%) and inversion switch. The sliders use a nonlinear scale with **100% at the midpoint** and 50% and 225% at the quarter marks. The defaults are **200% horizontal** and **150% vertical**. At 200%, a 15° turn requests a 30° camera turn before the game's aiming adjustments. Upgrading from the original 100%/100% preset selects the new defaults; custom gains are kept. Gyro uses light smoothing and, if the device has a gravity sensor, compensates for how steeply you hold the screen.
 
 Connecting a controller keeps the selected gyro mode. The **phone's** gyro adds to the right stick; it does not read a controller's motion sensors. For continuous motion aiming, select **Always on**. Gyro is inactive in menus, the Pip-Boy, the console and while typing. Changes apply on the next Play.
 
