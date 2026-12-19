@@ -111,6 +111,12 @@ final class GameImport {
 
     static String modKey(String name) { return name.toLowerCase(Locale.ROOT); }
 
+    /** Native safe_name also permits leading dots; those hide a folder from mod sync. */
+    static String installFolder(String name) throws IOException {
+        String visible = name.replaceFirst("^[. ]+", "").trim();
+        return visible.isEmpty() ? "Mod" : checkedModName(visible);
+    }
+
     // Reconcile edits in Files: ignore stale and duplicate entries and append new folders
     // alphabetically. Publish the exact spelling from SAF for the native reader.
     static List<String> orderModNames(List<String> names, List<String> saved) {
@@ -122,6 +128,12 @@ final class GameImport {
             if (actual != null) order.add(actual);
         }
         order.addAll(remaining.values());
+        return order;
+    }
+
+    static List<String> orderAfterInstall(List<String> existing, List<String> saved, String added) {
+        List<String> order = orderModNames(existing, saved);
+        if (order.stream().noneMatch(name -> modKey(name).equals(modKey(added)))) order.add(added);
         return order;
     }
 

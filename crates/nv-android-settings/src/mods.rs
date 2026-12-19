@@ -1,15 +1,25 @@
-//! Local, plain Data archives and the plugin list of the enabled mods. Callers hold
-//! ProfileSession for mutations and launch preparation.
+//! Local mod archives and the enabled plugin list. Callers hold ProfileSession for
+//! publication and launch preparation, never while the player answers installer questions.
 use fomod::layout::{layout, Layout, Listing};
 use mod_install::{installs, overlay};
 use std::{fs, io, path::Path};
 
-// Shared with Android's GameImport.java. A disabled folder is never passed to the overlay.
-const DISABLED: &str = ".nv-rs-disabled";
+mod wizard;
 
-/// Extract into a fresh private staging directory. Java owns cleanup and SAF publication.
-fn extract(staging: &Path, archive: &Path, filename: &str, room: u64) -> io::Result<String> {
-    let listing: Vec<_> = mod_archive::list(archive)
+fn installable(dest: &str) -> bool {
+    // Match PlayerDataTree.copyModDirectory at every depth, including .nv-rs-disabled.
+    let mut parts = dest.split(['/', '\\']);
+    let first = parts.next().unwrap_or_default();
+    !first.starts_with('.')
+        && !parts.any(|p| p.starts_with('.'))
+        && !overlay::left_out(first, first != dest)
+}
+
+/// A plain archive returns a safe folder name. An empty answer hands the private stage to
+/// the FOMOD wizard instead; no Data files have been extracted yet.
+fn install(stage: &Path, filename: &str, room: u64) -> io::Result<String> {
+    let archive = stage.join(".mod-import.tmp");
+    let listing: Vec<_> = mod_archive::list(&archive)
         .map_err(|e| io::Error::other(e.player_text()))?
         .into_iter()
         .map(|entry| entry.path)
@@ -17,44 +27,48 @@ fn extract(staging: &Path, archive: &Path, filename: &str, room: u64) -> io::Res
     let data = match layout(&listing).map_err(|e| io::Error::other(e.0))? {
         Layout::Plain { data, .. } => data,
         Layout::Unknown => {
-            return Err(io::Error::other(
-                "No recognizable game Data files in this archive.",
-            ))
+            return Err(io::Error::other("No recognizable game Data files in this archive."));
         }
-        _ => {
-            return Err(io::Error::other(
-                "This archive needs an installer. Choose a plain Data archive instead.",
-            ))
+        Layout::Installer { config, info, .. } => {
+            wizard::prepare(stage, filename, &config, info.as_deref(), room)?;
+            return Ok(String::new());
         }
+        Layout::Script { .. } => return Err(io::Error::other(
+            "This mod uses script.cs. Android supports XML FOMOD installers, not downloaded scripts.",
+        )),
     };
     let index = Listing::new(&listing).map_err(|e| io::Error::other(e.0))?;
     let wanted: Vec<_> = index
         .under(&data)
         .into_iter()
-        .filter(|(dest, _)| {
-            let first = dest.split(['/', '\\']).next().unwrap_or(dest);
-            !first.eq_ignore_ascii_case(DISABLED) && !overlay::left_out(first, first != dest)
-        })
+        .filter(|(dest, _)| installable(dest))
         .map(|(dest, source)| (source.to_owned(), dest))
         .collect();
+    extract(stage, &wanted, room)?;
+    Ok(installs::safe_name(stem(filename)))
+}
+
+fn stem(filename: &str) -> &str {
+    Path::new(filename)
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Mod")
+}
+
+fn extract(stage: &Path, wanted: &[(String, String)], room: u64) -> io::Result<()> {
     if wanted.is_empty() {
         return Err(io::Error::other("This archive has no installable files."));
     }
-    let name = installs::safe_name(
-        Path::new(filename)
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Mod"),
-    );
-    fs::create_dir(staging)?;
+    let staging = stage.join("extracted");
+    fs::create_dir(&staging)?;
     let mut limits = mod_archive::Limits::default();
     limits.total = limits.total.min(room);
-    let extracted = mod_archive::extract(archive, &wanted, staging, limits)
+    let extracted = mod_archive::extract(&stage.join(".mod-import.tmp"), wanted, &staging, limits)
         .map_err(|e| io::Error::other(e.player_text()))?;
     if !extracted.missing.is_empty() || extracted.written.is_empty() {
         return Err(io::Error::other("The archive is missing game files."));
     }
-    Ok(name)
+    Ok(())
 }
 
 /// Android's modded `plugins.txt`, made from what the launcher read out of the selected SAF
@@ -124,12 +138,12 @@ mod bridge {
             let action = action.try_to_string(env)?;
             let arg = arg.try_to_string(env)?;
             let result = match action.as_str() {
-                "install" => extract(
-                    &files.join("extracted"),
-                    &files.join(".mod-import.tmp"),
-                    &arg,
-                    room.max(0) as u64,
-                ),
+                "install" => install(files, &arg, room.max(0) as u64),
+                "base-plugins" => {
+                    wizard::base_plugins(files, std::env::var("NV_CODE_PAGE").ok().as_deref())
+                }
+                "step" => wizard::step(files, &arg, room.max(0) as u64),
+                "finish" => wizard::finish(files, room.max(0) as u64),
                 _ => Err(io::Error::other("Unknown mod action.")),
             };
             match result {

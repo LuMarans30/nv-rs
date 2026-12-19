@@ -28,10 +28,13 @@ import java.util.Objects;
 public final class ModManagerActivity extends Page {
     private static final int PICK_ARCHIVE = 1;
     private static final int BROWSE_MODS = 2;
+    private static final int INSTALL_FOMOD = 3;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     // Main-thread only. The operation has no Activity owner; only a resumed page receives UI updates.
     private static ModManagerActivity active;
-    private static LauncherWork.Operation<Void> observed;
+    private static LauncherWork.Operation<ModStore.Change> observed;
+    private static ModStore.Change pendingInstaller;
+    private android.app.AlertDialog overwriteDialog;
     private static Outcome outcome;
 
     private static final class Outcome {
@@ -109,7 +112,7 @@ public final class ModManagerActivity extends Page {
         super.onCreate(state);
         page("Mod Manager");
         section("Installed mods");
-        label("Import a .ZIP or .7z archive, or place one folder per mod in Files. Changes apply when you tap Play.");
+        label("Import a mod archive (ZIP, 7z or FOMOD), or place one folder per mod in Files.");
         modFolderLocation = label("");
         styleReadout(this, modFolderLocation);
         LinearLayout.LayoutParams pathParams = (LinearLayout.LayoutParams) modFolderLocation.getLayoutParams();
@@ -124,7 +127,7 @@ public final class ModManagerActivity extends Page {
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                     .putExtra(Intent.EXTRA_LOCAL_ONLY, true), PICK_ARCHIVE);
         });
-        add.setContentDescription("Add mod (ZIP or 7z)");
+        add.setContentDescription("Add mod (ZIP, 7z or FOMOD)");
         openMods = rowButton(tools, "Open in Files", this::openModsFolder);
         openMods.setContentDescription("Open mods folder in Files");
         choosePlayerData = button("Choose Player data folder", () -> {
@@ -158,6 +161,10 @@ public final class ModManagerActivity extends Page {
     @Override protected void onPause() {
         flushSettle();
         if (active == this) active = null;
+        if (overwriteDialog != null) {
+            overwriteDialog.dismiss();
+            overwriteDialog = null;
+        }
         LauncherWork.removeListener(workListener);
         watchedWork = null;
         openingMods = null;
@@ -171,6 +178,12 @@ public final class ModManagerActivity extends Page {
         super.onActivityResult(request, result, data);
         if (request == PICK_ARCHIVE && result == RESULT_OK) {
             change("install", "", data == null ? null : data.getData(), false);
+        } else if (request == INSTALL_FOMOD) {
+            if (result == RESULT_OK && data != null) {
+                change("finish", data.getStringExtra(FomodInstallActivity.TOKEN), null, false);
+            } else {
+                outcome = new Outcome("Installation canceled. No mod added.", false);
+            }
         }
     }
 
@@ -280,7 +293,9 @@ public final class ModManagerActivity extends Page {
 
     private static String successMessage(String action) {
         switch (action) {
+            case "finish":
             case "install": return "Mod added. Tap Play to apply.";
+            case "overwrite": return "Mod replaced. Tap Play to apply.";
             case "delete": return "Mod deleted.";
             case "reorder": return "Mod order saved. Applies on next launch.";
             default: return "Changes apply on next launch.";
@@ -288,14 +303,14 @@ public final class ModManagerActivity extends Page {
     }
 
     private void change(String action, String key, Uri archive, boolean optimistic) {
-        LauncherWork.Operation<Void> op = ModStore.start(this, action, key, archive);
+        LauncherWork.Operation<ModStore.Change> op = ModStore.start(this, action, key, ModStore.localArchive(archive));
         if (op == null) {
             // Picker results can arrive after another screen acquired the launcher slot.
-            if ("install".equals(action)) outcome = new Outcome(
+            if ("install".equals(action) || "finish".equals(action) || "overwrite".equals(action)) outcome = new Outcome(
                     "Another operation is in progress. Choose the archive again when it finishes.", true);
         } else {
             outcome = null;
-            observe(op, action, optimistic ? viewToken : null);
+            observe(op, action, optimistic ? viewToken : null, null);
         }
         onWorkChanged();
     }
@@ -335,13 +350,18 @@ public final class ModManagerActivity extends Page {
         showMessage(work.status, false);
     }
 
-    private static void observe(LauncherWork.Operation<Void> op, String action, Object origin) {
+    private static void observe(LauncherWork.Operation<ModStore.Change> op, String action, Object origin,
+            ModStore.Change resumeOnFailure) {
         observed = op;
-        op.future.whenComplete((unused, failure) -> {
+        if ("install".equals(action) || "finish".equals(action) || "overwrite".equals(action)) pendingInstaller = null;
+        op.future.whenComplete((change, failure) -> {
             if (observed != op) return;
             observed = null;
             String success = successMessage(action);
-            if (failure != null) outcome = new Outcome(LauncherWork.message(failure), true);
+            if (failure != null) {
+                if (resumeOnFailure != null) pendingInstaller = resumeOnFailure;
+                outcome = new Outcome(LauncherWork.message(failure), true);
+            } else if (change != null && change.installer != null) pendingInstaller = change;
             else if (outcome == null) outcome = new Outcome(success, false);
             ModManagerActivity page = active;
             if (page == null || page.isFinishing() || page.isDestroyed()) return;
@@ -373,12 +393,50 @@ public final class ModManagerActivity extends Page {
         choosePlayerData.setVisibility(selectedTree == null ? View.VISIBLE : View.GONE);
     }
 
+    private void confirmOverwrite(ModStore.Change pending) {
+        if (overwriteDialog != null) return;
+        overwriteDialog = showDialog(this, dialogBuilder(this, "Overwrite installed mod?")
+                .setMessage("“" + pending.conflict + "” is already installed.")
+                .setPositiveButton("Overwrite", (dialog, which) -> resolveConflict(pending, true))
+                .setNegativeButton("Cancel", (dialog, which) -> resolveConflict(pending, false))
+                .setOnCancelListener(dialog -> resolveConflict(pending, false)));
+    }
+
+    private void resolveConflict(ModStore.Change pending, boolean overwrite) {
+        if (active != this || pendingInstaller != pending) return;
+        overwriteDialog = null;
+        pendingInstaller = null;
+        if (overwrite) {
+            change("overwrite", pending.installer, null, false);
+            return;
+        }
+        java.io.File files = getFilesDir();
+        LauncherWork.reader().execute(() -> {
+            try { ModStage.open(files.toPath(), pending.installer).discard(); }
+            catch (java.io.IOException e) { android.util.Log.d("nv-rs", "Installer cleanup: " + e.getMessage()); }
+        });
+        outcome = new Outcome("Installation canceled. Installed mod unchanged.", false);
+        refresh();
+    }
+
     private void refresh() {
         flushSettle();
         watchedWork = null;
         ready = false;
         viewToken = new Object();
         int id = ++refreshId;
+        if (pendingInstaller != null) {
+            updateControls();
+            if (pendingInstaller.conflict != null) {
+                confirmOverwrite(pendingInstaller);
+                return;
+            }
+            String token = pendingInstaller.installer;
+            pendingInstaller = null;
+            startActivityForResult(new Intent(this, FomodInstallActivity.class)
+                    .putExtra(FomodInstallActivity.TOKEN, token), INSTALL_FOMOD);
+            return;
+        }
         readPlayerDataLocation();
         if (displayed != null && !Objects.equals(displayed.tree, selectedTree)) renderMods(null);
         updateControls();

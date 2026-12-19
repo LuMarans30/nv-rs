@@ -187,6 +187,15 @@ final class PlayerDataTree {
     Uri prepareModsFolder() throws IOException {
         Uri mods = modsFolder();
         for (Item item : children(mods)) {
+            // A process death between the two folder renames must not lose the old
+            // installation. Only recover our UUID-tagged backup, never a user folder.
+            String dest = item.directory ? ModStage.backupTarget(item.name) : null;
+            if (dest != null) {
+                Item current = find(mods, dest);
+                if (current == null) requireName(rename(item.uri, dest), dest);
+                else if (current.directory) discardOldMod(item.uri);
+                continue;
+            }
             // Match only the exact temporary names/types we generate. Never delete an
             // interrupted .nv-rs-order backup, or other user-owned hidden content.
             if (!isTempName(item.name, item.directory ? "mod" : "new")) continue;
@@ -356,6 +365,13 @@ final class PlayerDataTree {
         }
         allowedModDocIds = Collections.unmodifiableSet(allowed);
         return SnapshotCodec.encode(rows);
+    }
+
+    void checkInstallerFiles(Uri mods, FomodFiles files) throws IOException {
+        for (Item mod : orderedEnabledModFolders(mods)) {
+            if (files.complete()) break;
+            files.scan(this::entries, contentRootId(mod), true);
+        }
     }
 
     /** The folder whose children are a mod's content: its `Data/`, else the mod folder. */
@@ -535,6 +551,14 @@ final class PlayerDataTree {
         List<Item> items = mods == null ? Collections.emptyList() : children(mods);
         Item mod = findIn(items, name);
         if (mod == null || !mod.directory) throw new IOException("This mod folder no longer exists.");
+        // A crash after publication can leave the old installation under a recovery
+        // name. Retire it first or the next Play would undo this explicit deletion.
+        for (Item item : items) {
+            String target = item.directory ? ModStage.backupTarget(item.name) : null;
+            if (target != null && GameImport.modKey(target).equals(GameImport.modKey(mod.name))) {
+                retireOldMod(item.uri);
+            }
+        }
         deleteModTree(mod.uri, 0);
         List<String> order = readOrder(items);
         String key = GameImport.modKey(name);
@@ -564,26 +588,78 @@ final class PlayerDataTree {
         }
     }
 
-    /** Publish only after every extracted file is complete. A killed upload is hidden from sync. */
-    void publishMod(Uri mods, Path extracted, String name) throws IOException {
+    /** Pause before uploading anything. findIn uses the same case folding as mod order. */
+    String checkModConflict(Uri mods, String dest, ModStage upload) throws IOException {
+        Item old = find(mods, dest);
+        if (old == null) return null;
+        if (!old.directory) throw new IOException("A file named " + old.name + " already exists in mods.");
+        // Recovery after process death needs the complete original name, not a truncated suffix.
+        if ((tempName("oldmod") + "-" + old.name).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 255) {
+            throw new IOException("Mod folder name is too long to overwrite safely. Rename the existing folder first.");
+        }
+        upload.conflict(old.name, old.uri.toString());
+        return old.name;
+    }
+
+    /** The old folder stays live until the entire replacement has been copied. */
+    void publishMod(Uri mods, ModStage upload, String dest, boolean overwrite)
+            throws IOException {
+        Path extracted = upload.dir.resolve("extracted");
         if (!Files.isDirectory(extracted, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Missing extracted mod folder.");
-        // Native safe_name() strips Windows-illegal characters, limits length, and trims
-        // trailing dots/spaces. Also avoid a leading dot, which hides a folder from sync.
-        String visible = name.replaceFirst("^\\.+", "").trim();
-        String base = visible.isEmpty() ? "Mod" : GameImport.checkedModName(visible);
         Uri stage = create(mods, Document.MIME_TYPE_DIR, tempName("mod"));
+        Uri backup = null;
         try {
-            copyModDirectory(extracted, new ModDir(stage), new byte[128 * 1024]);
-            Set<String> names = new HashSet<>();
-            for (Item item : children(mods)) names.add(GameImport.modKey(item.name));
-            String dest = base;
-            for (int suffix = 2; names.contains(GameImport.modKey(dest)); suffix++) dest = base + " (" + suffix + ")";
+            if (!copyModDirectory(extracted, new ModDir(stage), new byte[128 * 1024])) {
+                throw new IOException("This archive has no publishable mod files.");
+            }
+            List<Item> items = children(mods);
+            Item old = findIn(items, dest);
+            if (overwrite) {
+                if (old == null || !old.directory) throw new IOException("The installed mod no longer exists.");
+                upload.checkReplacement(old.name, old.uri.toString());
+                // Leave the order file untouched, including manually ordered mods.
+                if (modMetadata(old.uri, GameImport.MOD_DISABLED) != null)
+                    create(stage, "application/octet-stream", GameImport.MOD_DISABLED);
+                String previous = tempName("oldmod") + "-" + dest;
+                backup = rename(old.uri, previous);
+                requireName(backup, previous);
+            } else {
+                if (old != null) throw new IOException("The mods folder changed. Choose the archive again.");
+                writeOrder(mods, items, GameImport.orderAfterInstall(modNames(modFolders(items)), readOrder(items), dest));
+            }
             stage = rename(stage, dest);
             requireName(stage, dest);
             stage = null;
+        } catch (IOException | RuntimeException error) {
+            if (backup != null) {
+                try {
+                    Item current = find(mods, dest);
+                    if (current != null && current.uri.equals(stage)) stage = rename(stage, tempName("mod"));
+                    if (find(mods, dest) == null) requireName(rename(backup, dest), dest);
+                } catch (IOException | RuntimeException recovery) { error.addSuppressed(recovery); }
+            }
+            throw error;
         } finally {
-            if (stage != null) discard(stage);
+            if (stage != null) {
+                try { deleteModTree(stage, 0); }
+                catch (IOException | RuntimeException e) { android.util.Log.w("nv-rs", "Mod upload cleanup deferred", e); }
+            }
         }
+        if (backup != null) discardOldMod(backup);
+    }
+
+    private void discardOldMod(Uri backup) {
+        // Retire the recovery name before deleting any children. A partial deletion
+        // must never be treated as a complete installation during recovery.
+        try { retireOldMod(backup); }
+        catch (IOException | RuntimeException e) { android.util.Log.w("nv-rs", "Old mod backup retained", e); }
+    }
+
+    private void retireOldMod(Uri backup) throws IOException {
+        String name = tempName("mod");
+        Uri retired = rename(backup, name);
+        requireName(retired, name);
+        deleteModTree(retired, 0);
     }
 
     private static final class ModDir {
@@ -594,7 +670,8 @@ final class PlayerDataTree {
         ModDir(Uri uri) { this.uri = uri; }
     }
 
-    private void copyModDirectory(Path source, ModDir target, byte[] buffer) throws IOException {
+    private boolean copyModDirectory(Path source, ModDir target, byte[] buffer) throws IOException {
+        boolean copied = false;
         List<Path> entries = new ArrayList<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(source)) {
             for (Path entry : stream) entries.add(entry);
@@ -613,7 +690,7 @@ final class PlayerDataTree {
                     child = new ModDir(create(target.uri, Document.MIME_TYPE_DIR, GameImport.checkedModName(name)));
                     target.dirs.put(key, child);
                 }
-                copyModDirectory(entry, child, buffer);
+                copied |= copyModDirectory(entry, child, buffer);
             } else if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
                 if (target.dirs.containsKey(key)) throw modNameConflict(name);
                 if (!target.files.add(key)) continue;
@@ -623,8 +700,10 @@ final class PlayerDataTree {
                     if (out == null) throw new IOException("Cannot write " + name + " to the mods folder.");
                     for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
                 }
+                copied = true;
             }
         }
+        return copied;
     }
 
     private static IOException modNameConflict(String name) {

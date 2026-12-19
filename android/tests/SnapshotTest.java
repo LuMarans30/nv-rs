@@ -39,10 +39,87 @@ public final class SnapshotTest {
         walkStopsAtTheEntryLimit();
         walkOfAModLeavesOutHiddenAndInstallerFiles();
         walkKeepsTheMastersCasing();
+        installerUsesOnlyRequestedFilesAndItsOwnStage();
         playPublishesOnlyWhatChanged();
         modChangesKeepTheInstallationIndex();
         rescanOfTheGameKeepsTheModsRows();
         System.out.println("Snapshot checks passed");
+    }
+
+    private static void installerUsesOnlyRequestedFilesAndItsOwnStage() throws IOException {
+        Path files = Files.createTempDirectory("installer");
+        try {
+            ModStage first = ModStage.begin(files, "player");
+            String backup = PlayerDataPaths.TEMP_PREFIX + "oldmod-" + first.token + "-";
+            check("My-Mod".equals(ModStage.backupTarget(backup + "My-Mod")), "Recovery and delete match the same backup");
+            check(ModStage.backupTarget(backup + ".private") == null && ModStage.backupTarget(backup) == null
+                    && ModStage.backupTarget(backup.replace(first.token, "bad") + "My-Mod") == null,
+                    "Ignore unrelated hidden folders");
+            Files.writeString(first.archive, "archive");
+            Files.writeString(first.dir.resolve("needed"), "deadmoney.esm\ntextures/pack.dds\nplugins.txt\n");
+            FomodFiles facts = new FomodFiles(first.dir);
+            facts.scan(id -> entries(entry("dlc", "DeadMoney.esm", false, 1),
+                    entry("meshes", "Meshes", true, 0)), "game", false);
+            Map<String, List<SnapshotCodec.Entry>> tree = new HashMap<>();
+            tree.put("data", entries(entry("tex", "Textures", true, 0),
+                    entry("list", "plugins.txt", false, 2), entry("other", "Unrelated", true, 0)));
+            tree.put("tex", entries(entry("dds", "Pack.DDS", false, 1)));
+            facts.scan(tree::get, "data", true);
+            facts.save(first.dir);
+            check(new HashSet<>(Files.readAllLines(first.dir.resolve("active"))).equals(
+                    Set.of("deadmoney.esm", "textures/pack.dds")), "Only game-visible files count");
+            Files.writeString(first.dir.resolve("needed"), "on.esp\noff.esp\noverride.esm\nabsent.esp\n");
+            FomodFiles plugins = new FomodFiles(first.dir);
+            check(plugins.needsPluginList(), "Base plugin conditions require the load order");
+            plugins.basePlugins("ON.esp\r\nAbsent.esp\r\n");
+            plugins.scan(id -> entries(entry("a", "On.esp", false, 1), entry("b", "Off.esp", false, 1),
+                    entry("c", "Override.esm", false, 1)), "game", false);
+            plugins.scan(id -> entries(entry("d", "Override.esm", false, 1)), "mod", true);
+            plugins.save(first.dir);
+            check(new HashSet<>(Files.readAllLines(first.dir.resolve("active"))).equals(Set.of("on.esp", "override.esm"))
+                    && Files.readAllLines(first.dir.resolve("inactive")).equals(List.of("off.esp")),
+                    "Distinguish inactive, missing and overridden base plugins");
+            first.conflict("My Mod", "content://mods/123");
+            Files.delete(first.archive);
+            for (String invalid : new String[]{null, "", "../bad", "1-1-1-1-1"}) {
+                try {
+                    ModStage.open(files, invalid);
+                    throw new AssertionError("Invalid installer ID accepted");
+                } catch (IOException expected) { }
+            }
+            ModStage interrupted = ModStage.create(files, "player");
+            interrupted.discard();
+            ModStage restored = ModStage.open(files, first.token);
+            check(restored.replacementName().equals("My Mod"), "Use the existing folder spelling");
+            restored.checkReplacement("My Mod", "content://mods/123");
+            try {
+                restored.checkReplacement("My Mod", "content://mods/456");
+                throw new AssertionError("Never overwrite a different folder with the same name");
+            } catch (IOException expected) { }
+            try {
+                restored.checkReplacement("Other", "content://mods/123");
+                throw new AssertionError("Never overwrite a renamed folder");
+            } catch (IOException expected) { }
+            restored.checkPlayer("player");
+            try {
+                restored.checkPlayer("other");
+                throw new AssertionError("A wizard cannot switch Player data folders");
+            } catch (IOException expected) { }
+            ModStage next = ModStage.begin(files, "player");
+            Files.writeString(next.archive, "new");
+            check(!Files.exists(first.dir), "A new import reclaims abandoned installers");
+            try {
+                ModStage.open(files, first.token);
+                throw new AssertionError("A stale wizard cannot resume a new archive");
+            } catch (IOException expected) { }
+            restored.discard();
+            check(Files.exists(next.archive), "Old cleanup cannot remove a new archive");
+            ModStage download = ModStage.create(files, "player");
+            download.reclaimOthers();
+            check(!Files.exists(next.dir) && Files.exists(download.dir), "Accepted download supersedes old installer");
+            download.discard();
+            check(!Files.exists(download.dir), "Cancel removes all wizard files");
+        } finally { GameImport.deleteTree(files); }
     }
 
     private static List<SnapshotCodec.SnapshotRow> fixtureRows() {

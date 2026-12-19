@@ -151,11 +151,25 @@ final class ModStore {
         }
     }
 
-    static LauncherWork.Operation<Void> start(Context context, String action, String key, Uri archive) {
+    static final class Change {
+        final String installer, conflict;
+        Change(String installer, String conflict) {
+            this.installer = installer;
+            this.conflict = conflict;
+        }
+    }
+
+    interface Archive {
+        String copy(Context app, OutputStream out, long room, LauncherWork.Operation<?> op) throws IOException;
+    }
+
+    static LauncherWork.Operation<Change> start(Context context, String action, String key, Archive archive) {
         Context app = context.getApplicationContext();
         String status;
         switch (action) {
-            case "install": status = "Copying mod archive…"; break;
+            case "install": status = "Preparing mod import…"; break;
+            case "finish": status = "Extracting selected files…"; break;
+            case "overwrite": status = "Replacing installed mod…"; break;
             case "delete": status = "Deleting mod…"; break;
             case "reorder": status = "Saving mod order…"; break;
             default: status = "Saving mod settings…";
@@ -163,29 +177,43 @@ final class ModStore {
         return LauncherWork.start(LauncherWork.Kind.MOD_CHANGE, status, op -> {
             File files = app.getFilesDir();
             try (ProfileSession ignored = ProfileSession.open(files, false)) {
-                try {
-                    mutate(app, files, op, action, key, archive);
-                } finally {
-                    // A change that ran, even one that failed part way, means the next Play must
-                    // walk the mods folder again. A lock that was never acquired changed nothing,
-                    // so the walk it already paid for stays.
+                // Staged imports invalidate only at publication, not on download or inspection.
+                if (!action.equals("install") && !action.equals("finish") && !action.equals("overwrite")) {
                     GameVfs.invalidateMods(files);
                 }
+                return mutate(app, files, op, action, key, archive);
             } catch (SecurityException e) {
                 throw lostAccess(e);
             }
-            return null;
         });
     }
 
-    private static void mutate(Context app, File files, LauncherWork.Operation<Void> op,
-            String action, String key, Uri archive) throws IOException {
+    private static Change mutate(Context app, File files, LauncherWork.Operation<?> op,
+            String action, String key, Archive archive) throws IOException {
         switch (action) {
             case "install":
-                if (archive == null) throw new IOException("The picker did not return an archive.");
+                if (archive == null) throw new IOException("No archive was selected.");
                 System.loadLibrary("nv_android_settings");
-                install(app, files, archive, playerTree(app), op);
-                break;
+                return install(app, files, archive, playerTree(app), op);
+            case "finish":
+            case "overwrite":
+                boolean overwrite = action.equals("overwrite");
+                ModStage stage = ModStage.open(files.toPath(), key);
+                Change result = null;
+                try {
+                    PlayerDataTree tree = playerTree(app);
+                    stage.checkPlayer(tree.treeUri().toString());
+                    Uri mods = tree.prepareModsFolder();
+                    String name;
+                    if (overwrite) name = stage.replacementName();
+                    else {
+                        System.loadLibrary("nv_android_settings");
+                        GameImport.deleteTree(stage.dir.resolve("previews"));
+                        name = request(stage.dir.toString(), "finish", "", room(files));
+                    }
+                    result = publish(files, stage, tree, mods, name, overwrite, op);
+                    return result;
+                } finally { if (result == null || result.installer == null) stage.discard(); }
             case "enable":
             case "disable":
                 playerTree(app).setFolderModEnabled(key, action.equals("enable"));
@@ -200,6 +228,7 @@ final class ModStore {
             default:
                 throw new IOException("Unknown mod action.");
         }
+        return null;
     }
 
     private static CompletionException lostAccess(SecurityException cause) {
@@ -212,35 +241,96 @@ final class ModStore {
         return tree;
     }
 
-    private static void install(Context app, File files, Uri uri, PlayerDataTree tree,
-            LauncherWork.Operation<Void> op) throws IOException {
-        Uri mods = tree.prepareModsFolder(); // Verify the destination and reclaim abandoned uploads first.
-        String name = "Mod";
-        try (Cursor cursor = app.getContentResolver().query(uri,
-                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = cursor.getString(0);
-        }
-        File stage = new File(files, ".mod-upload");
-        GameImport.deleteTree(stage.toPath());
-        Files.createDirectory(stage.toPath());
-        File temp = new File(stage, ".mod-import.tmp");
-        try {
-            try (InputStream input = app.getContentResolver().openInputStream(uri);
-                 OutputStream out = Files.newOutputStream(temp.toPath())) {
-                if (input == null) throw new IOException("Could not open the selected archive.");
-                long remaining = room(files);
-                byte[] buffer = new byte[128 * 1024];
-                for (int n; (n = input.read(buffer)) != -1;) {
-                    if ((remaining -= n) < 0) throw new IOException("Not enough internal storage to import this archive.");
-                    out.write(buffer, 0, n);
-                }
+    static Archive localArchive(Uri uri) {
+        if (uri == null) return null;
+        return (app, out, room, op) -> {
+            op.phase("Copying mod archive…");
+            String name = "Mod";
+            try (Cursor cursor = app.getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = cursor.getString(0);
             }
-            op.phase("Extracting mod archive…");
-            String displayName = request(stage.toString(), "install", name, room(files));
-            Files.delete(temp.toPath()); // Free the archive's space before the SAF copy.
-            op.phase("Saving mod to Player data…");
-            tree.publishMod(mods, stage.toPath().resolve("extracted"), displayName);
-        } finally { GameImport.deleteTree(stage.toPath()); }
+            try (InputStream input = app.getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new IOException("Could not open the selected archive.");
+                copyArchive(input, out, room, null);
+            }
+            return name;
+        };
+    }
+
+    static long copyArchive(InputStream input, OutputStream out, long room, LauncherWork.Operation<?> download)
+            throws IOException {
+        long copied = 0, nextUpdate = 1L << 20;
+        byte[] buffer = new byte[128 * 1024];
+        for (int n; (n = input.read(buffer)) != -1;) {
+            copied += n;
+            if (copied > room) throw new IOException("Not enough free storage to import this archive.");
+            out.write(buffer, 0, n);
+            if (download != null && copied >= nextUpdate) {
+                download.phase("Downloading from Nexus Mods… " + (copied >> 20) + " MiB");
+                nextUpdate = copied + (1L << 20);
+            }
+        }
+        return copied;
+    }
+
+    private static Change install(Context app, File files, Archive archive, PlayerDataTree tree,
+            LauncherWork.Operation<?> op) throws IOException {
+        Uri mods = tree.prepareModsFolder(); // Verify the destination and reclaim abandoned uploads first.
+        String player = tree.treeUri().toString();
+        ModStage stage = ModStage.begin(files.toPath(), player);
+        Change result = null;
+        try {
+            String name;
+            try (OutputStream out = Files.newOutputStream(stage.archive)) {
+                name = archive.copy(app, out, room(files), op);
+            }
+            op.phase("Reading mod archive…");
+            String displayName = request(stage.dir.toString(), "install", name, room(files));
+            if (!displayName.isEmpty()) {
+                result = publish(files, stage, tree, mods, displayName, false, op);
+                return result;
+            }
+            op.phase("Checking installer requirements…");
+            FomodFiles dependencies = new FomodFiles(stage.dir);
+            if (dependencies.needsPluginList()) {
+                dependencies.basePlugins(request(files.toString(), "base-plugins", "", 0));
+            }
+            if (!dependencies.complete()) {
+                GameDocumentTree.granted(() -> {
+                    GameDocumentTree game = GameFolder.open(app);
+                    if (game != null) game.checkInstallerFiles(dependencies);
+                    return null;
+                });
+                if (!dependencies.complete()) tree.checkInstallerFiles(mods, dependencies);
+            }
+            dependencies.save(stage.dir);
+            result = new Change(stage.token, null);
+            return result;
+        } finally {
+            if (result == null || result.installer == null) stage.discard();
+        }
+    }
+
+    private static Change publish(File files, ModStage stage, PlayerDataTree tree, Uri mods,
+            String name, boolean overwrite, LauncherWork.Operation<?> op) throws IOException {
+        String dest = GameImport.installFolder(name);
+        if (!overwrite) {
+            Files.delete(stage.archive); // A conflict needs only the extracted files and target ID.
+            String conflict = tree.checkModConflict(mods, dest, stage);
+            if (conflict != null) return new Change(stage.token, conflict);
+        }
+        op.phase("Saving mod to Player data…");
+        GameVfs.invalidateMods(files); // Also covers partial publication failures.
+        tree.publishMod(mods, stage, dest, overwrite);
+        return new Change(null, null);
+    }
+
+    /** Called on the serial reader. Choices are private to the stage, not a profile mutation. */
+    static String installerStep(File files, String token, String answers) throws IOException {
+        System.loadLibrary("nv_android_settings");
+        ModStage stage = ModStage.open(files.toPath(), token);
+        return request(stage.dir.toString(), "step", answers, room(files));
     }
 
     private static long room(File files) { return Math.max(0, files.getUsableSpace() - (64L << 20)); }

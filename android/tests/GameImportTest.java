@@ -16,6 +16,7 @@ import java.util.List;
 public final class GameImportTest {
     public static void main(String[] args) throws IOException {
         orderModNamesKeepsOrderAndSpelling();
+        installAppendsAfterUnlistedFolders();
         modOrderRoundTrips();
         leftOutMatchesTheOverlay();
         namesAreCheckedBeforePacking();
@@ -38,6 +39,23 @@ public final class GameImportTest {
         check(GameImport.orderModNames(names, Arrays.asList("LATER"))
                         .equals(Arrays.asList("later", "First", "Zulu")),
                 "Order lines match without case");
+    }
+
+    private static void installAppendsAfterUnlistedFolders() throws IOException {
+        List<String> existing = Arrays.asList("Zulu", "Beta", "Delta");
+        List<String> saved = Arrays.asList("Zulu", "alpha", "Missing");
+        check(GameImport.installFolder(". .").equals("Mod"), "An invisible name uses the fallback folder");
+        check(GameImport.orderAfterInstall(existing, saved, GameImport.installFolder(".. zULU"))
+                        .equals(Arrays.asList("Zulu", "Beta", "Delta")),
+                "A matching destination never gets a second entry or a new priority");
+        List<String> order = GameImport.orderAfterInstall(existing, saved, "Alpha");
+        check(order.equals(Arrays.asList("Zulu", "Beta", "Delta", "Alpha")),
+                "A new mod goes last even with a stale entry and unlisted folders");
+        check(GameImport.orderModNames(existing, order).equals(GameImport.orderModNames(existing, saved)),
+                "An interrupted publish does not change the visible order");
+        check(GameImport.orderAfterInstall(existing, Collections.emptyList(), "123")
+                        .equals(Arrays.asList("Beta", "Delta", "Zulu", "123")),
+                "A numeric name goes last even without a saved order");
     }
 
     private static void modOrderRoundTrips() throws IOException {

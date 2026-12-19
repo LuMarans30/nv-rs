@@ -10,6 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+game-code-page = { path = "../game-code-page" }
 game-profile = { path = "../game-profile" }
 fomod = { path = "../fomod" }
 mod-archive = { path = "../mod-archive" }

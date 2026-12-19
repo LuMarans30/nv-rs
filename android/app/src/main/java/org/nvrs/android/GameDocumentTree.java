@@ -259,6 +259,11 @@ final class GameDocumentTree {
         }
     }
 
+    void checkInstallerFiles(FomodFiles files) throws IOException {
+        SnapshotCodec.Entry data = findDataFolder(children(rootId));
+        if (data != null) files.scan(this::children, data.id, false);
+    }
+
     /** Official masters present in the installation's top-level Data folder (lower case names). */
     List<String> officialMastersInData() throws IOException {
         SnapshotCodec.Entry data = findDataFolder(children(rootId));

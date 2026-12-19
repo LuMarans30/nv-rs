@@ -1520,6 +1520,7 @@ name = "nv-android-settings"
 version = "0.1.0"
 dependencies = [
  "fomod",
+ "game-code-page",
  "game-profile",
  "jni",
  "mod-archive",
