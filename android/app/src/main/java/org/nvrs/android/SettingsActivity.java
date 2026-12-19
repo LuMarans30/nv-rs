@@ -43,9 +43,12 @@ public final class SettingsActivity extends Page {
     private final Switch[] flags = new Switch[COUNT];
     private EditText limit;
     private String[] draft = new String[COUNT];
-    private Button resolution, reset;
+    private static final String[] STEREO_MODES = {
+            "Off", "Parallel view (VR)", "Cross view (inverted)", "Red/cyan anaglyph"};
+    private Button resolution, stereoMode, reset;
+    private LinearLayout stereoControls, aoControls, shadowControls;
     private final Runnable saveLimit = this::save;
-    private GraphicsSlider filter, strength;
+    private GraphicsSlider filter, strength, stereoDepth, convergence;
     private TextView prefsHint;
     private TextView status, workStatus;
     private Profile.Values loaded;
@@ -358,15 +361,31 @@ public final class SettingsActivity extends Page {
         prefsHint.setPadding(0, dp(4), 0, 0);
 
         hairline(this, body, 6, 4);
-        flag(AO, "Ambient occlusion");
+        stereoMode = button("3D mode (experimental)", () -> showChoices(this, "3D mode (experimental)", STEREO_MODES,
+                (dialog, mode) -> {
+                    if (!stereoMode.isEnabled() || mode == value(STEREO)) return;
+                    draft[STEREO] = Integer.toString(mode);
+                    show(loaded);
+                    save();
+                }));
         LinearLayout savedBody = body;
-        body = indentGroup();
+        stereoControls = indentGroup();
+        body = stereoControls;
+        stereoDepth = new GraphicsSlider(DEPTH, "Depth strength", 0, 150);
+        convergence = new GraphicsSlider(CONVERGENCE, "Convergence distance", 50, 1000);
+        body = savedBody;
+
+        hairline(this, body, 6, 4);
+        flag(AO, "Ambient occlusion");
+        aoControls = indentGroup();
+        body = aoControls;
         strength = new GraphicsSlider(STRENGTH, "Occlusion strength");
         body = savedBody;
 
         hairline(this, body, 6, 4);
         flag(SHADOWS, "Sun shadows");
-        body = indentGroup();
+        shadowControls = indentGroup();
+        body = shadowControls;
         flag(SKY, "Follow sun and moon position");
         flag(CHARACTERS, "Characters cast sun shadows");
         body = savedBody;
@@ -390,7 +409,8 @@ public final class SettingsActivity extends Page {
     }
 
     private static String option(int key, long value) {
-        if (key == STRENGTH) return value + "%";
+        if (key == STRENGTH || key == DEPTH) return value + "%";
+        if (key == CONVERGENCE) return value + " units";
         return value < 0 ? "Game default" : value == 0 ? "Off" : value + "×";
     }
 
@@ -493,7 +513,11 @@ public final class SettingsActivity extends Page {
         private final int key;
 
         GraphicsSlider(int key, String title) {
-            super(title, key == FILTER ? 0 : 10, key == FILTER ? FILTER_LEVELS.length - 1 : 100);
+            this(key, title, key == FILTER ? 0 : 10, key == FILTER ? FILTER_LEVELS.length - 1 : 100);
+        }
+
+        GraphicsSlider(int key, String title, int min, int max) {
+            super(title, min, max);
             this.key = key;
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 private boolean dragging;
@@ -540,7 +564,7 @@ public final class SettingsActivity extends Page {
         Profile.Values current = loaded;
         if (current == null || !reset.isEnabled()) return;
         showDialog(this, dialogBuilder(this, "Reset graphics?")
-                .setMessage("Restore native resolution, default filtering, lighting and frame limits. "
+                .setMessage("Turn off 3D and restore native resolution, default filtering, lighting and frame limits. "
                         + "Touch controls and GPU driver stay unchanged.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset", (dialog, which) -> {
                     if (!reset.isEnabled() || !Objects.equals(displayTree, current.tree)) return;
@@ -1055,6 +1079,9 @@ public final class SettingsActivity extends Page {
         resolution.setText("Resolution: " + (value(WIDTH) <= 0 || value(HEIGHT) <= 0 ? "Game default"
                 : value(WIDTH) + " × " + value(HEIGHT)));
         filter.showValue(value(FILTER));
+        stereoMode.setText("3D mode (experimental): " + STEREO_MODES[(int) value(STEREO)]);
+        stereoDepth.showValue(value(DEPTH));
+        convergence.showValue(value(CONVERGENCE));
         strength.showValue(value(STRENGTH));
         syncingDisplay = false;
     }
@@ -1068,9 +1095,18 @@ public final class SettingsActivity extends Page {
         resolution.setEnabled(editable && prefs);
         filter.setEnabled(editable && prefs);
         showStatus(prefsHint, loaded != null && !prefs ? "Play once to enable resolution and filtering." : "");
-        strength.setEnabled(editable && flags[AO].isChecked());
-        flags[SKY].setEnabled(editable && flags[SHADOWS].isChecked());
-        flags[CHARACTERS].setEnabled(editable && flags[SHADOWS].isChecked());
+        stereoMode.setEnabled(editable);
+        boolean stereo = loaded != null && value(STEREO) != 0;
+        stereoControls.setVisibility(stereo ? View.VISIBLE : View.GONE);
+        stereoDepth.setEnabled(editable && stereo);
+        convergence.setEnabled(editable && stereo);
+        boolean ao = loaded != null && value(AO) == 1;
+        aoControls.setVisibility(ao ? View.VISIBLE : View.GONE);
+        strength.setEnabled(editable && ao);
+        boolean shadows = loaded != null && value(SHADOWS) == 1;
+        shadowControls.setVisibility(shadows ? View.VISIBLE : View.GONE);
+        flags[SKY].setEnabled(editable && shadows);
+        flags[CHARACTERS].setEnabled(editable && shadows);
         reset.setEnabled(editable);
     }
 

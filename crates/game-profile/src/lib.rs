@@ -5,3 +5,4 @@
 //! No dependencies; nothing here writes to the disk (only [`settings::migrated_name`] looks at it).
 pub mod game_ini;
 pub mod settings;
+pub mod stereo;

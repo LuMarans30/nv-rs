@@ -268,6 +268,7 @@ pub(super) struct TouchPointer {
     // Pending window activity; consumed once, not repeated for a held input.
     keyboard_mouse: Option<bool>,
     contact: bool,
+    right_half: bool,
     click: Click,
 }
 
@@ -323,19 +324,21 @@ impl TouchPointer {
 }
 
 pub(super) fn touch_press(at: (f64, f64), size: (f64, f64)) -> bool {
-    let (Some(at), Ok(mut i)) = (pointer_fraction(at, size), input().lock()) else {
+    let (Some(fraction), Ok(mut i)) = (pointer_fraction(at, size), input().lock()) else {
         return false;
     };
     if !i.touch.press() {
         return false;
     }
-    point_into(&mut i, at);
+    // The fitted picture is centred, so its seam is the window midpoint.
+    i.touch.right_half = at.0 >= size.0 * 0.5;
+    point_into(&mut i, fraction);
     true
 }
 
 pub(super) fn touch_lift(at: (f64, f64), size: (f64, f64)) {
     if let Ok(mut i) = input().lock() {
-        if let Some(at) = pointer_fraction(at, size) {
+        if let Some(at) = pointer_fraction_in_eye(at, size, Some(i.touch.right_half)) {
             point_into(&mut i, at);
         }
         i.touch.lift();
@@ -459,10 +462,11 @@ pub(super) fn moved(dx: i32, dy: i32, wheel: i32) {
 /// client area, `win32.rs`'s and `winit_window.rs`'s window both call this). Nothing for an empty
 /// area.
 pub(super) fn pointed(at: (f64, f64), size: (f64, f64)) {
-    let Some(fraction) = pointer_fraction(at, size) else {
-        return;
-    };
     if let Ok(mut i) = input().lock() {
+        let eye = i.touch.contact.then_some(i.touch.right_half);
+        let Some(fraction) = pointer_fraction_in_eye(at, size, eye) else {
+            return;
+        };
         if !i.touch.contact && i.pointer.is_some_and(|old| old != fraction) {
             i.touch.keyboard_mouse = Some(true);
         }
@@ -480,13 +484,21 @@ fn point_into(i: &mut Input, fraction: [f64; 2]) {
 /// edge, as a held button's moves report, is the edge); `None` for an area of no width or height,
 /// or a place that is not a number.
 pub(super) fn pointer_fraction(at: (f64, f64), size: (f64, f64)) -> Option<[f64; 2]> {
+    pointer_fraction_in_eye(at, size, None)
+}
+
+fn pointer_fraction_in_eye(
+    at: (f64, f64),
+    size: (f64, f64),
+    _right_half: Option<bool>,
+) -> Option<[f64; 2]> {
     let (x, y) = at;
     let (w, h) = size;
     if !(w > 0.0 && h > 0.0) || !x.is_finite() || !y.is_finite() {
         return None;
     }
     #[cfg(target_os = "android")]
-    let fraction = d3d9_wgpu::android_view::pointer(at, size);
+    let fraction = d3d9_wgpu::android_view::pointer_in_eye(at, size, _right_half);
     #[cfg(not(target_os = "android"))]
     let fraction = [x / w, y / h];
     Some(fraction.map(|v| v.clamp(0.0, 1.0)))

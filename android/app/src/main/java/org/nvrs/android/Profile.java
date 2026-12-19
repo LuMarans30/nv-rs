@@ -18,7 +18,8 @@ final class Profile {
 
     // Matches DISPLAY and PREFS in nv-android-settings. -1 leaves a key alone.
     static final int FPS = 0, LIMIT = 1, AO = 2, STRENGTH = 3, SHADOWS = 4,
-            SKY = 5, CHARACTERS = 6, WIDTH = 7, HEIGHT = 8, FILTER = 9, COUNT = 10;
+            SKY = 5, CHARACTERS = 6, STEREO = 7, DEPTH = 8, CONVERGENCE = 9,
+            WIDTH = 10, HEIGHT = 11, FILTER = 12, COUNT = 13;
 
     static final long[] FILTER_LEVELS = {0, 2, 4, 8, 15};
 

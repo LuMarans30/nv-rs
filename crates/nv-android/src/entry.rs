@@ -100,7 +100,8 @@ fn run_game(data: PathBuf, documents: PathBuf, folder: PathBuf) -> ! {
     if let Err(e) = profile::prepare(&ini, &folder.join("Fallout_default.ini")) {
         logcat::warn(&format!("nv-rs: could not prepare Fallout.ini: {e}"));
     }
-    let console_allowed = profile::console_allowed(&ini);
+    let (console_allowed, [mode, depth, convergence]) = profile::launch_settings(&ini);
+    d3d9_wgpu::stereo::configure(mode, depth, convergence);
     logcat::stage("checking the game installation");
     let game = host::check_installation(&data).and_then(|lines| {
         for line in lines {

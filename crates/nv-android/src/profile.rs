@@ -59,21 +59,16 @@ pub(super) fn prepare(ini: &Path, template: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The console gesture respects an explicit vanilla console opt-out. Never edit the key.
+/// Read the gesture opt-out and stereo settings together before window creation.
 #[cfg(target_os = "android")]
-pub(super) fn console_allowed(ini: &Path) -> bool {
-    engine_platform::profile_io::read(ini)
-        .ok()
-        .and_then(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
-            host::game_ini::value(
-                text.trim_start_matches('\u{feff}'),
-                "Interface",
-                "bAllowConsole",
-            )
-        })
+pub(super) fn launch_settings(ini: &Path) -> (bool, [u32; 3]) {
+    let bytes = engine_platform::profile_io::read(ini).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    let console = host::game_ini::value(text, "Interface", "bAllowConsole")
         .and_then(|value| value.parse::<i32>().ok())
-        != Some(0)
+        != Some(0);
+    (console, game_profile::stereo::read(text))
 }
 
 #[cfg(test)]
