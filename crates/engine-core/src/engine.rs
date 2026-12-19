@@ -288,10 +288,9 @@ pub struct Engine {
     /// and the platform layers answer what would differ between two runs (the wall clock, the process
     /// id, a query's readiness) the same way each time.
     pub repeatable: bool,
-    /// Main frame's relative touch look (yaw and pitch in radians), separate from
-    /// XInput's bounded stick velocity. Only set for Android gameplay swipes.
+    /// Main frame's swipe and gyro displacement, in radians.
     #[cfg(target_os = "android")]
-    pub touch_look: Option<[f32; 2]>,
+    pub android_look: crate::android_look::AndroidLook,
     /// With [`Engine::repeatable`]: the clock at the end of main's last frame
     /// ([`Engine::repeatable_frame_end`]).
     repeatable_mark_us: u64,
@@ -601,7 +600,7 @@ impl Engine {
             real_clock: None,
             repeatable: false,
             #[cfg(target_os = "android")]
-            touch_look: None,
+            android_look: Default::default(),
             repeatable_mark_us: 0,
             repeatable_frame_ends: 0,
             repeatable_unpadded_us: 0,
@@ -1042,7 +1041,7 @@ impl Engine {
             real_clock: self.real_clock,
             repeatable: self.repeatable,
             #[cfg(target_os = "android")]
-            touch_look: None,
+            android_look: Default::default(),
             repeatable_mark_us: self.repeatable_mark_us,
             repeatable_frame_ends: self.repeatable_frame_ends,
             repeatable_unpadded_us: self.repeatable_unpadded_us,

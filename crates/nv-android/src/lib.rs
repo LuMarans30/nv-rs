@@ -7,6 +7,8 @@ mod entry;
 #[cfg(target_os = "android")]
 mod first_light;
 #[cfg(target_os = "android")]
+mod gyro;
+#[cfg(target_os = "android")]
 mod logcat;
 #[cfg(any(target_os = "android", test))]
 mod profile;

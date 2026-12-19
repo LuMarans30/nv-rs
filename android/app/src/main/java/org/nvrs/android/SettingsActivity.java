@@ -3,6 +3,7 @@ package org.nvrs.android;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Point;
@@ -20,6 +21,7 @@ import android.widget.*;
 import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntConsumer;
 
 import static org.nvrs.android.Profile.*;
 
@@ -32,11 +34,15 @@ public final class SettingsActivity extends Page {
     // A new Settings window can paint the last known thumb position before the INI read.
     // Only the fresh read below enables editing.
     private static Uri lastTouchTree;
-    private static boolean lastMenuTaps;
+    private static TouchSettings lastTouch;
     private TouchSettings touch;
-    private Switch menuTaps;
-    private Button editTouch;
-    private Slider opacity;
+    private boolean hasGyro;
+    // Same order as TouchSettings.Gyro.AIM, ALWAYS, LOOK.
+    private static final String[] GYRO_MODES = {"Hold LT to aim", "Always on", "Hold Look"};
+    private Switch menuTaps, gyro, gyroInvertX, gyroInvertY;
+    private Button editTouch, gyroMode;
+    private Slider opacity, gyroHorizontal, gyroVertical;
+    private LinearLayout gyroControls;
     private TextView touchStatus;
     private int touchRead;
     private boolean touchNeedsReload;
@@ -199,24 +205,47 @@ public final class SettingsActivity extends Page {
         menuTaps.setOnCheckedChangeListener((v, checked) -> {
             if (touch == null || checked == touch.menuTaps) return;
             saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
-                    current.deadZone, checked, current.opacity));
+                    current.deadZone, checked, current.opacity, current.gyro));
         });
         hairline(this, body, 6, 4);
-        View stick = new StickPreview();
-        opacity = new Slider("Controller opacity", 0, 100, stick);
-        opacity.bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            private boolean dragging;
-            @Override public void onProgressChanged(SeekBar view, int value, boolean fromUser) {
-                stick.setAlpha(value / 100f);
-                opacity.describe(value == 0 ? "0% · Hidden" : value + "%");
-                if (fromUser && !dragging) saveOpacity(value); // Keyboard or accessibility.
-            }
-            @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
-            @Override public void onStopTrackingTouch(SeekBar view) {
-                dragging = false;
-                saveOpacity(view.getProgress());
-            }
+        opacity = touchSlider("Controller opacity", 0, 100, new StickPreview(), value -> {
+            if (touch == null || value == touch.opacity) return;
+            saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
+                    current.deadZone, current.menuTaps, value, current.gyro));
         });
+        hairline(this, body, 6, 4);
+        hasGyro = getPackageManager().hasSystemFeature(PackageManager.FEATURE_SENSOR_GYROSCOPE);
+        gyro = toggle("Gyro aiming");
+        gyro.setOnCheckedChangeListener((v, checked) -> {
+            if (touch == null || checked == touch.gyro.enabled) return;
+            saveGyro(g -> g.withEnabled(checked));
+        });
+        LinearLayout savedTouchBody = body;
+        gyroControls = indentGroup();
+        body = gyroControls;
+        gyroMode = button("Gyro mode", () -> showChoices(this, "Gyro activation", GYRO_MODES, (dialog, mode) -> {
+            if (touch == null || mode == touch.gyro.mode) return;
+            saveGyro(g -> g.withMode(mode));
+        }));
+        gyroHorizontal = touchSlider("Gyro horizontal sensitivity", 25, TouchSettings.Gyro.MAX_GAIN, null, value -> {
+            if (touch == null || value == touch.gyro.horizontal) return;
+            saveGyro(g -> g.withGains(value, g.vertical));
+        });
+        gyroVertical = touchSlider("Gyro vertical sensitivity", 25, TouchSettings.Gyro.MAX_GAIN, null, value -> {
+            if (touch == null || value == touch.gyro.vertical) return;
+            saveGyro(g -> g.withGains(g.horizontal, value));
+        });
+        gyroInvertX = toggle("Invert horizontal gyro");
+        gyroInvertX.setOnCheckedChangeListener((v, checked) -> {
+            if (touch == null || checked == touch.gyro.invertX) return;
+            saveGyro(g -> g.withInversion(checked, g.invertY));
+        });
+        gyroInvertY = toggle("Invert vertical gyro");
+        gyroInvertY.setOnCheckedChangeListener((v, checked) -> {
+            if (touch == null || checked == touch.gyro.invertY) return;
+            saveGyro(g -> g.withInversion(g.invertX, checked));
+        });
+        body = savedTouchBody;
         editTouch = button("Edit touch layout", () -> {
             Intent editor = new Intent(this, TouchLayoutActivity.class).setData(displayTree);
             startActivity(TouchStore.attach(editor, touch));
@@ -225,30 +254,61 @@ public final class SettingsActivity extends Page {
         touchStatus.setPadding(0, dp(6), 0, 0);
     }
 
-    private void saveOpacity(int value) {
-        if (touch == null || value == touch.opacity) return;
-        saveTouch(current -> new TouchSettings(current.layout, current.horizontal, current.vertical,
-                current.deadZone, current.menuTaps, value));
+    private Slider touchSlider(String title, int min, int max, View preview, IntConsumer save) {
+        Slider slider = new Slider(title, min, max, preview);
+        slider.bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            @Override public void onProgressChanged(SeekBar view, int value, boolean fromUser) {
+                if (preview != null) preview.setAlpha(value / 100f);
+                slider.describe(value == 0 ? "0% · Hidden" : value + "%");
+                if (fromUser && !dragging) save.accept(value); // Keyboard or accessibility.
+            }
+            @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar view) {
+                dragging = false;
+                save.accept(view.getProgress());
+            }
+        });
+        return slider;
+    }
+
+    private void showTouch(TouchSettings settings) {
+        menuTaps.setChecked(settings.menuTaps);
+        gyro.setChecked(settings.gyro.enabled);
+        gyroMode.setText("Gyro mode: " + GYRO_MODES[settings.gyro.mode]);
+        gyroInvertX.setChecked(settings.gyro.invertX);
+        gyroInvertY.setChecked(settings.gyro.invertY);
+        menuTaps.jumpDrawablesToCurrentState();
+        gyro.jumpDrawablesToCurrentState();
+        gyroInvertX.jumpDrawablesToCurrentState();
+        gyroInvertY.jumpDrawablesToCurrentState();
+        opacity.bar.setProgress(settings.opacity);
+        gyroHorizontal.bar.setProgress(settings.gyro.horizontal);
+        gyroVertical.bar.setProgress(settings.gyro.vertical);
+    }
+
+    private void touchMessage(String message) {
+        if (!hasGyro) message += (message.isEmpty() ? "" : "\n") + "This device has no gyroscope.";
+        showStatus(touchStatus, message);
+    }
+
+    private void saveGyro(java.util.function.UnaryOperator<TouchSettings.Gyro> edit) {
+        saveTouch(current -> current.withGyro(edit.apply(current.gyro)));
     }
 
     private void saveTouch(java.util.function.UnaryOperator<TouchSettings> edit) {
         int read = touchRead;
         LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, displayTree, edit);
         if (op == null) {
-            menuTaps.setChecked(touch.menuTaps);
-            opacity.bar.setProgress(touch.opacity);
-            showStatus(touchStatus, BUSY);
+            showTouch(touch);
+            touchMessage(BUSY);
             return;
         }
         op.future.whenComplete((saved, failure) -> runOnUiThread(() -> {
             if (!resumed || read != touchRead) return;
-            if (failure == null) {
-                touch = saved;
-                lastMenuTaps = saved.menuTaps;
-            }
-            menuTaps.setChecked(touch.menuTaps);
-            opacity.bar.setProgress(touch.opacity);
-            showStatus(touchStatus, failure == null ? "" : LauncherWork.message(failure));
+            if (failure == null) touch = lastTouch = saved;
+            showTouch(touch);
+            touchMessage(failure == null ? "" : LauncherWork.message(failure));
             refreshUi();
         }));
         refreshUi();
@@ -257,23 +317,17 @@ public final class SettingsActivity extends Page {
     private void loadTouch() {
         int read = ++touchRead;
         touch = null;
-        opacity.bar.setProgress(TouchSettings.DEFAULT_OPACITY);
-        showStatus(touchStatus, displayTree == null ? "Choose a Player data folder to configure touch controls." : "");
+        showTouch(displayTree != null && displayTree.equals(lastTouchTree) ? lastTouch : TouchSettings.DEFAULT);
+        touchMessage(displayTree == null ? "Choose a Player data folder to configure touch controls." : "");
         if (displayTree == null) return;
-        menuTaps.setChecked(displayTree.equals(lastTouchTree) ? lastMenuTaps : TouchSettings.DEFAULT.menuTaps);
-        menuTaps.jumpDrawablesToCurrentState();
         TouchStore.load(this, displayTree).whenComplete((settings, failure) -> runOnUiThread(() -> {
             if (!resumed || read != touchRead) return;
             if (failure == null) {
-                touch = settings;
+                touch = lastTouch = settings;
                 lastTouchTree = displayTree;
-                lastMenuTaps = touch.menuTaps;
-                // Restore from disk without playing the animation reserved for user input.
-                menuTaps.setChecked(touch.menuTaps);
-                menuTaps.jumpDrawablesToCurrentState();
-                opacity.bar.setProgress(touch.opacity);
+                showTouch(touch);
             } else {
-                showStatus(touchStatus, LauncherWork.message(failure));
+                touchMessage(LauncherWork.message(failure));
             }
             refreshUi();
         }));
@@ -871,9 +925,18 @@ public final class SettingsActivity extends Page {
             touchNeedsReload = false;
             loadTouch();
         }
-        menuTaps.setEnabled(!busy && touch != null);
-        editTouch.setEnabled(!busy && touch != null);
-        opacity.setEnabled(!busy && touch != null);
+        boolean canEditTouch = !busy && touch != null;
+        menuTaps.setEnabled(canEditTouch);
+        editTouch.setEnabled(canEditTouch);
+        opacity.setEnabled(canEditTouch);
+        gyro.setEnabled(canEditTouch && hasGyro);
+        gyroControls.setVisibility(hasGyro && touch != null && gyro.isChecked() ? View.VISIBLE : View.GONE);
+        boolean canTuneGyro = canEditTouch && hasGyro && touch.gyro.enabled;
+        gyroMode.setEnabled(canTuneGyro);
+        gyroHorizontal.setEnabled(canTuneGyro);
+        gyroVertical.setEnabled(canTuneGyro);
+        gyroInvertX.setEnabled(canTuneGyro);
+        gyroInvertY.setEnabled(canTuneGyro);
         LauncherWork.Operation<Profile.Values> saved = Profile.SAVES.take();
         if (saved != null) saved.future.whenComplete((values, failure) -> {
             if (failure != null) {

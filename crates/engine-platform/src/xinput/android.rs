@@ -551,6 +551,19 @@ impl List {
         self.touch_enabled && !self.pads.iter().any(|p| !p.gone)
     }
 
+    #[cfg(any(target_os = "android", test))]
+    fn gyro_active(&self, mode: crate::gyro::Activation) -> bool {
+        use crate::gyro::Activation;
+        let Some(pad) = self.pads.iter().find(|pad| !pad.gone) else {
+            return self.touch.gyro_active(mode);
+        };
+        match mode {
+            Activation::Aim => pad.controls.left_trigger > 30, // Same threshold as PadState.
+            Activation::Always => true,
+            Activation::Look => self.touch.gyro_active(mode),
+        }
+    }
+
     fn update_touch_overlay(&self) {
         #[cfg(target_os = "android")]
         d3d9_wgpu::touch_pad::set_visible(self.touch_available());
@@ -590,6 +603,7 @@ impl List {
         {
             self.pads[at].gone = true;
             self.pads[at].wanted = (0, 0);
+            self.touch.clear();
             self.moved_from(at + 1);
             self.update_touch_overlay();
         }
@@ -686,21 +700,50 @@ impl PadList for AndroidPads {
 /// Releases all held controls and stops motors on all pads (window focus lost / activity suspended).
 pub fn release_all() {
     shared().release_all();
+    crate::gyro::reset();
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum TouchRoute {
+    Pad,
+    Gyro,
+    Pointer,
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn touch_event(event: &winit::event::Touch, size: (u32, u32)) -> bool {
+pub(crate) fn touch_event(event: &winit::event::Touch, size: (u32, u32)) -> TouchRoute {
     let mut list = shared().list();
-    list.touch_available() && list.touch.event(event, size)
+    if list.touch_available() {
+        if list.touch.event(event, size) {
+            return TouchRoute::Pad;
+        }
+    } else if crate::gyro::activation() == Some(crate::gyro::Activation::Look) {
+        return list
+            .touch
+            .gyro_event(event, size, d3d9_wgpu::touch_pad::menu());
+    }
+    TouchRoute::Pointer
 }
 
 /// Sample free look once on the main thread, not once per XInput query. An idle
 /// software pad still supplies zero so a later stick poll can't count a swipe twice.
 #[cfg(target_os = "android")]
-pub fn touch_camera_turn(menu: bool) -> Option<[f32; 2]> {
-    let mut list = shared().list();
-    let turn = list.touch.take_camera_turn(menu);
-    (!menu && list.touch_available()).then_some(turn.unwrap_or_default())
+pub fn camera_turn(menu: bool, look: &mut engine_core::android_look::AndroidLook) {
+    let (swipe, activated) = {
+        let mut list = shared().list();
+        let turn = list.touch.take_camera_turn(menu);
+        let swipe = (!menu && list.touch_available()).then_some(turn.unwrap_or_default());
+        let Some(mode) = crate::gyro::activation() else {
+            return look.begin_frame(swipe, None);
+        };
+        (swipe, list.gyro_active(mode))
+    };
+    let active = !menu
+        && activated
+        && !crate::console_editor::is_open()
+        && !crate::text_editor::is_open()
+        && !d3d9_wgpu::is_suspended();
+    look.begin_frame(swipe, crate::gyro::take(active));
 }
 
 #[cfg(target_os = "android")]
@@ -1299,6 +1342,26 @@ fn vibrate_slot(env: &mut jni::Env<'_>, slot: &VibratorSlot, amp: u8) -> bool {
 mod tests {
     use super::*;
     use crate::xinput::buttons;
+
+    #[test]
+    fn gyro_follows_the_first_connected_controller_without_requiring_touch() {
+        use crate::gyro::Activation::*;
+        let layout = AxisLayout::of(&standard_ranges());
+        let mut list = List::default();
+        assert!(list.gyro_active(Always));
+        list.add(Pad::new(1, 1, layout, Vibrators::None));
+        list.add(Pad::new(2, 2, layout, Vibrators::None));
+        list.pads[1].controls.left_trigger = 255;
+        list.pads[0].controls.left_trigger = 30;
+        assert!(list.gyro_active(Always));
+        assert!(!list.gyro_active(Aim));
+        list.pads[0].controls.left_trigger = 31;
+        assert!(list.gyro_active(Aim));
+        list.mark_gone(1);
+        assert!(list.gyro_active(Aim));
+        list.mark_gone(2);
+        assert!(!list.gyro_active(Aim));
+    }
 
     fn range(axis: u32, min: f32, max: f32) -> AxisRange {
         AxisRange { axis, min, max }

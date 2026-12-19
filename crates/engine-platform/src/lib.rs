@@ -108,6 +108,7 @@ pub mod dshow;
 pub mod dsound;
 pub mod files;
 pub mod game_io;
+pub mod gyro;
 pub mod host_paths;
 pub mod ini;
 pub mod library;

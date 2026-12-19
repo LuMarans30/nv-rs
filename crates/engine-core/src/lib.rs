@@ -62,6 +62,8 @@
 pub mod abi;
 #[cfg(test)]
 pub(crate) mod alloc_count;
+#[cfg(any(target_os = "android", test))]
+pub mod android_look;
 pub mod call_count;
 pub mod call_trace;
 pub mod census;

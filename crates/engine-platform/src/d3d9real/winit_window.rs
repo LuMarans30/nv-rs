@@ -1310,11 +1310,19 @@ impl ApplicationHandler for Layer {
                     }
                 }
                 #[cfg(target_os = "android")]
-                if crate::xinput::android::touch_event(&touch, (size.width, size.height)) {
-                    if touch.phase == TouchPhase::Started {
-                        input::pad_activity();
+                {
+                    use crate::xinput::android::{touch_event, TouchRoute};
+                    match touch_event(&touch, (size.width, size.height)) {
+                        TouchRoute::Pad => {
+                            if touch.phase == TouchPhase::Started {
+                                input::pad_activity();
+                            }
+                            return;
+                        }
+                        // Hold Look only gates the gyro; keep the selected input device.
+                        TouchRoute::Gyro => return,
+                        TouchRoute::Pointer => {}
                     }
-                    return;
                 }
                 // Outside the overlay, only the primary finger acts as the guest's mouse.
                 let at = (touch.location.x, touch.location.y);

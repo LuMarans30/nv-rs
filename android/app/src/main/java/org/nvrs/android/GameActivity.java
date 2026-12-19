@@ -5,9 +5,14 @@ import android.app.NativeActivity;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -27,7 +32,7 @@ import java.io.IOException;
 /** Runs in :game, not the launcher. Keep the driver and its files valid until the process exits. */
 public final class GameActivity extends NativeActivity {
     static final String MODDED = "org.nvrs.android.MODDED";
-    private static boolean prepared;
+    private static boolean prepared, gyroWanted;
     private static DriverStore.Guard driverInUse;
     private static ProfileSession profileInUse;
     private static PlayerDataTree playerData;
@@ -39,7 +44,14 @@ public final class GameActivity extends NativeActivity {
     private long textRevision;
     private boolean textMultiline;
     private boolean resumed;
+    private SensorManager sensors;
+    private Sensor gyro;
+    private HandlerThread gyroThread;
+    private GyroListener gyroListener;
 
+    private static native void nativeGyroSample(long timestampNs, float x, float y, float z,
+            float gx, float gy, float gz, int rotation);
+    private static native void nativeGyroReset();
     private static native boolean nativeSubmitConsoleLine(String line);
     private static native void nativeCloseConsoleEditor();
     private static native String nativeSubmitGameText(long session, long revision, String text);
@@ -64,6 +76,8 @@ public final class GameActivity extends NativeActivity {
                 String tuning = touch.horizontal + "," + touch.vertical + "," + touch.deadZone;
                 android.system.Os.setenv("NV_ANDROID_TOUCH_TUNING", tuning, true);
                 android.system.Os.setenv("NV_ANDROID_MENU_TAPS", touch.menuTaps ? "1" : "0", true);
+                gyroWanted = touch.gyro.enabled;
+                android.system.Os.setenv("NV_ANDROID_GYRO_TUNING", touch.gyro.tuning(), true);
                 profileInUse = ProfileSession.open(getFilesDir(), true);
                 LaunchLog.stage("opening game folder");
                 gameFiles = GameFolder.open(this);
@@ -98,11 +112,17 @@ public final class GameActivity extends NativeActivity {
         LaunchLog.stage("creating native activity");
         super.onCreate(state);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        if (gyroWanted) {
+            sensors = getSystemService(SensorManager.class);
+            if (sensors != null) gyro = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+            LaunchLog.line(gyro == null ? "gyro: no gyroscope" : "gyro: " + gyro.getName());
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (gyro != null) startGyro();
         LaunchLog.line("game resumed");
         showGameTextEditor();
         LaunchLog.line("audio: " + MediaOutput.describe(getSystemService(AudioManager.class)).replace('\n', ';'));
@@ -110,6 +130,7 @@ public final class GameActivity extends NativeActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        stopGyro();
         LaunchLog.line("game paused");
         nativeCloseConsoleEditor();
         dismissConsoleEditor();
@@ -118,9 +139,75 @@ public final class GameActivity extends NativeActivity {
     }
 
     @Override protected void onDestroy() {
+        stopGyro();
         LaunchLog.line("game activity destroyed");
         dismissGameTextEditor();
         super.onDestroy();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        // The notification shade and editor dialogs can take focus without pausing us.
+        if (gyroListener != null) gyroListener.setActive(focused && resumed);
+    }
+
+    private void startGyro() {
+        gyroThread = new HandlerThread("Gyro aiming");
+        gyroThread.start();
+        gyroListener = new GyroListener(getWindowManager().getDefaultDisplay().getRotation());
+        gyroListener.setActive(hasWindowFocus());
+        Handler handler = new Handler(gyroThread.getLooper());
+        if (!sensors.registerListener(gyroListener, gyro, SensorManager.SENSOR_DELAY_GAME, handler)) {
+            stopGyro();
+            LaunchLog.line("gyro: could not register listener");
+            return;
+        }
+        // Optional: if unavailable the native code uses the original screen axes.
+        Sensor gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (gravity != null) sensors.registerListener(gyroListener, gravity, SensorManager.SENSOR_DELAY_GAME, handler);
+    }
+
+    private void stopGyro() {
+        if (gyroListener == null) return;
+        gyroListener.setActive(false);
+        sensors.unregisterListener(gyroListener);
+        gyroThread.quit();
+        gyroListener = null;
+        gyroThread = null;
+    }
+
+    // One instance per resume. Serialize the reset with delivery so an in-flight
+    // callback from an old registration cannot add motion after pause or focus loss.
+    private static final class GyroListener implements SensorEventListener {
+        private final int rotation;
+        private boolean active;
+        private float gx, gy, gz;
+        private long gravityNs;
+
+        GyroListener(int rotation) { this.rotation = rotation; }
+
+        synchronized void setActive(boolean active) {
+            this.active = active;
+            gravityNs = 0;
+            nativeGyroReset();
+        }
+
+        @Override public synchronized void onSensorChanged(SensorEvent event) {
+            if (!active) return;
+            float[] values = event.values;
+            if (event.sensor.getType() == Sensor.TYPE_GRAVITY) {
+                gx = values[0];
+                gy = values[1];
+                gz = values[2];
+                gravityNs = event.timestamp;
+                return;
+            }
+            boolean fresh = gravityNs != 0 && Math.abs(event.timestamp - gravityNs) < 250_000_000L;
+            nativeGyroSample(event.timestamp, values[0], values[1], values[2],
+                    fresh ? gx : 0, fresh ? gy : 0, fresh ? gz : 0, rotation);
+        }
+
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     }
 
     // A separate window keeps the IME from resizing the NativeActivity surface.

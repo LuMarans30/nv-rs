@@ -1,7 +1,7 @@
 //! A finger keeps its original control until lift. Only D-pad directions slide into
 //! one another. Gameplay gestures never capture the centre of an open menu.
 
-use super::{axis_unit, Controls};
+use super::{axis_unit, Controls, TouchRoute};
 use d3d9_wgpu::touch_pad::{self, hit, layout, scale, Control, Feedback, COUNT};
 use std::time::Instant;
 use winit::event::{DeviceId, Touch, TouchPhase};
@@ -74,6 +74,7 @@ impl Tuning {
 pub(super) struct TouchPad {
     tuning: Tuning,
     fingers: [Option<Finger>; COUNT],
+    gyro_finger: Option<Id>,
     // A quick down/up between game polls must still be visible on the next poll.
     taps: [bool; COUNT],
     look_delta: (f32, f32),
@@ -100,6 +101,7 @@ fn stick(dx: f32, dy: f32, radius: f32) -> (f32, f32) {
 impl TouchPad {
     pub(super) fn clear(&mut self) {
         self.fingers.fill(None);
+        self.gyro_finger = None;
         self.taps.fill(false);
         self.look_delta = (0., 0.);
         self.camera_delta = (0., 0.);
@@ -204,6 +206,40 @@ impl TouchPad {
                 !f.sampled && touch.phase == TouchPhase::Ended && !matches!(b.control, Move | Look);
         }
         true
+    }
+
+    /// Hold Look with the software pad hidden. Do not feed this gesture into
+    /// XInput or accumulate swipe travel while a controller owns the stick.
+    pub(super) fn gyro_event(&mut self, touch: &Touch, size: (u32, u32), menu: bool) -> TouchRoute {
+        let id = (touch.device_id, touch.id);
+        if touch.phase == TouchPhase::Started
+            && !menu
+            && self.gyro_finger.is_none()
+            && touch.location.x >= f64::from(size.0) * 0.5
+        {
+            self.gyro_finger = Some(id);
+        }
+        if self.gyro_finger != Some(id) {
+            return TouchRoute::Pointer;
+        }
+        if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.gyro_finger = None;
+        }
+        TouchRoute::Gyro
+    }
+
+    /// Use live finger ownership, not a queued tap or the most recent stick delta.
+    /// A stationary Look finger keeps aiming; lifting or cancelling stops it.
+    pub(super) fn gyro_active(&self, mode: crate::gyro::Activation) -> bool {
+        use crate::gyro::Activation;
+        match mode {
+            Activation::Aim => self.fingers[Control::LT as usize].is_some(),
+            Activation::Always => true,
+            Activation::Look => {
+                self.gyro_finger.is_some()
+                    || self.fingers[Control::Look as usize].is_some_and(|f| f.swipe)
+            }
+        }
     }
 
     /// At 100%, a horizontal swipe of half the landscape view height turns 180 degrees.
@@ -314,6 +350,62 @@ mod tests {
         for v in [-1., -0.2, 0., 0.5, 1.] {
             assert_eq!(stock.movement_axis(v), v);
         }
+    }
+
+    #[test]
+    fn gyro_hold_look_with_controller_ignores_menus_and_does_not_swipe() {
+        use crate::gyro::Activation::Look;
+        let mut pad = TouchPad::default();
+        let size = (780, 360);
+        use TouchRoute::{Gyro, Pointer};
+        assert_eq!(
+            pad.gyro_event(&touch(0, Started, 600., 100.), size, true),
+            Pointer
+        );
+        assert_eq!(
+            pad.gyro_event(&touch(0, Started, 100., 100.), size, false),
+            Pointer
+        );
+        assert_eq!(
+            pad.gyro_event(&touch(1, Started, 600., 100.), size, false),
+            Gyro
+        );
+        assert_eq!(
+            pad.gyro_event(&touch(1, Moved, 200., 100.), size, false),
+            Gyro
+        );
+        assert!(pad.gyro_active(Look));
+        assert_eq!(pad.take_camera_turn(false), None);
+        assert_eq!(
+            pad.gyro_event(&touch(1, Ended, 200., 100.), size, true),
+            Gyro
+        );
+        assert!(!pad.gyro_active(Look));
+    }
+
+    #[test]
+    fn gyro_activation_tracks_held_controls_not_taps_or_menu_sticks() {
+        use crate::gyro::Activation::*;
+        let mut pad = TouchPad::default();
+        let size = (780, 360);
+        let buttons = layout(780., 360.);
+        let lt = buttons[Control::LT as usize];
+        let look = buttons[Control::Look as usize];
+        assert!(pad.gyro_active(Always));
+        assert!(!pad.gyro_active(Aim));
+        assert!(pad.handle(&touch(0, Started, lt.x, lt.y), size, false));
+        assert!(pad.gyro_active(Aim));
+        assert!(!pad.gyro_active(Look));
+        assert!(pad.handle(&touch(1, Started, 450., 210.), size, false));
+        assert!(pad.gyro_active(Look));
+        assert!(pad.handle(&touch(0, Ended, lt.x, lt.y), size, false));
+        assert!(!pad.gyro_active(Aim));
+        pad.sample(Instant::now(), false);
+        assert!(pad.gyro_active(Look));
+        assert!(pad.handle(&touch(1, Cancelled, 450., 210.), size, false));
+        assert!(!pad.gyro_active(Look));
+        assert!(pad.handle(&touch(2, Started, look.x, look.y), size, true));
+        assert!(!pad.gyro_active(Look));
     }
 
     #[test]

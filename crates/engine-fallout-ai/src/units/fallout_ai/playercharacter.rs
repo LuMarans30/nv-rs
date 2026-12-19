@@ -8435,7 +8435,8 @@ fn apply_look_input(
     // `0x945644`, `0x9456F0`, `0x945710`) unless JIP LN NVSE's `SetDeadZoneRS` rewrote them.
     let dead_zone = e.pad_dead_zone_right();
     e.call(0x004b_7210, &args![]);
-    if e.call(0x004b_71d0, &args![]).u8() != 0 {
+    let using_pad = e.call(0x004b_71d0, &args![]).u8() != 0;
+    if using_pad {
         if e.mem.u8(SECOND_STICK_FLAG) != 0 {
             let mut right_x = e.call(0x00a2_3390, &args![input, 0u32, 0xau32]).i32();
             if e.call(0x00ec_7d40, &args![right_x]).i32() < dead_zone {
@@ -8528,23 +8529,20 @@ fn apply_look_input(
                 pitch = pitch.wrapping_neg();
             }
         }
-        // A touchscreen swipe is displacement, not a held stick. Convert its angle
-        // to the counts below, before inversion, aiming scale and movement locks.
-        // Keep the stick path for vanity/zoom and for physical controllers.
-        #[cfg(target_os = "android")]
-        if e.mem.u8(SECOND_STICK_FLAG) == 0 && e.mem.u8(FREE_CAMERA_FLAG) == 0 {
-            if let Some([dx, dy]) = e.touch_look.take() {
-                let sensitivity = setting_float(e, 0x011e_0a6c);
-                if sensitivity > 0.0 {
-                    yaw = (dx / sensitivity).round() as i32;
-                    pitch = (dy / sensitivity).round() as i32;
-                }
-            }
-        }
     } else {
         yaw = e.call(0x00a2_39e0, &args![input, 1u32]).i32();
         pitch = e.call(0x00a2_39e0, &args![input, 2u32]).i32();
         zoom = e.call(0x00a2_39e0, &args![input, 3u32]).i32();
+    }
+    // Only the emulated stick is replaced by swipe travel. Add gyro to normal
+    // gameplay look before inversion, aiming scale and movement locks.
+    #[cfg(target_os = "android")]
+    if e.android_look.pending()
+        && e.mem.u8(SECOND_STICK_FLAG) == 0
+        && e.mem.u8(FREE_CAMERA_FLAG) == 0
+    {
+        let sensitivity = setting_float(e, 0x011e_0a6c);
+        [yaw, pitch] = e.android_look.counts([yaw, pitch], using_pad, sensitivity);
     }
     let invert = e.call(SETTING_BYTE_GETTER, &args![0x011e_0a5cu32]).u32();
     if e.mem.u8(invert) != 0 {

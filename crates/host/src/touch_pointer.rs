@@ -75,7 +75,7 @@ pub(crate) fn sample_touch(e: &mut Engine) {
     let in_game =
         e.mem.is_mapped(MANAGER_SINGLETON) && e.mem.u32(MANAGER_SINGLETON) != 0 && !menu_open(e);
     d3d9_wgpu::touch_pad::set_menu(!in_game);
-    e.touch_look = engine_platform::xinput::android::touch_camera_turn(!in_game);
+    engine_platform::xinput::android::camera_turn(!in_game, &mut e.android_look);
 }
 
 /// [`pad_in_use_for_menus`] with the window layer's menu input mode.

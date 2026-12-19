@@ -150,7 +150,7 @@ public final class TouchLayoutActivity extends Activity {
         String layout = String.join(";", edits);
         int x = horizontal.getProgress(), y = vertical.getProgress(), dead = deadZone.getProgress();
         LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, getIntent().getData(),
-                current -> new TouchSettings(layout, x, y, dead, current.menuTaps, current.opacity));
+                current -> new TouchSettings(layout, x, y, dead, current.menuTaps, current.opacity, current.gyro));
         if (op == null) Toast.makeText(this, "Another operation is in progress. Try again.", Toast.LENGTH_SHORT).show();
         else watchSave(op);
     }
