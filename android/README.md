@@ -74,18 +74,32 @@ You can move, look and hold buttons at the same time. Slide across the D-pad to 
 
 ## Mods
 
+**Home → System status** shows your **Mod profile** count. In **Mod Manager**, expand **Built-in engine features** under **Installed mods** to see what the engine already includes. These features don't count as managed mods. With the default **fixes** preset, nv-rs includes xNVSE, JIP LN NVSE, UI Organizer (UIO), the Strip water fix and its own high-FPS timing fixes. You don't need New Vegas Tick Fix (NVTF) for frame timing or the 4GB Patcher for the game's 4 GB address space.
+
+**JohnnyGuitar NVSE support is partial:** only editor IDs and JIP LN co-save corrections are enabled by default. Most other Windows DLL plugins don't load.
+
 **Mod Manager → Open in Files** takes you straight to `mods/`, which is created when you choose your Player data folder. Put one folder per mod there. Both layouts work:
 
 - `mods/My Mod/MyMod.esp`
 - `mods/My Mod/Data/MyMod.esp`. If a mod contains a `Data/` folder, only its contents are used
 
-You can also tap **Add mod** to unpack a local ZIP or 7z into `mods/`. Archives that need an installer with choices or scripts aren't supported.
+Tap **Add mod** to choose a local ZIP, 7z or `.fomod` archive. Plain Data archives unpack directly into `mods/`. If an install matches an existing mod folder by name (ignoring case), choose **Cancel** or **Overwrite**. Overwrite replaces the entire folder, including manual edits, but keeps its file priority and enabled state.
+
+To install from **Nexus Mods**, choose a Player data folder first. On a Fallout: New Vegas file page in your Android browser, choose **Mod manager download**, then open the `nxm://newvegas/mods/…/files/…` link with **nv-rs**. Check the mod and file IDs and tap **Install**. If no key is saved, paste a [personal Nexus API key](https://www.nexusmods.com/users/myaccount?tab=api) from the same account and tap **Save & install**. The download goes straight into the normal installer. Nexus imports use the mod title when available, unless a FOMOD installer supplies its own name. If the link expires, request a new one on Nexus. If your browser blocks external apps, use **Manual download** and **Add mod** instead.
+
+Use **Settings → Nexus Mods** above **Maintenance** to set, replace, or forget the key. **Cancel** discards your edits without changing a saved key. The app encrypts the API key with AES-256-GCM using a key in Android Keystore. Only the encrypted record is saved in app-private preferences, not in Player data. Existing plaintext keys are migrated on the first successful read in Settings or a Nexus download. The app uses the Internet permission to request a download URL from Nexus and stream the archive. Local imports still work offline.
+
+If the archive contains `fomod/ModuleConfig.xml`, the Mod Manager opens an installer. Choose options and tap **Next**. Later steps can depend on earlier choices, files in the game's `Data/` folder and enabled mods. The installer checks the base profile's `plugins.txt` to distinguish active and inactive plugins. Official masters and plugins supplied by enabled mods count as active. Tap **Back** to change a choice or **Cancel** to leave without adding the mod. On the review page, check the file count, unpacked size and any warnings, then tap **Install**. Installers without questions go straight to review.
+
+Keep enough internal storage free for the archive and selected files while installing. Starting Play, starting a local import, or successfully importing another archive from Nexus clears an unfinished installer. A failed Nexus download leaves it intact. Installers that require running `script.cs` aren't supported.
+
+**Unsupported DLLs:** Local and Nexus imports stop before the installer opens if the archive contains an unsupported Windows DLL, even in an optional component. A reference to a DLL supplied separately does not count. Existing mods and folders copied manually in Files are still checked on **Play**. Tap a flagged mod (⚠) → **View warnings** for the file paths. After deeper edits, use **Settings → Maintenance → Re-scan mods**, then **Play**.
 
 An enabled `.esp` doesn't mean its Windows DLL is running. For example, FOV Slider relies on commands from `MCM.dll` that nv-rs doesn't provide. The default **fixes** preset keeps your previous field of view if a script tries to set it to zero after VATS. This doesn't enable MCM. To allow the original writes, set `bNVSEFOVGuard=0` under `[nv-rs Fixes]` in `Fallout.ini`.
 
 Enabled mods are layered over the base game. Two kinds of order matter:
 
-- **File priority** follows the Mod Manager list: lower enabled mods override matching files above them. Drag a mod's handle (or tap its name for move actions) to reorder. The order is saved in `mods/.nv-rs-order`.
+- **File priority** follows the Mod Manager list: lower enabled mods override matching files above them. New installs go at the bottom of the list. Drag a mod's handle (or tap its name for move actions) to reorder. The order is saved in `mods/.nv-rs-order`.
 - **Plugin load order** uses the `.esm`/`.esp` files' modification times, not the Mod Manager list. **Add mod** doesn't preserve archive timestamps. If a mod needs specific plugin timestamps, extract it with a tool that preserves them and put the folder in `mods/`.
 
 ## Updating files
