@@ -82,6 +82,9 @@ public final class SettingsActivity extends Page {
     private Button choosePlayer, openPlayer;
     private boolean rejectedGamePicker;
     private String lastGameLabel, lastPlayerLabel, lastDriverSummary;
+    private NexusKey nexusKey;
+    private LinearLayout nexusActions, nexusEditing;
+    private Button editNexusKey, forgetNexusKey;
 
     @Override
     public void onCreate(Bundle state) {
@@ -93,6 +96,7 @@ public final class SettingsActivity extends Page {
         touchSection();
         displaySection(state);
         driverSection();
+        nexusSection();
         maintenanceSection();
         if (state == null && getIntent().getBooleanExtra(CHOOSE_PLAYER_DATA, false)) pickPlayerData();
     }
@@ -145,6 +149,37 @@ public final class SettingsActivity extends Page {
         openPlayer.setVisibility(location.tree == null ? View.GONE : View.VISIBLE);
         openPlayer.setEnabled(!busy);
         rescanMods.setEnabled(!busy && location.tree != null);
+    }
+
+    private void nexusSection() {
+        section("Nexus Mods");
+        nexusKey = new NexusKey(this);
+        body.addView(nexusKey, new LinearLayout.LayoutParams(-1, -2));
+        nexusActions = buttonRow();
+        editNexusKey = rowButton(nexusActions, "Set key", () -> showNexusEditor(true));
+        forgetNexusKey = rowButton(nexusActions, "Forget key", () -> {
+            NexusKey.forget(this);
+            showNexusEditor(false);
+        });
+        nexusEditing = buttonRow();
+        rowButton(nexusEditing, "Cancel", () -> showNexusEditor(false));
+        Button save = rowButton(nexusEditing, "Save", () -> {
+            if (nexusKey.save() != null) showNexusEditor(false);
+        });
+        save.setFilterTouchesWhenObscured(true);
+        showNexusEditor(false);
+    }
+
+    private void showNexusEditor(boolean editing) {
+        boolean saved = nexusKey.hasStoredKey();
+        int secure = android.view.WindowManager.LayoutParams.FLAG_SECURE;
+        if (editing) getWindow().addFlags(secure);
+        nexusActions.setVisibility(editing ? View.GONE : View.VISIBLE);
+        nexusEditing.setVisibility(editing ? View.VISIBLE : View.GONE);
+        editNexusKey.setText(saved ? "Replace key" : "Set key");
+        forgetNexusKey.setVisibility(saved ? View.VISIBLE : View.GONE);
+        nexusKey.setEditing(editing, saved);
+        if (!editing) getWindow().clearFlags(secure);
     }
 
     private void maintenanceSection() {
@@ -990,6 +1025,8 @@ public final class SettingsActivity extends Page {
     @Override
     protected void onResume() {
         super.onResume();
+        // Returning from Get key should leave the inline editor open.
+        if (nexusEditing.getVisibility() != View.VISIBLE) showNexusEditor(false);
         resumed = true;
         touchNeedsReload = true;
         displayNeedsReload = true;

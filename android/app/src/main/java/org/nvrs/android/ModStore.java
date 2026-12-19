@@ -282,8 +282,10 @@ final class ModStore {
     private static Change install(Context app, File files, Archive archive, PlayerDataTree tree,
             LauncherWork.Operation<?> op) throws IOException {
         Uri mods = tree.prepareModsFolder(); // Verify the destination and reclaim abandoned uploads first.
+        // External links can interrupt another installer. Keep it until this import succeeds.
+        boolean external = archive instanceof NexusDownload;
         String player = tree.treeUri().toString();
-        ModStage stage = ModStage.begin(files.toPath(), player);
+        ModStage stage = external ? ModStage.create(files.toPath(), player) : ModStage.begin(files.toPath(), player);
         Change result = null;
         try {
             String name;
@@ -313,6 +315,10 @@ final class ModStore {
             result = new Change(stage.token, null);
             return result;
         } finally {
+            if (external && result != null) {
+                try { stage.reclaimOthers(); }
+                catch (IOException e) { android.util.Log.w("nv-rs", "Old installer cleanup deferred", e); }
+            }
             if (result == null || result.installer == null) stage.discard();
         }
     }

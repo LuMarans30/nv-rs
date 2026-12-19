@@ -359,6 +359,14 @@ public final class ModManagerActivity extends Page {
         }
     }
 
+    static boolean installNexus(NexusActivity context, NexusDownload download) {
+        LauncherWork.Operation<ModStore.Change> op = ModStore.start(context, "install", "", download);
+        if (op == null) return false;
+        outcome = null;
+        observe(op, "install", null, pendingInstaller);
+        return true;
+    }
+
     private void change(String action, String key, Uri archive, boolean optimistic) {
         LauncherWork.Operation<ModStore.Change> op = ModStore.start(this, action, key, ModStore.localArchive(archive));
         if (op == null) {

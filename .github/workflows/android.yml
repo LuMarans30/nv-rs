@@ -48,6 +48,11 @@ jobs:
           classes=$(mktemp -d)
           javac -d "$classes" android/app/src/main/java/org/nvrs/android/DriverArchive.java android/tests/DriverArchiveTest.java
           java -cp "$classes" org.nvrs.android.DriverArchiveTest
+      - name: Test Android Nexus links on the host
+        run: |
+          classes=$(mktemp -d)
+          javac -d "$classes" android/app/src/main/java/org/nvrs/android/NexusLink.java android/tests/NexusLinkTest.java
+          java -cp "$classes" org.nvrs.android.NexusLinkTest
       - name: Test the Android profile lock on the host
         run: |
           classes=$(mktemp -d)

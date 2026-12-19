@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="nv-rs" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
@@ -10,6 +11,15 @@
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".TouchLayoutActivity" android:exported="false" android:screenOrientation="landscape" android:theme="@style/GameTheme" />
         <activity android:name=".ModManagerActivity" android:exported="false" />
+        <activity android:name=".NexusActivity" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nxm" android:host="newvegas" android:pathPrefix="/mods/" />
+                <data android:host="falloutnv" />
+            </intent-filter>
+        </activity>
         <activity android:name=".FomodInstallActivity" android:exported="false" />
         <activity android:name=".GameActivity" android:process=":game" android:exported="false" android:theme="@style/GameTheme" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="nv_android" />
