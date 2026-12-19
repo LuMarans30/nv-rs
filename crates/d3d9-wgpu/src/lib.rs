@@ -49,6 +49,7 @@ pub mod scene_light;
 pub mod shot;
 pub mod sm;
 pub mod state;
+pub mod stereo;
 pub mod sun_shadow;
 pub mod touch_pad;
 mod window;

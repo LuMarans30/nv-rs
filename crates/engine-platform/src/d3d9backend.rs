@@ -1355,7 +1355,8 @@ impl RealBackend {
             }
             // The sun shadows' frame (`d3d9_wgpu::sun_shadow`): the same.
             Cmd::SetTransform { state, .. }
-                if state == d3d9_wgpu::sun_shadow::VIEW_STATE
+                if state == d3d9_wgpu::stereo::STATE
+                    || state == d3d9_wgpu::sun_shadow::VIEW_STATE
                     || state == d3d9_wgpu::sun_shadow::BEGIN_STATE
                     || state == d3d9_wgpu::sun_shadow::WORLD_STATE
                     || state == d3d9_wgpu::scene_light::SWITCH_STATE => {}

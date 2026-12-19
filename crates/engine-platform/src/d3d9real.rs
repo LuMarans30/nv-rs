@@ -970,14 +970,16 @@ pub(super) fn frame_reader() -> Option<fn(&Engine) -> Option<SceneView>> {
 
 /// The frame draw's port-added point ([`engine_core::world_drawn`], installed by
 /// [`want_scene_light`] and [`want_lighting_switch`]): the camera and sun recorded on the game's
-/// device while the frame has the ambient occlusion on.
+/// device. The switchable wgpu path installs this reader even with lighting off.
+/// Stereo needs this specific marker, not the later depth clears used by lighting.
 fn world_drawn(e: &mut Engine) {
-    if let Some(read) = SCENE_LIGHT
-        .get()
-        .copied()
-        .filter(|_| d3d9_wgpu::scene_light::enabled())
-    {
-        world_drawn_lit(e, read);
+    let Some(&read) = SCENE_LIGHT.get() else {
+        return;
+    };
+    let ao = d3d9_wgpu::scene_light::enabled();
+    let stereo = d3d9_wgpu::stereo::requested().is_some() && wgpu_draws();
+    if ao || stereo {
+        world_drawn_lit(e, read, ao, stereo);
     }
 }
 
@@ -1100,20 +1102,19 @@ pub(super) fn clear_words(
 
 /// [`world_drawn`] with the reader `read`, under the device lock: on the game's device (the
 /// first the backend has; none before the game makes it).
-fn world_drawn_lit(e: &mut Engine, read: fn(&Engine) -> Option<SceneView>) {
+fn world_drawn_lit(e: &mut Engine, read: fn(&Engine) -> Option<SceneView>, ao: bool, stereo: bool) {
     let _device = engine_core::real_threads::device_guard(e);
     let Some(this) = real(e).devices.first().map(|(d, _)| *d) else {
         return;
     };
-    record_scene_light(e, this, read);
-}
-
-/// Records the frame's camera and sun as `read` finds them, for the backend's new lighting
-/// (`SetTransform` of `d3d9_wgpu::scene_light::STATE`) on the device `this`, at the run's strength;
-/// nothing when the game has no usable camera.
-fn record_scene_light(e: &mut Engine, this: u32, read: fn(&Engine) -> Option<SceneView>) {
-    if let Some(m) = scene_light_words(read(e).as_ref()) {
+    let Some(m) = scene_light_words(read(e).as_ref()) else {
+        return;
+    };
+    if ao {
         record_words(e, this, &[(d3d9_wgpu::scene_light::STATE, m)]);
+    }
+    if stereo {
+        record_words(e, this, &[(d3d9_wgpu::stereo::STATE, m)]);
     }
 }
 
@@ -4702,12 +4703,12 @@ mod tests {
         )))));
         let take = || std::mem::take(&mut *seen.lock().unwrap());
         // No device yet (the main menu's start): nothing.
-        world_drawn_lit(&mut e, stub_view);
+        world_drawn_lit(&mut e, stub_view, true, false);
         assert!(take().is_empty());
         real(&mut e).devices.push((DEVICE, None));
         let state = d3d9_wgpu::scene_light::STATE;
         let strength = |e: &mut Engine| {
-            world_drawn_lit(e, stub_view);
+            world_drawn_lit(e, stub_view, true, false);
             let got = take();
             assert_eq!(got.len(), 1, "{got:?}");
             assert_eq!(got[0].0, state);
@@ -4722,8 +4723,19 @@ mod tests {
         let chosen = strength(&mut e);
         SCENE_LIGHT_STRENGTH.store(was, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(chosen, 0.85);
+        // Stereo alone must not enable AO, and both share the same camera words.
+        world_drawn_lit(&mut e, stub_view, false, true);
+        let stereo = take();
+        assert_eq!(stereo.len(), 1);
+        assert_eq!(stereo[0].0, d3d9_wgpu::stereo::STATE);
+        world_drawn_lit(&mut e, stub_view, true, true);
+        let both = take();
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].0, state);
+        assert_eq!(both[0].1, both[1].1);
+        assert_eq!(both[1], stereo[0]);
         // No usable camera: nothing.
-        world_drawn_lit(&mut e, |_| None);
+        world_drawn_lit(&mut e, |_| None, true, true);
         assert!(take().is_empty());
         // Never asked for in this binary: the frame draw's point records nothing.
         assert!(SCENE_LIGHT.get().is_none());
