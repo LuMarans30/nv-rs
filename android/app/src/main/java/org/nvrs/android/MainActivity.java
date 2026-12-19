@@ -13,7 +13,6 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -31,7 +30,7 @@ public final class MainActivity extends Page {
     private static final int CLIPBOARD_FALLBACK_CHARS = 48 * 1024;
     private static final long LOG_POLL_MS = 500L;
     private static final ExecutorService LOG_READER = Executors.newSingleThreadExecutor();
-    private Button play;
+    private PlayButton play;
     private TextView playHint, profileError, logView, logPath;
     private TextView statusGame, statusPlayer, statusDriver, statusMods;
     private LogScrollView logScroll;
@@ -49,8 +48,7 @@ public final class MainActivity extends Page {
     private final Runnable showSlowCheck = () -> {
         LauncherWork.Operation<?> active = LauncherWork.active();
         if (active == null || active.kind != LauncherWork.Kind.PLAYER_CHECK) return;
-        play.setEnabled(false);
-        play.setText("CHECKING…");
+        play.setState(PlayButton.State.BUSY, "CHECKING…");
     };
     private final Runnable logListener = () -> scheduleLogRefresh(false);
     private final Runnable logPoll = new Runnable() {
@@ -82,12 +80,9 @@ public final class MainActivity extends Page {
         troubleshootingSection();
 
         beginFooter();
-        play = primaryButton("PLAY", this::play);
-        ((LinearLayout.LayoutParams) play.getLayoutParams()).topMargin = 0;
-        play.setMinimumHeight(dp(56));
-        play.setTextSize(17.5f);
-        play.setLetterSpacing(0.12f);
-        play.setEnabled(false);
+        play = new PlayButton(this);
+        play.setOnClickListener(v -> play());
+        body.addView(play, new LinearLayout.LayoutParams(-1, -2));
         playHint = label("");
         playHint.setGravity(Gravity.CENTER_HORIZONTAL);
         playHint.setTextColor(AMBER_DIM);
@@ -449,7 +444,6 @@ public final class MainActivity extends Page {
         syncUpdates.removeCallbacks(updateSync);
         syncUpdates.removeCallbacks(showSlowCheck);
         if (launching) return;
-        if (!"PLAY".contentEquals(play.getText())) play.setText("PLAY");
 
         PlayerData.Location location = PlayerData.location(this);
         updateQuickStatusRows(location, state);
@@ -497,9 +491,10 @@ public final class MainActivity extends Page {
             }
         }
         boolean hasGame = GameFolder.canRead(this, GameFolder.selected(this));
+        boolean ready = cleanupError == null && hasGame && hasPlayerData;
+        play.setState(ready ? PlayButton.State.READY : PlayButton.State.DISABLED, "PLAY");
         showStatus(playHint, !hasGame ? "Choose a game folder in Settings to play."
                 : !hasPlayerData ? "Choose a Player data folder in Settings." : "");
-        play.setEnabled(cleanupError == null && hasGame && hasPlayerData);
         String problem = cleanupError != null ? cleanupError : PlayerData.checkError();
         showProfileError(problem);
         if (problem == null && hasGame && hasPlayerData) {
@@ -556,9 +551,10 @@ public final class MainActivity extends Page {
     }
 
     private void showBusy(String message) {
-        play.setEnabled(false);
-        if (!message.contentEquals(playHint.getText())) playHint.setText(message);
-        playHint.setVisibility(View.VISIBLE);
+        String clean = message == null ? ""
+                : message.replace("…", "").trim().toUpperCase(java.util.Locale.ROOT);
+        play.setState(PlayButton.State.BUSY, clean.isEmpty() ? "PREPARING…" : clean + "…");
+        playHint.setVisibility(View.GONE);
         profileError.setVisibility(View.GONE);
     }
 }

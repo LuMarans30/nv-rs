@@ -73,7 +73,7 @@ abstract class Page extends Activity {
     static final int AMBER_BRIGHT = Color.rgb(255, 214, 122);
     static final int AMBER_BODY = Color.rgb(218, 162, 64);
     static final int AMBER_DIM = Color.rgb(184, 132, 48);
-    static final int AMBER_DISABLED = Color.rgb(120, 88, 36);
+    static final int AMBER_DISABLED = Color.rgb(150, 112, 46);
     static final int ERROR_INK = Color.rgb(255, 118, 84);
     static final int DIALOG_THEME = android.R.style.Theme_Material_Dialog_Alert;
 
@@ -157,6 +157,7 @@ abstract class Page extends Activity {
 
         LinearLayout shell = new LinearLayout(activity);
         shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setClipChildren(false);
         shell.setBackground(new PipBoyBezelDrawable(
                 density, weather, bezelSide, bezelTop, screenBottom, cornerRadius, activeTab != null));
 
@@ -323,21 +324,46 @@ abstract class Page extends Activity {
         }
 
         private void updateLamps(long ms) {
+            int seed = selected.ordinal() * 977;
             if (fading != null) {
                 float remaining = Math.max(0f, 1f - ms / 170f);
                 fading.setEmission(remaining * remaining);
                 if (remaining == 0f) fading = null;
             }
-            // Fast electrical chatter over slower supply drift, independent of frame rate.
-            float level = 0.94f + 0.042f * noise(ms, 43) + 0.025f * noise(ms, 213);
+            // Fast electrical chatter over slower supply drift, staggered per lamp,
+            // independent of frame rate.
+            long t = ms + seed;
+            float level = 0.90f + 0.075f * noise(t, 37) + 0.040f * noise(t * 3, 173);
             if (striking && ms < 230) {
                 level -= 0.48f * Math.max(0f, 1f - ms / 40f);
                 level -= 0.46f * Math.max(0f, 1f - Math.abs(ms - 82) / 34f);
                 level -= 0.18f * Math.max(0f, 1f - Math.abs(ms - 161) / 42f);
-            } else if (sample((int) (ms / 400)) > 0.84f) {
-                level -= 0.20f * Math.max(0f, 1f - Math.abs(ms % 400 - 200) / 75f);
+            } else {
+                // Occasional isolated dip on a jittered schedule, plus rarer brownouts.
+                if (sample((int) (t / 520)) > 0.80f) {
+                    level -= 0.30f * Math.max(0f, 1f - Math.abs(ms % 520 - 260) / 80f);
+                }
+                level -= brownout(ms, seed);
             }
-            button(selected).setEmission(Math.min(1f, level));
+            button(selected).setEmission(Math.max(0.05f, Math.min(1f, level)));
+        }
+
+        /** Rare ~230ms brownout stutter: three sharp dips on a jittered schedule. */
+        private static float brownout(long ms, int seed) {
+            long window = 4700L;
+            int w = (int) (ms / window);
+            if (sample(w * 31 + seed) < 0.90f) return 0f;
+            long start = (long) ((sample(w * 31 + seed + 7) * 0.5f + 0.5f) * (window - 260));
+            long pos = ms % window - start;
+            if (pos < 0 || pos > 230) return 0f;
+            float dip = 0.55f * dipPulse(pos, 26, 20);
+            dip = Math.max(dip, 0.40f * dipPulse(pos, 78, 14));
+            dip = Math.max(dip, 0.62f * dipPulse(pos, 134, 28));
+            return dip;
+        }
+
+        private static float dipPulse(long pos, long at, long half) {
+            return Math.max(0f, 1f - Math.abs(pos - at) / (float) half);
         }
 
         private static float noise(long ms, int period) {
@@ -1511,6 +1537,8 @@ abstract class Page extends Activity {
         private final String title;
         private int emission;
         private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint washPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint litDomeCoolPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint socketGrimePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint spillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1518,6 +1546,10 @@ abstract class Page extends Activity {
         private final Paint litDomePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint collarGrainPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint collarAoPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint collarSpecklePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private Bitmap collarSpeckle;
+        private float collarSpecklePad;
         private final Paint outerLipArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint innerWallPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint innerBottomCatchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1537,6 +1569,8 @@ abstract class Page extends Activity {
         private final RectF focusRect = new RectF();
         private float cx, cy, ringR, domeR, glowR;
 
+        private static final float EMBER = 0.055f;
+
         PipBoyTabButton(Activity activity, float density, BitmapShader weatherShader, String title, boolean active) {
             super(activity);
             this.density = density;
@@ -1546,6 +1580,8 @@ abstract class Page extends Activity {
             spillPaint.setXfermode(add);
             litRingPaint.setXfermode(add);
             litDomePaint.setXfermode(add);
+            washPaint.setXfermode(add);
+            litDomeCoolPaint.setXfermode(add);
 
             setClickable(true);
             setFocusable(true);
@@ -1558,8 +1594,8 @@ abstract class Page extends Activity {
             labelPaint.setTextScaleX(0.80f);
             labelPaint.setLetterSpacing(0.06f);
             labelPaint.setTextAlign(Paint.Align.CENTER);
-            labelPaint.setColor(active ? Color.rgb(252, 232, 128) : Color.rgb(198, 178, 96));
-            labelPaint.setShadowLayer(active ? 2.4f * density : 1.1f * density, 0f,
+            labelPaint.setColor(Color.rgb(198, 178, 96));
+            labelPaint.setShadowLayer((active ? 2.4f : 1.1f) * density, 0f,
                     0.8f * density, active ? Color.argb(130, 255, 165, 30) : Color.rgb(16, 15, 10));
 
             collarGrainPaint.setShader(weatherShader);
@@ -1571,7 +1607,7 @@ abstract class Page extends Activity {
             outerLipArcPaint.setStyle(Paint.Style.STROKE);
             outerLipArcPaint.setStrokeCap(Paint.Cap.ROUND);
             outerLipArcPaint.setStrokeWidth(1.5f * density);
-            outerLipArcPaint.setColor(Color.argb(155, 230, 215, 171));
+            outerLipArcPaint.setColor(Color.argb(150, 230, 215, 171));
 
             innerWallPaint.setStyle(Paint.Style.STROKE);
             innerWallPaint.setStrokeWidth(2.1f * density);
@@ -1663,13 +1699,24 @@ abstract class Page extends Activity {
                     new int[] { 0xff70664d, 0xffa49771, 0xff4e4734, 0xff181611, 0xff393224 },
                     new float[] { 0f, 0.13f, 0.49f, 0.80f, 1f }, Shader.TileMode.CLAMP));
             litRingPaint.setShader(new RadialGradient(cx, cy, ringR,
-                    new int[] { 0xffad5b13, 0xffcd771c, 0x56ffb350, 0x12ff9d42 },
+                    new int[] { 0xff9c5a1c, 0xffb57322, 0x48e8a048, 0x12e09540 },
                     new float[] { 0.64f, 0.73f, 0.81f, 1f }, Shader.TileMode.CLAMP));
 
             litDomePaint.setShader(new RadialGradient(
                     cx - 0.5f * density, cy - 0.5f * density, domeR,
                     new int[] { 0xffc4d28e, 0xffc89a20, 0xffc53606 },
                     new float[] { 0f, 0.58f, 1f }, Shader.TileMode.CLAMP));
+
+            // Deep red-orange layer that shows through as the filament cools.
+            litDomeCoolPaint.setShader(new RadialGradient(
+                    cx - 0.5f * density, cy - 0.5f * density, domeR,
+                    new int[] { 0xffd06a20, 0xffa83408, 0xff6e1602 },
+                    new float[] { 0f, 0.6f, 1f }, Shader.TileMode.CLAMP));
+
+            // Wide additive wash: lets the lamp bleed above the plate onto the bezel.
+            washPaint.setShader(new RadialGradient(cx, cy, 64f * density,
+                    new int[] { 0x26ff981a, 0x12ff7a16, 0x00ff6510 },
+                    new float[] { 0f, 0.48f, 1f }, Shader.TileMode.CLAMP));
 
             domePaint.setShader(new RadialGradient(
                     cx - 0.8f * density, cy - 1.2f * density, domeR,
@@ -1683,6 +1730,65 @@ abstract class Page extends Activity {
 
             float pad = 2f * density;
             focusRect.set(pad, pad, w - pad, h - pad);
+
+            // Tarnish and contact grime: darkens the recesses, keeps the rim from reading polished.
+            collarAoPaint.setShader(new RadialGradient(cx, cy, ringR,
+                    new int[] { 0x00000000, 0x00000000, 0x28080604, 0x5a080604, 0xa0080604, 0xc8050403 },
+                    new float[] { 0f, 0.66f, 0.78f, 0.89f, 0.96f, 1f },
+                    Shader.TileMode.CLAMP));
+            collarSpecklePad = (float) Math.ceil(ringR + 2f * density);
+            collarSpeckle = createCollarSpeckle();
+        }
+
+        /** Pitting, oxide flecks and the odd bright scuff, confined to the cast collar. */
+        private Bitmap createCollarSpeckle() {
+            int size = (int) Math.ceil(collarSpecklePad * 2f);
+            int[] px = new int[size * size];
+            float inner = domeR + 0.6f * density;
+            float outer = ringR;
+            float band = outer - inner;
+            for (int y = 0; y < size; y++) {
+                float dy = y + 0.5f - collarSpecklePad;
+                for (int x = 0; x < size; x++) {
+                    float dx = x + 0.5f - collarSpecklePad;
+                    float r = (float) Math.sqrt(dx * dx + dy * dy);
+                    if (r < inner || r > outer) continue;
+                    float edge = Math.max(0f, 1f - Math.min(r - inner, outer - r) / (band * 0.28f));
+                    float fleck = sample(x * 131 + y * 593 + 17);
+                    float scuff = sample(x * 71 + y * 419 + 53);
+                    float shade = sample((x / 3) * 37 + (y / 3) * 101 + 3);
+                    int argb = 0;
+                    if (fleck > 0.58f) {
+                        int alpha = Math.min(150, (int) ((fleck - 0.58f) / 0.42f * 160f * (0.4f + 0.6f * edge)));
+                        argb = Color.argb(alpha, 48, 30, 16);
+                    } else if (scuff < -0.90f) {
+                        argb = Color.argb(52, 196, 176, 126);
+                    } else if (shade > 0.30f) {
+                        int alpha = Math.min(48, (int) ((shade - 0.30f) / 0.70f * 56f));
+                        argb = Color.argb(alpha, 30, 23, 15);
+                    }
+                    px[y * size + x] = argb;
+                }
+            }
+            return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888);
+        }
+
+        private static int blend(int a, int b, float t) {
+            return Color.rgb(
+                    Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t),
+                    Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t),
+                    Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
+        }
+
+        private void drawLabel(Canvas canvas, float em) {
+            float y = 18.5f * density;
+            if (isSelected()) {
+                float e = Math.max(0f, Math.min(1f, em));
+                labelPaint.setColor(blend(Color.rgb(176, 126, 46), Color.rgb(252, 232, 128), e));
+            } else {
+                labelPaint.setColor(Color.rgb(198, 178, 96));
+            }
+            canvas.drawText(title, cx, y, labelPaint);
         }
 
         @Override
@@ -1691,38 +1797,59 @@ abstract class Page extends Activity {
             if (ringR <= 0f)
                 return;
 
-            if (emission > 0) {
-                spillPaint.setAlpha(emission);
+            float em = emission / 255f;
+            // Inactive lamps keep a barely-there ember so the strip reads as powered.
+            float lit = Math.max(em, EMBER);
+            float spill = lit * lit;
+
+            if (spill > 0f) {
+                washPaint.setAlpha(Math.round(spill * 255f));
+                canvas.save();
+                canvas.scale(1f, 0.9f, cx, cy);
+                canvas.drawCircle(cx, cy, 64f * density, washPaint);
+                canvas.restore();
+
+                spillPaint.setAlpha(Math.round(spill * 255f));
                 canvas.save();
                 canvas.scale(1f, 0.66f, cx, cy);
                 canvas.drawCircle(cx, cy, 41f * density, spillPaint);
                 canvas.restore();
             }
-            canvas.drawText(title, cx, 18.5f * density, labelPaint);
+            drawLabel(canvas, em);
 
             canvas.drawCircle(cx, cy + 1.1f * density, ringR + 4.2f * density, socketGrimePaint);
-            if (emission > 0) {
-                glowPaint.setAlpha(emission);
-                canvas.drawCircle(cx, cy, glowR, glowPaint);
-            }
+            glowPaint.setAlpha(Math.round(lit * 255f));
+            canvas.drawCircle(cx, cy, glowR, glowPaint);
 
             // Sculpted, weathered cast-metal collar
             canvas.drawPath(collarPath, ringPaint);
             canvas.drawCircle(cx, cy, domeR + 1.1f * density, innerWallPaint);
-            if (emission > 0) {
-                litRingPaint.setAlpha(emission);
-                canvas.drawPath(collarPath, litRingPaint);
-            }
+            litRingPaint.setAlpha(Math.round(lit * 255f));
+            canvas.drawPath(collarPath, litRingPaint);
             canvas.drawPath(collarPath, collarGrainPaint);
-            canvas.drawArc(outerLipRect, 198f, 144f, false, outerLipArcPaint);
+            canvas.drawPath(collarPath, collarAoPaint);
+            if (collarSpeckle != null) {
+                canvas.drawBitmap(collarSpeckle, cx - collarSpecklePad, cy - collarSpecklePad,
+                        collarSpecklePaint);
+            }
+            // Worn highlight on the lip, broken into uneven segments.
+            outerLipArcPaint.setAlpha(150);
+            canvas.drawArc(outerLipRect, 201f, 50f, false, outerLipArcPaint);
+            outerLipArcPaint.setAlpha(78);
+            canvas.drawArc(outerLipRect, 259f, 33f, false, outerLipArcPaint);
+            outerLipArcPaint.setAlpha(112);
+            canvas.drawArc(outerLipRect, 302f, 29f, false, outerLipArcPaint);
             canvas.drawArc(innerCatchRect, 22f, 136f, false, innerBottomCatchPaint);
             canvas.drawCircle(cx, cy, domeR + 0.35f * density, seamPaint);
 
             // Only the light behind the glass flickers, never the reflection or texture.
             canvas.drawCircle(cx, cy, domeR, domePaint);
-            if (emission > 0) {
-                litDomePaint.setAlpha(emission);
-                canvas.drawCircle(cx, cy, domeR, litDomePaint);
+            litDomePaint.setAlpha(Math.round(lit * 255f));
+            canvas.drawCircle(cx, cy, domeR, litDomePaint);
+            int cool = Math.round(lit * (1f - lit) * 2f * 130f);
+            if (cool > 0) {
+                litDomeCoolPaint.setAlpha(cool);
+                canvas.drawCircle(cx, cy, domeR, litDomeCoolPaint);
             }
             canvas.drawCircle(cx, cy, domeR, domeGrainPaint);
             canvas.drawCircle(cx, cy, domeR, domeReflectPaint);
@@ -1732,6 +1859,7 @@ abstract class Page extends Activity {
             if (isPressed()) {
                 canvas.drawCircle(cx, cy, domeR, pressPaint);
             }
+
             if (isFocused()) {
                 canvas.drawRoundRect(focusRect, 3f * density, 3f * density, focusPaint);
             }
