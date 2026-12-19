@@ -94,7 +94,7 @@ public final class GameActivity extends NativeActivity {
                 Context app = getApplicationContext();
                 Handler main = new Handler(getMainLooper());
                 playerData.gameWrites(() -> main.post(() -> Toast.makeText(app,
-                        "Couldn't write player data. Check your selected folder before quitting.",
+                        "Couldn't save player data. Check the Player data folder and free storage.",
                         Toast.LENGTH_LONG).show()));
             } catch (IOException | android.system.ErrnoException e) {
                 LaunchLog.line("could not open the game's profile: " + e);

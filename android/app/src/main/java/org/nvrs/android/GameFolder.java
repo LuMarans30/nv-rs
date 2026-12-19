@@ -59,14 +59,14 @@ final class GameFolder {
     static LauncherWork.Operation<Void> chooseAsync(Context context, Uri tree, int flags) {
         Context app = context.getApplicationContext();
         return CHOICES.keep(LauncherWork.start(LauncherWork.Kind.GAME_CHOOSE, "Saving game folder…", op -> {
-            if (tree == null) throw new IOException("The picker did not return a folder.");
+            if (tree == null) throw new IOException("No folder was selected.");
             choose(app, tree, flags);
             return null;
         }));
     }
 
     private static synchronized void choose(Context context, Uri tree, int flags) throws IOException {
-        if ((flags & READ) == 0) throw new IOException("The picker did not grant read access to that folder.");
+        if ((flags & READ) == 0) throw new IOException("Read access to that folder was not granted.");
         ContentResolver resolver = context.getContentResolver();
         String hint = new GameDocumentTree(resolver, tree).pathHint();
         Uri previous = selected(context);
@@ -74,7 +74,7 @@ final class GameFolder {
         try {
             resolver.takePersistableUriPermission(tree, READ);
         } catch (SecurityException e) {
-            throw new IOException("Android could not keep access to that folder. Try choosing it again.", e);
+            throw new IOException("Android could not keep access to that folder. Choose it again.", e);
         }
         SharedPreferences prefs = preferences(context);
         boolean saved = prefs.edit().putString("tree", tree.toString())
@@ -83,7 +83,7 @@ final class GameFolder {
             prefs.edit().putString("tree", previous == null ? null : previous.toString())
                     .putString("label", previousLabel).apply();
             if (!tree.equals(previous)) releaseReadOnly(resolver, tree);
-            throw new IOException("Could not save the game folder choice. Try choosing it again.");
+            throw new IOException("Could not save the selected game folder. Choose it again.");
         }
         if (!tree.equals(previous)) releaseReadOnly(resolver, previous);
     }

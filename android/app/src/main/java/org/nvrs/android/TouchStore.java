@@ -43,7 +43,7 @@ final class TouchStore {
     private static PlayerDataTree selected(Context app, Uri expected) throws IOException {
         PlayerDataTree tree = PlayerData.open(app);
         if (tree == null || !tree.treeUri().equals(expected))
-            throw new IOException("The Player data folder changed. Reopen touch settings and try again.");
+            throw new IOException("The Player data folder changed. Reopen Settings and try again.");
         return tree;
     }
 

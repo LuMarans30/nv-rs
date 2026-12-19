@@ -48,7 +48,7 @@ final class PlayerDataTree {
 
     PlayerDataTree(ContentResolver resolver, Uri tree) throws IOException {
         if (!ContentResolver.SCHEME_CONTENT.equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree))
-            throw new IOException("Choose a folder with the Android file picker.");
+            throw new IOException("Choose a folder using the Android file picker.");
         this.resolver = resolver;
         this.tree = tree;
         root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
@@ -80,7 +80,7 @@ final class PlayerDataTree {
             Bundle extras = cursor.getExtras();
             if (extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
                     || extras.getString(DocumentsContract.EXTRA_ERROR) != null))
-                throw new IOException("The player data folder is not available yet.");
+                throw new IOException("The Player data folder is still loading. Try again.");
             int idCol = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
             int nameCol = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
             int mimeCol = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
@@ -151,7 +151,7 @@ final class PlayerDataTree {
 
     private static void rejectGameFile(String name) throws IOException {
         if (name.equalsIgnoreCase("FalloutNV.exe") || name.equalsIgnoreCase("FalloutNV.esm"))
-            throw new IOException("Choose a separate player data folder, not the game installation or its Data folder.");
+            throw new IOException("Choose a separate Player data folder, not the game installation or its Data folder.");
     }
 
     private Uri folder(String[] path, int count, boolean createMissing) throws IOException {
@@ -284,8 +284,8 @@ final class PlayerDataTree {
         for (Item plugin : pluginsByKey.values()) {
             byte[] header = readHeader(plugin.uri, buffer);
             if ((budget -= header.length) < 0) {
-                throw new IOException("Too many plugin headers to read: the enabled mods' plugins "
-                        + "are larger than " + (MAX_HEADERS_BYTES / (1024 * 1024)) + " MiB together.");
+                throw new IOException("Enabled plugins exceed the "
+                        + (MAX_HEADERS_BYTES / (1024 * 1024)) + " MiB header limit.");
             }
             names.add(plugin.name);
             headers.add(header);

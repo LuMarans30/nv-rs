@@ -26,7 +26,7 @@ final class DriverArchive {
         int n;
         while ((n = input.read(buffer)) != -1) {
             count += n;
-            if (count > limit) throw new IOException("Driver package exceeds its size limit");
+            if (count > limit) throw new IOException("Driver package exceeds its size limit.");
             output.write(buffer, 0, n);
             if (crc != null) crc.update(buffer, 0, n);
         }
@@ -37,20 +37,20 @@ final class DriverArchive {
         long remaining = MAX_BYTES;
         Set<String> names = new HashSet<>();
         try (ZipFile zip = new ZipFile(archive)) {
-            if (zip.size() > 128) throw new IOException("Too many driver ZIP entries");
+            if (zip.size() > 128) throw new IOException("Too many driver ZIP entries.");
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
                 String name = entry.getName();
                 if (!NAME.matcher(name).matches() || !names.add(name)) {
-                    throw new IOException("Driver ZIP must contain unique files at its root");
+                    throw new IOException("Driver ZIP must contain unique files at its root.");
                 }
                 boolean metadata = name.equals("meta.json");
                 boolean library = libraryName(name);
-                if (RESERVED.contains(name)) throw new IOException("Reserved library name: " + name);
+                if (RESERVED.contains(name)) throw new IOException("Reserved library name: " + name + ".");
                 long limit = metadata ? Math.min(MAX_METADATA, remaining) : remaining;
                 if (entry.getSize() < 0 || entry.getSize() > limit) {
-                    throw new IOException("Driver ZIP entry is too large: " + name);
+                    throw new IOException("Driver ZIP entry is too large: " + name + ".");
                 }
                 CRC32 crc = new CRC32();
                 File file = new File(into, name);
@@ -63,28 +63,28 @@ final class DriverArchive {
                      }) {
                     long size = copy(input, output, entry.getSize(), crc);
                     if (size != entry.getSize() || crc.getValue() != entry.getCrc()) {
-                        throw new IOException("Damaged driver ZIP entry: " + name);
+                        throw new IOException("Damaged driver ZIP entry: " + name + ".");
                     }
                     remaining -= size;
                 }
                 if (library) checkElf(file, false);
             }
         }
-        if (!names.contains("meta.json")) throw new IOException("Missing meta.json at ZIP root");
+        if (!names.contains("meta.json")) throw new IOException("Missing meta.json at ZIP root.");
     }
 
     /** Android's system Vulkan loader opens a HAL, not a desktop Vulkan ICD. It uses dlsym("HMI")
      * then checks hw_module_t.id and obtains vkGetInstanceProcAddr through the HAL device. */
     static void checkElf(File file, boolean main) throws IOException {
-        if (!file.isFile()) throw new IOException("Missing driver library: " + file.getName());
+        if (!file.isFile()) throw new IOException("Missing driver library: " + file.getName() + ".");
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
             ByteBuffer elf = read(in, 0, 64);
             if (elf.getInt(0) != 0x464c457f || elf.get(4) != 2 || elf.get(5) != 1 || elf.get(6) != 1
                     || elf.getShort(16) != 3 || elf.getShort(18) != 183 || elf.getInt(20) != 1) {
-                throw new IOException("Not an arm64 Android-style shared library: " + file.getName());
+                throw new IOException("Not an arm64 Android shared library: " + file.getName() + ".");
             }
             if (main && !hasHalExport(in, elf)) {
-                throw new IOException(file.getName() + " has no Android Vulkan HAL export (HMI)");
+                throw new IOException(file.getName() + " has no Android Vulkan HAL export (HMI).");
             }
         }
     }
@@ -134,7 +134,7 @@ final class DriverArchive {
     }
 
     private static ByteBuffer read(RandomAccessFile in, long offset, int size) throws IOException {
-        if (offset < 0 || offset > in.length() - size) throw new IOException("Truncated driver ELF");
+        if (offset < 0 || offset > in.length() - size) throw new IOException("Truncated driver ELF.");
         byte[] data = new byte[size];
         in.seek(offset);
         in.readFully(data);

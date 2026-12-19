@@ -216,8 +216,8 @@ final class GameDocumentTree {
                 throw new IOException(displayName + " is not readable.");
             }
         } catch (ErrnoException e) {
-            throw new IOException("The selected game folder is not on seekable local storage (" + e.getMessage()
-                    + "). Move the game to internal storage or an SD card and choose it again.", e);
+            throw new IOException("The game folder must be on internal storage or an SD card (" + e.getMessage()
+                    + "). Move it there and choose it again.", e);
         }
     }
 
@@ -254,8 +254,8 @@ final class GameDocumentTree {
         try {
             return call.run();
         } catch (SecurityException e) {
-            throw new IOException("Cannot read the selected game folder. "
-                    + "Use Choose folder in Settings to grant access again.", e);
+            throw new IOException("Cannot read the game folder. "
+                    + "Choose folder in Settings to restore access.", e);
         }
     }
 

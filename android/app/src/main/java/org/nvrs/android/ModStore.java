@@ -203,7 +203,7 @@ final class ModStore {
     }
 
     private static CompletionException lostAccess(SecurityException cause) {
-        return new CompletionException(new IOException("Android lost access to Player data. Select the folder again.", cause));
+        return new CompletionException(new IOException("Android lost access to Player data. Choose the folder again.", cause));
     }
 
     private static PlayerDataTree playerTree(Context app) throws IOException {

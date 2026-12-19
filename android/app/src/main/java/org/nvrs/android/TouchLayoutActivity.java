@@ -127,7 +127,7 @@ public final class TouchLayoutActivity extends Activity {
         panel.addView(menuActions, row);
         action(menuActions, "Cancel", this::finish);
         action(menuActions, "Reset", () -> Page.showDialog(this, Page.dialogBuilder(this, "Restore default layout?")
-                .setMessage("This resets all positions, sizes, swipe sensitivity and the movement dead zone. Tap Save to keep the defaults.")
+                .setMessage("Resets positions, sizes, swipe sensitivity and dead zone. Tap Save to keep the defaults.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset", (dialog, which) -> {
                     selected = NONE;
                     Arrays.fill(edits, "");
@@ -151,7 +151,7 @@ public final class TouchLayoutActivity extends Activity {
         int x = horizontal.getProgress(), y = vertical.getProgress(), dead = deadZone.getProgress();
         LauncherWork.Operation<TouchSettings> op = TouchStore.save(this, getIntent().getData(),
                 current -> new TouchSettings(layout, x, y, dead, current.menuTaps, current.opacity, current.gyro));
-        if (op == null) Toast.makeText(this, "Another operation is in progress. Try again.", Toast.LENGTH_SHORT).show();
+        if (op == null) Toast.makeText(this, "Another operation is in progress. Try again when it finishes.", Toast.LENGTH_SHORT).show();
         else watchSave(op);
     }
 

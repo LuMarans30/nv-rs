@@ -40,7 +40,7 @@ final class DriverStore {
         if (Build.VERSION.SDK_INT < 28 || !android.os.Process.is64Bit()
                 || !Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")
                 || !new File("/dev/kgsl-3d0").exists()) {
-            return "Custom drivers need a 64-bit Adreno (KGSL) device on Android 9 or later.";
+            return "Custom drivers require a 64-bit Adreno (KGSL) device on Android 9 or later.";
         }
         File hooks = new File(context.getApplicationInfo().nativeLibraryDir);
         for (String name : new String[] { "libadrenotools.so", "libmain_hook.so", "libhook_impl.so" }) {
@@ -59,20 +59,20 @@ final class DriverStore {
             try {
                 JSONObject meta = new JSONObject(text(new File(dir, "meta.json"), DriverArchive.MAX_METADATA));
                 if (integer(meta, "schemaVersion") != 1)
-                    throw new IOException("Expected ADPKG schemaVersion 1");
+                    throw new IOException("Unsupported driver package (expected schemaVersion 1).");
                 name = field(meta, "name");
                 version = field(meta, "driverVersion");
                 author = meta.has("author") ? field(meta, "author") : "";
                 library = field(meta, "libraryName");
                 int required = integer(meta, "minApi");
                 if (required < 1 || required > sdk)
-                    throw new IOException("Unsupported minApi: " + required);
+                    throw new IOException("Unsupported minApi: " + required + ".");
                 if (!DriverArchive.libraryName(library))
-                    throw new IOException("Invalid libraryName in meta.json");
+                    throw new IOException("Invalid libraryName in meta.json.");
                 if (!new File(dir, library).isFile())
-                    throw new IOException("Missing driver library: " + library);
+                    throw new IOException("Missing driver library: " + library + ".");
             } catch (JSONException e) {
-                throw new IOException("Invalid meta.json: " + e.getMessage(), e);
+                throw new IOException("Invalid meta.json: " + e.getMessage() + ".", e);
             }
         }
 
@@ -105,7 +105,7 @@ final class DriverStore {
 
     LauncherWork.Operation<String> installAsync(Uri uri) {
         return change("Checking driver package…", op -> {
-            if (uri == null) throw new IOException("The picker did not return a driver ZIP.");
+            if (uri == null) throw new IOException("No driver ZIP was selected.");
             try {
                 return "Imported " + install(uri).title() + ". Use Choose driver to enable it.";
             } catch (IOException | RuntimeException e) {
@@ -146,11 +146,11 @@ final class DriverStore {
             File zip = new File(stage, "archive.zip");
             File unpacked = new File(stage, "package");
             if (!unpacked.mkdir())
-                throw new IOException("Could not stage driver package");
+                throw new IOException("Could not stage driver package.");
             try (InputStream input = context.getContentResolver().openInputStream(uri);
                     OutputStream output = new FileOutputStream(zip)) {
                 if (input == null)
-                    throw new IOException("Could not open driver ZIP");
+                    throw new IOException("Could not open driver ZIP.");
                 DriverArchive.copy(input, output, DriverArchive.MAX_BYTES, null);
             }
             DriverArchive.unpack(zip, unpacked);
@@ -189,7 +189,7 @@ final class DriverStore {
         if (id.isEmpty())
             return null;
         if (!ID.matcher(id).matches())
-            throw new IOException("Invalid driver selection");
+            throw new IOException("Invalid driver selection.");
         return new Package(new File(root, id), Build.VERSION.SDK_INT);
     }
 
@@ -223,7 +223,7 @@ final class DriverStore {
         File file = new File(driver.dir, "tu-debug");
         String value = file.isFile() ? text(file, 256).trim() : "";
         if (!DEBUG.matcher(value).matches())
-            throw new IOException("Invalid TU_DEBUG: use comma-separated flags");
+            throw new IOException("Invalid TU_DEBUG flags. Use comma-separated flags.");
         return value;
     }
 
@@ -231,7 +231,7 @@ final class DriverStore {
 
     private void debug(Package driver, String value) throws IOException {
         if (!validDebug(value))
-            throw new IOException("Use comma-separated TU_DEBUG flags (or leave it blank)");
+            throw new IOException("Use comma-separated TU_DEBUG flags, or leave it blank.");
         replace(new File(driver.dir, "tu-debug"), value);
     }
 
@@ -244,7 +244,7 @@ final class DriverStore {
                 try (Guard idle = tryGuard()) {
                     if (idle != null && driver.trial().exists()) {
                         return "GPU driver: Stock on next launch. " + driver.title()
-                                + " did not confirm a first frame. Select it again in Settings to retry.";
+                                + " failed to start. Select it again in Settings to retry.";
                     }
                 }
             }
@@ -275,7 +275,7 @@ final class DriverStore {
                 return null;
             }
             if (driver.trial().exists())
-                throw new IOException("previous driver startup was interrupted; reselect to retry");
+                throw new IOException("Previous driver startup was interrupted. Select the driver again to retry.");
             String debug = debug(driver);
             if (!debug.isEmpty())
                 Os.setenv("TU_DEBUG", debug, true);
@@ -308,7 +308,7 @@ final class DriverStore {
     private Guard requireIdle() throws IOException {
         Guard guard = tryGuard();
         if (guard == null)
-            throw new IOException("Exit the game before retrying or removing a driver");
+            throw new IOException("Exit the game before retrying or removing a driver.");
         return guard;
     }
 
@@ -350,7 +350,7 @@ final class DriverStore {
 
     private void ensureRoot() throws IOException {
         if (!root.isDirectory() && !root.mkdirs() && !root.isDirectory())
-            throw new IOException("Could not create driver store");
+            throw new IOException("Could not create driver store.");
     }
 
     private static String text(File file, int max) throws IOException {
@@ -378,7 +378,7 @@ final class DriverStore {
         try {
             Os.rename(from.getAbsolutePath(), to.getAbsolutePath());
         } catch (ErrnoException e) {
-            throw new IOException("Could not publish driver files: " + e.getMessage(), e);
+            throw new IOException("Could not publish driver files: " + e.getMessage() + ".", e);
         }
     }
 

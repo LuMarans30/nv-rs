@@ -13,7 +13,7 @@ final class PlayOperation {
 
     static final class PlayerDataFailure extends IOException {
         PlayerDataFailure(Throwable cause) {
-            super(cause instanceof SecurityException ? "Android lost access to the folder. Select it again."
+            super(cause instanceof SecurityException ? "Android lost access to the folder. Choose it again."
                     : LauncherWork.message(cause), cause);
         }
     }
@@ -107,7 +107,7 @@ final class PlayOperation {
                 Intent launch = new Intent(app, GameActivity.class).putExtra(GameActivity.MODDED, "mods".equals(profile));
                 return TouchStore.attach(launch, touch);
             } catch (SecurityException e) {
-                throw new IOException("Android lost access to Player data. Select the folder again.", e);
+                throw new IOException("Android lost access to Player data. Choose the folder again.", e);
             }
         }));
     }

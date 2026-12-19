@@ -44,7 +44,7 @@ final class Profile {
         byte[] ini = tree == null ? null : tree.readIni(PlayerDataPaths.INI);
         if (ini == null && game != null) ini = game.readPresetIni(GameImport.DEFAULT_INI);
         if (ini == null) throw new IOException(
-                "Select the game folder (including Fallout_default.ini) to configure this profile");
+                "Select the game folder containing Fallout_default.ini to configure these settings.");
         // Play seeds FalloutPrefs.ini from high.ini with the device's safe first-run settings.
         // Never create a partial preferences file that bypasses that initialization.
         byte[] prefs = tree == null ? null : tree.readIni(PlayerDataPaths.PREFS);
@@ -126,7 +126,7 @@ final class Profile {
             try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
                 PlayerDataTree tree = PlayerData.open(app);
                 if (tree == null || !tree.treeUri().equals(expectedTree)) {
-                    throw new IOException("The Player data folder changed. Reload the display settings and try again.");
+                    throw new IOException("The Player data folder changed. Reopen Settings and try again.");
                 }
                 GameDocumentTree game = GameFolder.open(app);
                 long[] changes = edits.make(game);

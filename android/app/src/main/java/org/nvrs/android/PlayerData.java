@@ -54,16 +54,16 @@ final class PlayerData {
     static LauncherWork.Operation<Void> choose(Context context, Uri tree, int flags) {
         Context app = context.getApplicationContext();
         return CHOICES.keep(LauncherWork.start(LauncherWork.Kind.PLAYER_CHOOSE, "Checking the selected folder…", op -> {
-            if (tree == null) throw new IOException("The picker did not return a folder.");
+            if (tree == null) throw new IOException("No folder was selected.");
             if ((flags & ACCESS) != ACCESS) {
-                throw new IOException("The picker did not grant read and write access. Choose a writable folder.");
+                throw new IOException("That folder is not writable. Choose another folder.");
             }
             try (ProfileSession ignored = ProfileSession.open(app.getFilesDir(), false)) {
                 Uri old = load(app).tree;
                 try {
                     app.getContentResolver().takePersistableUriPermission(tree, ACCESS);
                 } catch (RuntimeException e) {
-                    throw new IOException("Android could not keep access to this folder. Choose another writable folder.", e);
+                    throw new IOException("Android could not keep access to that folder. Choose another folder.", e);
                 }
                 try {
                     PlayerDataTree shared = new PlayerDataTree(app.getContentResolver(), tree);
@@ -72,7 +72,7 @@ final class PlayerData {
                     save(app, new Location(tree, shared.label()));
                     if (!tree.equals(old)) release(app, old);
                 } catch (SecurityException e) {
-                    throw new IOException("Android lost access to the folder. Select it again.", e);
+                    throw new IOException("Android lost access to the folder. Choose it again.", e);
                 } finally {
                     if (!tree.equals(location(app).tree)) release(app, tree);
                 }
@@ -97,7 +97,7 @@ final class PlayerData {
                 }
                 return null;
             } catch (IOException | RuntimeException e) {
-                checkError = e instanceof SecurityException ? "Android lost access to the folder. Select it again."
+                checkError = e instanceof SecurityException ? "Android lost access to the folder. Choose it again."
                         : LauncherWork.message(e);
                 Log.w(TAG, "Player data check failed", e);
                 throw e;
@@ -107,7 +107,7 @@ final class PlayerData {
 
     static PlayerDataTree prepareLocked(Context app) throws IOException {
         PlayerDataTree shared = open(app);
-        if (shared == null) throw new IOException("Choose a player data folder first.");
+        if (shared == null) throw new IOException("Choose a Player data folder first.");
         shared.checkWritable();
         shared.ensureProfileDirectories();
         return shared;

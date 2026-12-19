@@ -352,7 +352,7 @@ public final class MainActivity extends Page {
     private void copyLogs() {
         String text = LaunchLog.readLast(this);
         if (text.isEmpty()) {
-            Toast.makeText(this, "No launch log yet. Tap Play once, then come back here.",
+            Toast.makeText(this, "No launch log yet. Tap Play, then try again.",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -374,10 +374,10 @@ public final class MainActivity extends Page {
         wrap.setPadding(pad, 0, pad, 0);
         wrap.addView(notes, new LinearLayout.LayoutParams(-1, -2));
         String message = (copied
-                ? "The launch log is in your clipboard. "
-                : "Tap Copy logs to put the launch log in your clipboard. ")
-                + "Open GitHub and paste it where the issue says [ PASTE LOG HERE ]. "
-                + "The device, build, driver and last startup stage are already filled in.";
+                ? "Launch log copied. "
+                : "Tap Copy logs to copy the launch log. ")
+                + "Paste it where the GitHub issue says [ PASTE LOG HERE ]. "
+                + "Device, build, driver and last startup stage are already filled in.";
         showDialog(this, dialogBuilder(this, "Report issue")
                 .setMessage(message)
                 .setView(wrap)

@@ -99,7 +99,7 @@ public final class SettingsActivity extends Page {
 
     private void gameSection() {
         section("Game files");
-        label("Choose your Fallout: New Vegas folder. Play reads directly from this folder without copying.");
+        label("Choose your Fallout: New Vegas folder. Play reads it directly without copying.");
         currentGameFolder = readoutView();
         gameFolderHint = statusLabel();
         gameFolderHint.setTextColor(ERROR_INK);
@@ -189,7 +189,7 @@ public final class SettingsActivity extends Page {
         if (LauncherWork.active() != null) return;
         Uri tree = PlayerData.location(this).tree;
         if (tree != null && !FolderPicker.openInFiles(this, FolderPicker.rootDocument(tree), BROWSE_PLAYER_DATA))
-            playerMessage("Open this location with your file manager.", true);
+            playerMessage("No file manager available. Open the folder manually.", true);
     }
 
     private Switch toggle(String text) {
@@ -870,7 +870,7 @@ public final class SettingsActivity extends Page {
         if (!GameFolder.canRead(this, tree)) {
             refreshGameImport();
         } else if (!FolderPicker.openInFiles(this, FolderPicker.rootDocument(tree), BROWSE_GAME)) {
-            setGameStatus("Open this location with your file manager.", true);
+            setGameStatus("No file manager available. Open the folder manually.", true);
         }
     }
 
@@ -894,11 +894,11 @@ public final class SettingsActivity extends Page {
     }
 
     private void rescanGameFiles() {
-        rescan("Game index cleared. The next Play re-scans the game folder.", false);
+        rescan("Game index cleared. Next Play re-scans the game folder.", false);
     }
 
     private void rescanMods() {
-        rescan("Mods index cleared. The next Play re-scans the mods folder.", true);
+        rescan("Mods index cleared. Next Play re-scans the mods folder.", true);
     }
 
     private void rescan(String cleared, boolean mods) {
@@ -1166,12 +1166,12 @@ public final class SettingsActivity extends Page {
             wrap.addView(flags, new LinearLayout.LayoutParams(-1, -2));
             wrap.addView(dialogError, new LinearLayout.LayoutParams(-1, -2));
             AlertDialog dialog = showDialog(this, dialogBuilder(this, "TU_DEBUG for " + driver.name)
-                    .setMessage("Comma-separated Turnip flags for this driver (blank = default).")
+                    .setMessage("Comma-separated Turnip flags (blank = default).")
                     .setView(wrap).setNegativeButton("Cancel", null).setPositiveButton("Save", null));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 String value = flags.getText().toString().trim();
                 if (!DriverStore.validDebug(value)) {
-                    showStatus(dialogError, "Use comma-separated TU_DEBUG flags (or leave it blank)");
+                    showStatus(dialogError, "Use comma-separated flags, or leave it blank.");
                 } else if (drivers.debugAsync(driver, value) == null) {
                     showStatus(dialogError, BUSY);
                 } else {
@@ -1220,7 +1220,7 @@ public final class SettingsActivity extends Page {
         long[] changes = Profile.unchanged();
         boolean changed = false;
         boolean invalidLimit = draft[LIMIT] != null && !validLimit(draft[LIMIT]);
-        if (invalidLimit) displayError("Enter a whole number from 0 to 4294967295.");
+        if (invalidLimit) displayError("Enter a whole number (0–4294967295).");
         for (int i = 0; i < COUNT; i++) {
             if (draft[i] == null || (i == LIMIT && invalidLimit)) continue;
             long n = Long.parseLong(draft[i].trim());

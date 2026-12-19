@@ -273,7 +273,7 @@ public final class ModManagerActivity extends Page {
             updateControls();
             if (failure == null && tree.equals(selectedTree)
                     && !FolderPicker.openInFiles(this, folder, BROWSE_MODS)) {
-                outcome = new Outcome("Open this location with your file manager.", true);
+                outcome = new Outcome("No file manager available. Open the folder manually.", true);
             }
         });
     }
