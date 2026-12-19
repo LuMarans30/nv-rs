@@ -535,7 +535,7 @@ public final class MainActivity extends Page {
                 if (line.startsWith("1\t")) enabled++;
             }
         }
-        if (total == 0) setStatusRow(statusMods, "Vanilla", AMBER_BODY);
+        if (total == 0) setStatusRow(statusMods, "No managed mods", AMBER_BODY);
         else if (enabled == 0) setStatusRow(statusMods, "0 / " + total + " enabled", AMBER_DIM);
         else setStatusRow(statusMods, enabled + " active", AMBER_BRIGHT);
     }

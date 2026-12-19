@@ -54,12 +54,43 @@ pub(super) fn prepare(
     xml: &str,
     info: Option<&str>,
     room: u64,
+    listing: &[String],
+    prefix: &str,
 ) -> io::Result<()> {
     let archive = stage.join(".mod-import.tmp");
     let bytes = mod_archive::read(&archive, xml)
         .map_err(|e| io::Error::other(e.player_text()))?
         .ok_or_else(|| io::Error::other("Missing FOMOD ModuleConfig.xml."))?;
     let config = parse_config(&bytes).map_err(|e| io::Error::other(e.0))?;
+    // A package can ship a .bin and rename it to a DLL. Inspect actual copy
+    // sources, not fileDependency tests or references to files absent from the mod.
+    let files = config
+        .required
+        .iter()
+        .chain(config.conditional.iter().flat_map(|(_, files)| files))
+        .chain(
+            config
+                .steps
+                .iter()
+                .flat_map(|s| &s.groups)
+                .flat_map(|g| &g.plugins)
+                .flat_map(|p| &p.files),
+        );
+    let mut renames = files
+        .filter(|item| !item.folder)
+        .filter_map(|item| {
+            let name = unsupported_dll(item.destination.as_deref()?)?;
+            Some((&item.source, name))
+        })
+        .peekable();
+    if renames.peek().is_some() {
+        let index = Listing::new(listing).map_err(|e| io::Error::other(e.0))?;
+        for (source, name) in renames {
+            if index.file(&join(prefix, source)).is_some() {
+                return Err(dll_error(name));
+            }
+        }
+    }
     let info = info
         .and_then(|path| mod_archive::read(&archive, path).ok().flatten())
         .map(|bytes| parse_info(&bytes))
@@ -354,6 +385,10 @@ fn run(stage: &Path, answers: &str, room: u64, finish: bool) -> io::Result<Strin
         .filter(|c| installable(&c.destination))
         .map(|c| (c.source, c.destination))
         .collect();
+    // Recheck resolved destinations both at review and before final extraction.
+    if let Some(name) = wanted.iter().find_map(|(_, dest)| unsupported_dll(dest)) {
+        return Err(dll_error(name));
+    }
     if wanted.is_empty() {
         return Err(io::Error::other("These choices install no game files."));
     }

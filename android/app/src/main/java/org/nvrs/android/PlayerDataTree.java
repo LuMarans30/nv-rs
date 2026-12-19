@@ -349,7 +349,7 @@ final class PlayerDataTree {
      * listed on a small pool of threads ({@link SnapshotWalk}): a modpack with a thousand folders
      * otherwise spends half a minute in SAF queries before the game's window can draw.
      */
-    byte[] snapshotEnabledMods() throws IOException {
+    byte[] snapshotEnabledMods(DllWarnings warnings) throws IOException {
         Uri mods = folder(new String[] {MODS_FOLDER}, 1, false);
         Set<String> allowed = java.util.concurrent.ConcurrentHashMap.newKeySet();
         if (mods == null) {
@@ -360,8 +360,14 @@ final class PlayerDataTree {
         List<SnapshotCodec.SnapshotRow> rows = new ArrayList<>();
         for (Item mod : enabled) {
             String root = contentRootId(mod);
-            rows.addAll(SnapshotWalk.walk(this::entries, root, GameImport.DATA, true,
-                    GameImport.MAX_MOD_ENTRIES - rows.size(), allowed));
+            List<SnapshotCodec.SnapshotRow> layer = SnapshotWalk.walk(this::entries, root,
+                    GameImport.DATA, true, GameImport.MAX_MOD_ENTRIES - rows.size(), allowed);
+            DllWarnings.Report report = new DllWarnings.Report();
+            for (SnapshotCodec.SnapshotRow row : layer) {
+                if (!row.directory) report.file(row.path);
+            }
+            warnings.replace(mod.name, report);
+            rows.addAll(layer);
         }
         allowedModDocIds = Collections.unmodifiableSet(allowed);
         return SnapshotCodec.encode(rows);
@@ -694,6 +700,7 @@ final class PlayerDataTree {
             } else if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
                 if (target.dirs.containsKey(key)) throw modNameConflict(name);
                 if (!target.files.add(key)) continue;
+                DllWarnings.checkInstall(name);
                 Uri file = create(target.uri, "application/octet-stream", GameImport.checkedModName(name));
                 try (InputStream in = Files.newInputStream(entry, LinkOption.NOFOLLOW_LINKS);
                         OutputStream out = resolver.openOutputStream(file, "w")) {

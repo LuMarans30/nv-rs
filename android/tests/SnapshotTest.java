@@ -40,6 +40,7 @@ public final class SnapshotTest {
         walkOfAModLeavesOutHiddenAndInstallerFiles();
         walkKeepsTheMastersCasing();
         installerUsesOnlyRequestedFilesAndItsOwnStage();
+        warningsOnlyNameActualUnsupportedDlls();
         playPublishesOnlyWhatChanged();
         modChangesKeepTheInstallationIndex();
         rescanOfTheGameKeepsTheModsRows();
@@ -120,6 +121,49 @@ public final class SnapshotTest {
             download.discard();
             check(!Files.exists(download.dir), "Cancel removes all wizard files");
         } finally { GameImport.deleteTree(files); }
+    }
+
+    private static void warningsOnlyNameActualUnsupportedDlls() throws IOException {
+        File files = Files.createTempDirectory("dll-warnings").toFile();
+        try {
+            DllWarnings.Report report = new DllWarnings.Report();
+            for (String name : Arrays.asList("MCM.ini", "NeedsMCM.esp", "scripts/Script.txt", "x.dll.bak",
+                    "JIP_NVSE.dll", "ui_organizer.DLL", "nvse_1_4.dll", "nvse_1_4ng.dll", "nvse_steam_loader.dll")) {
+                DllWarnings.checkInstall(name);
+                report.file("Data/NVSE/Plugins/" + name);
+            }
+            check(report.empty(), "No dependency guesses, disabled DLLs or built-in equivalents");
+            report.file("Data/NVSE/Plugins/nvse_stewie_tweaks.DlL");
+            report.file("Data/Other.dll");
+            report.file("Data/NVSE/Plugins/JohnnyGuitarNVSE.dll");
+            report.file("Data/NVSE/Plugins/NVTF.dll. ");
+            for (String name : Arrays.asList("nvse_stewie_tweaks.DlL", "NVTF.dll", "Other.dll. ", "JohnnyGuitarNVSE.dll")) {
+                try {
+                    DllWarnings.checkInstall(name);
+                    throw new AssertionError("Should reject " + name);
+                } catch (IOException expected) {
+                    check(expected.getMessage().contains(name), "The refusal names the unsupported DLL");
+                }
+            }
+            check(report.details().contains("editor IDs") && report.details().contains("timing fixes"),
+                    "Partial and redundant DLLs explain built-in features");
+            DllWarnings warnings = new DllWarnings();
+            warnings.replace("Pack (2)", report);
+            warnings.save(files, "one");
+            check(DllWarnings.read(files, "two") == null, "Never show another player's mod warnings");
+            DllWarnings cached = DllWarnings.read(files, "one");
+            check(cached.get("Pack") == null && cached.get("Pack (2)").details().equals(report.details()),
+                    "Warnings use the published folder name");
+            List<String> lines = new ArrayList<>();
+            cached.log(lines::add);
+            check(lines.size() == 4 && lines.get(1).contains("Pack (2): Data/Other.dll"),
+                    "Cached Play logs actual paths, not dependencies");
+            cached.replace("Pack (2)", new DllWarnings.Report());
+            cached.save(files, "one");
+            check(DllWarnings.read(files, "one").get("Pack (2)") == null, "Removing a mod clears its warnings");
+            DllWarnings.clear(files);
+            check(DllWarnings.read(files, "one") == null, "A forced rescan drops cached warnings");
+        } finally { GameImport.deleteTree(files.toPath()); }
     }
 
     private static List<SnapshotCodec.SnapshotRow> fixtureRows() {

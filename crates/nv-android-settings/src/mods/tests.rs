@@ -67,6 +67,94 @@ fn extracts_plain_archives_for_saf_publication() {
 }
 
 #[test]
+fn dll_only_archive_explains_why_it_cannot_be_installed() {
+    let dir = workspace("dll-only");
+    let zip = dir.join(".mod-import.tmp");
+    archive(&zip, &[("Plugin.DLL", b"dll")]);
+    let error = install(&dir, "Plugin.zip", 100).unwrap_err().to_string();
+    assert!(error.contains("Windows DLL Plugin.DLL"));
+    assert!(!dir.join("extracted").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rejects_unsupported_dlls_before_extraction_or_wizard() {
+    let dir = workspace("unsupported");
+    let zip = dir.join(".mod-import.tmp");
+    let xml = br#"<config><installSteps><installStep name="Options"><optionalFileGroups>
+        <group name="Extra" type="SelectAny"><plugins><plugin name="Optional">
+        <files><file source="./bin//plugin.bin" destination="NVSE\Plugins\Renamed.DLL"/></files>
+        </plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>"#;
+    archive(
+        &zip,
+        &[
+            ("Data/Mod.esp", b"ok"),
+            ("Data/NVSE/Plugins/nvse_ThirdParty.DlL", b"dll"),
+        ],
+    );
+    assert!(install(&dir, "Plain.zip", 8192)
+        .unwrap_err()
+        .to_string()
+        .contains("nvse_ThirdParty.DlL"));
+    archive(
+        &zip,
+        &[
+            ("Pack/fomod/ModuleConfig.xml", xml),
+            ("Pack/Unused/MCM.dll", b"dll"),
+        ],
+    );
+    assert!(install(&dir, "Wizard.zip", 8192)
+        .unwrap_err()
+        .to_string()
+        .contains("MCM.dll"));
+    archive(
+        &zip,
+        &[
+            ("Pack/fomod/ModuleConfig.xml", xml),
+            ("Pack/Bin/Plugin.bin", b"dll"),
+        ],
+    );
+    assert!(install(&dir, "Wizard.zip", 8192)
+        .unwrap_err()
+        .to_string()
+        .contains("Renamed.DLL"));
+    for path in ["config.xml", "needed", "extracted", "previews"] {
+        assert!(!dir.join(path).exists());
+    }
+    let condition = br#"<config><moduleDependencies><fileDependency file="NVSE/Plugins/MCM.dll" state="Missing"/></moduleDependencies></config>"#;
+    archive(
+        &zip,
+        &[
+            ("fomod/ModuleConfig.xml", condition),
+            ("MCM.dll.bak", b"backup"),
+        ],
+    );
+    assert_eq!(install(&dir, "No plugin.zip", 8192).unwrap(), "");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dll_policy_matches_android_engine_exceptions() {
+    for name in [
+        "nvse_1_4.dll",
+        "nvse_1_4ng.dll",
+        "NVSE_STEAM_LOADER.DLL",
+        "JIP_NVSE.dll",
+        "ui_organizer.dll",
+    ] {
+        assert!(unsupported_dll(&format!("Pack\\NVSE\\{name}")).is_none());
+    }
+    for path in [
+        "MCM.dll. ",
+        "NVTF.dll",
+        "JohnnyGuitarNVSE.dll",
+        "nvse_test.DLL",
+    ] {
+        assert!(unsupported_dll(path).is_some());
+    }
+}
+
+#[test]
 fn wizard_replays_visible_steps_and_only_extracts_reviewed_files() {
     let dir = workspace("wizard");
     let xml = br#"<config><moduleName>Test</moduleName><installSteps order="Explicit">

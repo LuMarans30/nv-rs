@@ -87,12 +87,18 @@ final class PlayOperation {
                         modsFingerprint, baseFingerprint);
                 if ("mods".equals(profile)) {
                     byte[] mods = null;
-                    if (!GameVfs.current(files, true, modsFingerprint)) {
+                    String tree = player.treeUri().toString();
+                    DllWarnings warnings = GameVfs.current(files, true, modsFingerprint)
+                            ? DllWarnings.read(files, tree) : null;
+                    if (warnings == null) {
                         op.phase("Indexing mod files…");
                         LaunchLog.stage("Play: indexing mod files");
-                        mods = player.snapshotEnabledMods();
+                        warnings = new DllWarnings();
+                        mods = player.snapshotEnabledMods(warnings);
+                        warnings.save(files, tree);
                     }
                     GameVfs.writeMods(files, modsFingerprint, mods);
+                    warnings.log(LaunchLog::line);
                 } else {
                     GameVfs.removeMods(files);
                 }
@@ -128,6 +134,7 @@ final class PlayOperation {
             try (ProfileSession ignored = ProfileSession.open(files, false)) {
                 if (mods) {
                     GameVfs.invalidateMods(files);
+                    DllWarnings.clear(files);
                 } else {
                     GameVfs.invalidateGame(files);
                 }

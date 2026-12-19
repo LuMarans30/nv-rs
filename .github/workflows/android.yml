@@ -65,7 +65,7 @@ jobs:
           classes=$(mktemp -d)
           sources=android/app/src/main/java/org/nvrs/android
           javac -d "$classes" "$sources/SnapshotCodec.java" "$sources/SnapshotWalk.java" \
-            "$sources/ModStage.java" "$sources/FomodFiles.java" \
+            "$sources/ModStage.java" "$sources/FomodFiles.java" "$sources/DllWarnings.java" \
             "$sources/GameImport.java" "$sources/GameVfs.java" "$sources/PlayerDataPaths.java" \
             "$sources/ProfileSession.java" android/tests/android/util/Log.java \
             android/tests/SnapshotTest.java

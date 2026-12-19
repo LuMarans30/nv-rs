@@ -186,7 +186,7 @@ final class GameVfs {
         return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 
-    private static void writeAtomically(Path target, byte[] bytes) throws IOException {
+    static void writeAtomically(Path target, byte[] bytes) throws IOException {
         Path temporary = target.resolveSibling(target.getFileName() + ".part");
         Files.write(temporary, bytes);
         Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING,

@@ -6,6 +6,36 @@ use std::{fs, io, path::Path};
 
 mod wizard;
 
+// Keep the exact engine-provided exceptions in sync with Android's DllWarnings.
+// A third-party plugin can also start with nvse_, so never allow a whole prefix.
+fn unsupported_dll(path: &str) -> Option<&str> {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim_end_matches([' ', '.']);
+    if !name.rsplit_once('.')?.1.eq_ignore_ascii_case("dll") {
+        return None;
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "nvse_1_4.dll"
+        | "nvse_1_4ng.dll"
+        | "nvse_steam_loader.dll"
+        | "jip_nvse.dll"
+        | "ui_organizer.dll" => None,
+        _ => Some(name),
+    }
+}
+
+fn dll_error(name: &str) -> io::Error {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    io::Error::other(format!(
+        "Cannot install this mod. Android does not support the Windows DLL {name}."
+    ))
+}
+
 fn installable(dest: &str) -> bool {
     // Match PlayerDataTree.copyModDirectory at every depth, including .nv-rs-disabled.
     let mut parts = dest.split(['/', '\\']);
@@ -24,13 +54,18 @@ fn install(stage: &Path, filename: &str, room: u64) -> io::Result<String> {
         .into_iter()
         .map(|entry| entry.path)
         .collect();
+    // Reject the whole package, including optional and unselected installer branches,
+    // before reading XML, scanning player files, extracting or prompting to overwrite.
+    if let Some(name) = listing.iter().find_map(|path| unsupported_dll(path)) {
+        return Err(dll_error(name));
+    }
     let data = match layout(&listing).map_err(|e| io::Error::other(e.0))? {
         Layout::Plain { data, .. } => data,
         Layout::Unknown => {
             return Err(io::Error::other("No recognizable game Data files in this archive."));
         }
-        Layout::Installer { config, info, .. } => {
-            wizard::prepare(stage, filename, &config, info.as_deref(), room)?;
+        Layout::Installer { config, info, prefix } => {
+            wizard::prepare(stage, filename, &config, info.as_deref(), room, &listing, &prefix)?;
             return Ok(String::new());
         }
         Layout::Script { .. } => return Err(io::Error::other(

@@ -27,10 +27,12 @@ final class ModStore {
     static final class Listing {
         final Uri tree;
         final String rows;
+        final DllWarnings warnings;
 
-        private Listing(Uri tree, String rows) {
+        private Listing(Uri tree, String rows, DllWarnings warnings) {
             this.tree = tree;
             this.rows = rows;
+            this.warnings = warnings == null ? new DllWarnings() : warnings;
         }
     }
 
@@ -45,8 +47,9 @@ final class ModStore {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 PlayerDataTree tree = PlayerData.open(app);
-                Listing listing = tree == null ? new Listing(null, "")
-                        : new Listing(tree.treeUri(), tree.folderModsList());
+                Listing listing = tree == null ? new Listing(null, "", null)
+                        : new Listing(tree.treeUri(), tree.folderModsList(),
+                                DllWarnings.read(app.getFilesDir(), tree.treeUri().toString()));
                 lastListing = listing;
                 return listing;
             } catch (SecurityException e) {
@@ -223,7 +226,9 @@ final class ModStore {
                         ? Collections.emptyList() : Arrays.asList(key.split("\n", -1)));
                 break;
             case "delete":
-                playerTree(app).deleteFolderMod(key);
+                PlayerDataTree player = playerTree(app);
+                player.deleteFolderMod(key);
+                clearWarnings(files, player, key);
                 break;
             default:
                 throw new IOException("Unknown mod action.");
@@ -323,7 +328,16 @@ final class ModStore {
         op.phase("Saving mod to Player data…");
         GameVfs.invalidateMods(files); // Also covers partial publication failures.
         tree.publishMod(mods, stage, dest, overwrite);
+        clearWarnings(files, tree, dest);
         return new Change(null, null);
+    }
+
+    private static void clearWarnings(File files, PlayerDataTree player, String folder) {
+        String tree = player.treeUri().toString();
+        DllWarnings warnings = DllWarnings.read(files, tree);
+        if (warnings == null || warnings.get(folder) == null) return;
+        warnings.replace(folder, new DllWarnings.Report());
+        warnings.save(files, tree);
     }
 
     /** Called on the serial reader. Choices are private to the stage, not a profile mutation. */

@@ -49,11 +49,13 @@ public final class ModManagerActivity extends Page {
         final TextView priority, title;
         final Switch toggle;
         final ImageButton handle, remove;
+        final DllWarnings.Report warnings;
         boolean enabled;
 
         Mod(String key, boolean enabled, LinearLayout row,
                 TextView priority, TextView title, Switch toggle, ImageButton handle, ImageButton remove) {
             this.key = key;
+            this.warnings = displayed.warnings.get(key);
             this.enabled = enabled;
             this.row = row;
             this.priority = priority;
@@ -65,7 +67,10 @@ public final class ModManagerActivity extends Page {
 
         void updateAppearance() {
             row.setBackground(modRowBackground(ModManagerActivity.this, enabled, false));
-            title.setTextColor(enabled ? AMBER_BRIGHT : AMBER_DISABLED);
+            boolean flagged = enabled && warnings != null;
+            title.setText(flagged ? "⚠ " + key : key);
+            title.setContentDescription(flagged ? key + ", unsupported Windows DLLs. Tap for actions." : key);
+            title.setTextColor(flagged ? ERROR_INK : enabled ? AMBER_BRIGHT : AMBER_DISABLED);
             int ink = enabled ? AMBER_DIM : AMBER_DISABLED;
             priority.setTextColor(enabled ? AMBER : AMBER_DISABLED);
             handle.setColorFilter(ink);
@@ -139,6 +144,8 @@ public final class ModManagerActivity extends Page {
         status.setPadding(0, dp(8), 0, 0);
         endSection();
 
+        builtInFeaturesSection();
+
         filePriorityHeader = subHeader("File priority", "Lower overrides");
         filePriorityHeader.setVisibility(View.GONE);
         body.addView(filePriorityHeader);
@@ -146,6 +153,56 @@ public final class ModManagerActivity extends Page {
         folderRows.setClipChildren(false);
         folderRows.setClipToPadding(false);
         updateControls();
+    }
+
+    private void builtInFeaturesSection() {
+        // Documentation, not settings: folded so "File priority" stays the first thing in reach.
+        section("Built-in engine features", open -> { });
+        label("Included in the default fixes preset. Other Windows DLL plugins don't load.");
+        feature("xNVSE", "FULL",
+                "The New Vegas Script Extender runs without a separate loader or DLL.");
+        feature("JIP LN NVSE", "FULL",
+                "Includes game patches and Lutana commands.");
+        feature("UI Organizer (UIO)", "FULL",
+                "Adds supported UI mods to menus and the HUD.");
+        feature("High-FPS timing fixes", "FULL",
+                "No New Vegas Tick Fix (NVTF) needed.");
+        feature("4 GB address space", "FULL",
+                "No 4GB Patcher needed. Leave FalloutNV.exe unchanged.");
+        feature("Strip water fix", "FULL",
+                "Skips rendering hidden water beneath the Strip (No LOD Water).");
+        feature("JohnnyGuitar NVSE", "PARTIAL",
+                "Only editor IDs and JIP LN co-save corrections are included, not the full plugin.");
+        endSection();
+    }
+
+    private void feature(String name, String badge, String detail) {
+        hairline(this, body, 8, 8);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextColor(AMBER_BRIGHT);
+        title.setTypeface(condensedTypeface(true));
+        title.setTextSize(13.5f);
+        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView tag = new TextView(this);
+        tag.setText(badge);
+        tag.setTextColor(badge.equals("FULL") ? AMBER_BRIGHT : AMBER);
+        tag.setTypeface(monoTypeface(false));
+        tag.setTextSize(10.5f);
+        tag.setLetterSpacing(0.06f);
+        tag.setGravity(Gravity.END);
+        row.addView(tag, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView desc = label(detail);
+        desc.setTextColor(AMBER_BODY);
+        desc.setTextSize(12.5f);
+        desc.setPadding(0, dp(2), 0, 0);
     }
 
     @Override protected void onResume() {
@@ -499,7 +556,6 @@ public final class ModManagerActivity extends Page {
         row.addView(priority, new LinearLayout.LayoutParams(badgeWidth, -2));
 
         TextView title = new TextView(this);
-        title.setText(key);
         title.setTextSize(14.5f);
         title.setTypeface(condensedTypeface(false));
         title.setLineSpacing(0f, 1.12f);
@@ -550,6 +606,11 @@ public final class ModManagerActivity extends Page {
         if (!canEdit() || mod.row.getParent() == null) return;
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
+        if (mod.enabled && mod.warnings != null) {
+            labels.add("View warnings");
+            actions.add(() -> showDialog(this, dialogBuilder(this, mod.key)
+                    .setMessage(mod.warnings.details()).setPositiveButton("Close", null)));
+        }
         int index = folderMods.indexOf(mod);
         if (index > 0) {
             labels.add("Move up"); actions.add(() -> moveMod(mod, folderMods.indexOf(mod) - 1));
